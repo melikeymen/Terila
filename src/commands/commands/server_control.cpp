@@ -28,6 +28,24 @@ namespace terila::commands {
             return Result{ 1, true };
         }
 
+        Result run_set_idle_timeout(Exec& exec) {
+            Origin& origin = exec.origin;
+            const auto* minutes = exec.args.get<std::int64_t>("minutes");
+            if (minutes == nullptr || origin.game == nullptr ||
+                !origin.game->set_idle_timeout(static_cast<int>(*minutes))) {
+                origin.say("The idle timeout could not be changed");
+                return Result{ 0, false };
+            }
+
+            if (*minutes > 0) {
+                origin.say(std::format("Set player idle timeout to {} minutes", *minutes));
+            }
+            else {
+                origin.say("Disabled player idle timeout");
+            }
+            return Result{ static_cast<std::int32_t>(*minutes), true };
+        }
+
         Result run_kick(Exec& exec) {
             Origin& origin = exec.origin;
             if (origin.game == nullptr) {
@@ -78,6 +96,12 @@ namespace terila::commands {
         Node& save_all = registry.root().literal("save-all", Capability::Owner);
         save_all.executes(run_save_all);
         save_all.literal("flush").executes(run_save_all);
+
+        // Zero is a real value here: vanilla reads it as "never time anyone out", which is
+        // also the default a server starts with.
+        registry.root().literal("setidletimeout", Capability::Owner)
+            .argument("minutes", Parser::integer(0))
+            .executes(run_set_idle_timeout);
 
         Node& kick = registry.root().literal("kick", Capability::Operator);
         Node& targets = kick.argument("targets", Parser::players());

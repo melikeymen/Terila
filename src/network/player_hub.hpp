@@ -82,6 +82,11 @@ namespace terila::network {
 
         void set_view_distance(int chunks) { view_distance_ = chunks > 0 ? chunks : 10; }
 
+        // /setidletimeout changes one shared value: a quiet player is dropped after this
+        // many minutes, and zero turns the check off for the whole server.
+        void set_idle_timeout(int minutes) { idle_timeout_ = minutes > 0 ? minutes : 0; }
+        int idle_timeout() const { return idle_timeout_; }
+
         // minecraft:player is a registry entry too, and add_entity takes its id.
         void set_player_type_id(std::int32_t id) { player_type_id_ = id; }
 
@@ -676,6 +681,7 @@ namespace terila::network {
 
         std::function<bool()> stop_;
         int view_distance_ = 10;
+        int idle_timeout_ = 0;
         std::int32_t player_type_id_ = 159;   // registry id of minecraft:player
         std::unordered_map<std::int32_t, Member> players_;
         mutable std::vector<std::int32_t> ids_;

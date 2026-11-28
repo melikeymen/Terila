@@ -83,6 +83,13 @@ namespace terila::network {
     void Connection::handle_play(std::int32_t id, const std::vector<std::uint8_t>& payload) {
         const auto& ids = terila::protocol::packet_ids();
 
+        // An empty play packet is the client's tick marker, which keeps arriving while the
+        // player does nothing, and a keep-alive reply only proves the socket is alive.
+        // Neither is play, so the idle clock waits for something real.
+        if (!payload.empty() && id != ids.play_keep_alive_serverbound) {
+            last_action_ = std::chrono::steady_clock::now();
+        }
+
         if (id == ids.play_keep_alive_serverbound) {
             auto value = terila::protocol::read_int64(payload.data(), payload.size());
             if (!value.has_value()) {

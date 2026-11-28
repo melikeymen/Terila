@@ -7,6 +7,9 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `/setidletimeout <minutes>`: one shared timeout drops a player who stops sending play
+  packets, with keep-alive replies and the client's empty tick marker left out of the
+  clock; zero disables the check, and every new value is printed back as vanilla prints it
 - `/save-all [flush]`: every joined player's connection writes the columns its dimension
   edited in memory and then everything still queued, and the region metadata of each
   dimension is flushed once afterwards. The write is complete when the command returns, so

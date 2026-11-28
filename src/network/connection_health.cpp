@@ -5,6 +5,7 @@
 #include "protocol/player_state.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <string>
 
@@ -159,6 +160,18 @@ namespace terila::network {
     void Connection::tick_time() {
         if (!joined_) {
             return;
+        }
+
+        // A quiet player is dropped, but a quiet socket is not the same thing: keep-alive
+        // replies and the client's tick marker keep arriving without any play behind them.
+        // The clock only moves on real packets, which is what vanilla times out on too.
+        if (hub_ != nullptr && !closing_) {
+            const int idle_minutes = hub_->idle_timeout();
+            if (idle_minutes > 0 && std::chrono::steady_clock::now() - last_action_ >=
+                    std::chrono::minutes(idle_minutes)) {
+                kick("You have been idle for too long!");
+                return;
+            }
         }
 
         // Vanilla's peaceful regeneration: a full food bar heals a heart every four seconds.

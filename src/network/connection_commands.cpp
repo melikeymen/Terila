@@ -234,6 +234,14 @@ namespace terila::network {
             return connection_.hub_ != nullptr && connection_.hub_->request_stop();
         }
 
+        bool set_idle_timeout(int minutes) override {
+            if (connection_.hub_ == nullptr) {
+                return false;
+            }
+            connection_.hub_->set_idle_timeout(minutes);
+            return true;
+        }
+
         int weather() const override {
             return connection_.weather_ == nullptr
                 ? 0

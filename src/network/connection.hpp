@@ -469,6 +469,9 @@ namespace terila::network {
         std::int32_t next_teleport_id_ = 1;
         std::int64_t pending_keep_alive_id_ = 0;
         bool keep_alive_answered_ = true;
+        // The last packet that showed the player doing something. Keep-alive replies and the
+        // client's empty tick marker do not count, so /setidletimeout measures real play.
+        std::chrono::steady_clock::time_point last_action_ = std::chrono::steady_clock::now();
         std::string username_;
         std::string remote_;
         bool joined_ = false;

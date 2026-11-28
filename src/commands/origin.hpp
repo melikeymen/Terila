@@ -152,6 +152,11 @@ namespace terila::commands {
         // Writes what every joined player holds and flushes the region metadata. False when
         // nobody could write.
         virtual bool save_all() { return false; }
+        // Minutes without a packet from a player end that session; zero keeps everyone.
+        virtual bool set_idle_timeout(int minutes) {
+            (void)minutes;
+            return false;
+        }
         // Ends the process after the current tick. False when the build has nobody who
         // can end it.
         virtual bool stop_server() { return false; }

@@ -32,6 +32,7 @@ namespace {
         int weather_kind = 0;
         std::int64_t weather_ticks = 0;
         bool stop_requested = false;
+        int idle_timeout = 0;
         bool save_requested = false;
         bool save_ok = true;
         bool world_spawn_set = false;
@@ -159,6 +160,11 @@ namespace {
 
         bool stop_server() override {
             stop_requested = true;
+            return true;
+        }
+
+        bool set_idle_timeout(int minutes) override {
+            idle_timeout = minutes;
             return true;
         }
 
@@ -838,4 +844,38 @@ TEST(CommandDispatchTest, KickClosesTheTargetWithItsReason) {
     EXPECT_TRUE(harness.registry.run(origin, "kick @s go away", scope).ok);
     ASSERT_EQ(harness.game.kicked.size(), 1u);
     EXPECT_EQ(harness.game.kicked[0], "go away");
+}
+
+TEST(CommandDispatchTest, SetIdleTimeoutStoresTheMinutes) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "setidletimeout 5", scope).ok);
+    EXPECT_EQ(harness.game.idle_timeout, 5);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Set player idle timeout to 5 minutes"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, SetIdleTimeoutWithZeroDisablesIt) {
+    Harness harness;
+    harness.game.idle_timeout = 5;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "setidletimeout 0", scope).ok);
+    EXPECT_EQ(harness.game.idle_timeout, 0);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Disabled player idle timeout"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, SetIdleTimeoutRefusesNegativeMinutes) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_FALSE(harness.registry.run(origin, "setidletimeout -1", scope).ok);
+    EXPECT_EQ(harness.game.idle_timeout, 0);
 }
