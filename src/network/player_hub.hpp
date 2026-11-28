@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -64,6 +65,16 @@ namespace terila::network {
 
         // /kick closes the socket the owning connection holds.
         using Kicker = std::function<bool(const std::string& reason)>;
+
+        // Experience is kept by the connection that owns the player, the way health is; a
+        // command can name any player, so the hub carries the change over.
+        struct Experience {
+            std::int32_t points = 0;
+            std::int32_t level = 0;
+        };
+
+        using ExperienceSetter = std::function<bool(std::int32_t points, std::int32_t level)>;
+        using ExperienceReader = std::function<Experience()>;
 
         // /clear works on the inventory the owning connection holds, the way /give does.
         using Clearer = std::function<std::int32_t(std::int32_t item_id, int max_count)>;
@@ -264,6 +275,38 @@ namespace terila::network {
             return it != players_.end() && it->second.clear
                 ? it->second.clear(item_id, max_count)
                 : 0;
+        }
+
+        void set_experience_setter(std::int32_t entity_id, ExperienceSetter setter)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.experience_set = std::move(setter);
+            }
+        }
+
+        void set_experience_reader(std::int32_t entity_id, ExperienceReader reader)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.experience_get = std::move(reader);
+            }
+        }
+
+        bool set_experience(std::int32_t entity_id, std::int32_t points, std::int32_t level)
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.experience_set &&
+                it->second.experience_set(points, level);
+        }
+
+        std::optional<Experience> experience_of(std::int32_t entity_id) const
+        {
+            const auto it = players_.find(entity_id);
+            if (it == players_.end() || !it->second.experience_get) {
+                return std::nullopt;
+            }
+            return it->second.experience_get();
         }
 
         void set_saver(std::int32_t entity_id, Saver saver)
@@ -533,6 +576,8 @@ namespace terila::network {
             Damager hurt;
             Killer slay;
             Clearer clear;
+            ExperienceSetter experience_set;
+            ExperienceReader experience_get;
             Saver save;
             Kicker kick;
             SpawnSetter set_spawn;

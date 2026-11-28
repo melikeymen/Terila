@@ -50,6 +50,28 @@ TEST(PlayerStateTest, SetHealthCarriesHealthFoodAndSaturation) {
     EXPECT_EQ(frame.size(), start + 1 + 4 + 1 + 4);
 }
 
+TEST(PlayerStateTest, SetExperienceCarriesTheBarTheLevelAndTheTotal) {
+    protocol::packet_ids().play_set_experience = 0x69;
+
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_set_experience(frame, 0.25f, 3, 30));
+
+    const auto start = header_size(frame);
+    ASSERT_GT(start, 0u);
+    ASSERT_EQ(frame[start], 0x69);
+
+    std::uint32_t bits = 0;
+    for (int i = 0; i < 4; ++i) {
+        bits = (bits << 8) | frame[start + 1 + static_cast<std::size_t>(i)];
+    }
+    float progress = 0.0f;
+    std::memcpy(&progress, &bits, sizeof(progress));
+    EXPECT_FLOAT_EQ(progress, 0.25f);
+    EXPECT_EQ(frame[start + 5], 3) << "level";
+    EXPECT_EQ(frame[start + 6], 30) << "total points";
+    EXPECT_EQ(frame.size(), start + 1 + 4 + 1 + 1);
+}
+
 TEST(PlayerStateTest, SetTimeSendsTheOverworldClock) {
     protocol::packet_ids().play_set_time = 0x73;
 

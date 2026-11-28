@@ -124,6 +124,12 @@ namespace terila::network {
         // /kill: an unconditional hit, so a creative player dies to it as well.
         bool kill_player(const std::string& cause);
         void send_health();
+        // The experience bar, the level and the total the bar is read from.
+        void send_experience();
+        // Applies a new total and level, then shows the bar they add up to.
+        bool set_experience(std::int32_t points, std::int32_t level);
+        std::int32_t experience_points() const { return experience_points_; }
+        std::int32_t experience_level() const { return experience_level_; }
         // The death screen, the combat message and the state behind them, shared by a hit
         // that empties the health bar and by /kill.
         void die(const std::string& cause);
@@ -588,6 +594,10 @@ namespace terila::network {
         float health_ = 20.0f;
         std::int32_t food_ = 20;
         float saturation_ = 5.0f;
+        // Experience travels as a total and the level it reached; the bar is derived from
+        // the two when the packet is built.
+        std::int32_t experience_points_ = 0;
+        std::int32_t experience_level_ = 0;
         bool dead_ = false;
         int time_sync_ticks_ = 0;
         int regen_ticks_ = 0;

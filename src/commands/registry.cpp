@@ -71,6 +71,7 @@ namespace terila::commands {
         install_clear(*this);
         install_server_control(*this);
         install_weather(*this);
+        install_experience(*this);
 
         // One pass over the loaded block table, so a test that names a block can tell
         // which block a state id belongs to.

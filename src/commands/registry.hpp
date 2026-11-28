@@ -80,6 +80,7 @@ namespace terila::commands {
     void install_clear(Registry& registry);
     void install_server_control(Registry& registry);
     void install_weather(Registry& registry);
+    void install_experience(Registry& registry);
 
     // Resolves a selector against the players the origin can see, with the error the command
     // should report when nothing matched.

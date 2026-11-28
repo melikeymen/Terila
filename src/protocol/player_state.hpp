@@ -1,6 +1,7 @@
 #pragma once
 
-// The packets that carry a player's own state: health, the world clock, death and respawn.
+// The packets that carry a player's own state: health, experience, the world clock, death
+// and respawn.
 // Field layouts follow ClientboundSetHealthPacket, ClientboundSetTimePacket,
 // ClientboundPlayerCombatKillPacket, ClientboundRespawnPacket and ServerboundClientCommandPacket
 // of the decompiled server.
@@ -45,6 +46,20 @@ namespace terila::protocol {
         write_float(payload, saturation);
         if (!write_packet(output, packet_ids().play_set_health, payload)) {
             LOG_WARN(Protocol, "write_set_health: failed");
+            return false;
+        }
+        return true;
+    }
+
+    // experience bar (float, 0..1), level (varint), total points (varint).
+    inline bool write_set_experience(std::vector<std::uint8_t>& output, float progress,
+        std::int32_t level, std::int32_t total) {
+        std::vector<std::uint8_t> payload;
+        write_float(payload, progress);
+        write_varint(payload, level);
+        write_varint(payload, total);
+        if (!write_packet(output, packet_ids().play_set_experience, payload)) {
+            LOG_WARN(Protocol, "write_set_experience: failed");
             return false;
         }
         return true;

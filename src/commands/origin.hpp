@@ -155,6 +155,25 @@ namespace terila::commands {
             (void)max_count;
             return 0;
         }
+        // A player's experience: the points gathered and the level they add up to. The two
+        // travel together, because a level is a reading of the points and not a second
+        // pile a command can set on its own.
+        virtual std::int32_t experience_points(std::int32_t entity) const {
+            (void)entity;
+            return 0;
+        }
+        virtual std::int32_t experience_level(std::int32_t entity) const {
+            (void)entity;
+            return 0;
+        }
+        virtual bool set_experience(std::int32_t entity, std::int32_t points,
+            std::int32_t level) {
+            (void)entity;
+            (void)points;
+            (void)level;
+            return false;
+        }
+
         // Writes what every joined player holds and flushes the region metadata. False when
         // nobody could write.
         virtual bool save_all() { return false; }

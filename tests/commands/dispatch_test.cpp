@@ -28,6 +28,7 @@ namespace {
         std::vector<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t>> drops;
         std::vector<std::tuple<double, double, double>> spawn_points;
         std::vector<std::pair<std::int32_t, int>> clears;
+        std::map<std::int32_t, std::pair<std::int32_t, std::int32_t>> experience;
         std::vector<std::string> kicked;
         int weather_kind = 0;
         std::int64_t weather_ticks = 0;
@@ -154,6 +155,22 @@ namespace {
         std::int32_t clear_items(std::int32_t, std::int32_t item_id, int max_count) override {
             clears.emplace_back(item_id, max_count);
             return 2;
+        }
+
+        std::int32_t experience_points(std::int32_t entity) const override {
+            const auto it = experience.find(entity);
+            return it == experience.end() ? 0 : it->second.first;
+        }
+
+        std::int32_t experience_level(std::int32_t entity) const override {
+            const auto it = experience.find(entity);
+            return it == experience.end() ? 0 : it->second.second;
+        }
+
+        bool set_experience(std::int32_t entity, std::int32_t points,
+            std::int32_t level) override {
+            experience[entity] = { points, level };
+            return true;
         }
 
         bool save_all() override {
@@ -958,6 +975,74 @@ TEST(CommandDispatchTest, ExecuteIfDimensionReadsTheSourceAndTheChain) {
         "execute if dimension minecraft:the_end run give minecraft:diamond", scope);
     EXPECT_EQ(elsewhere.count, 0);
     EXPECT_EQ(harness.game.gifts.size(), 2u);
+}
+
+TEST(CommandDispatchTest, XpAddsPointsAndReadsTheLevelOffThem) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "xp add Alex 30 points", scope).ok);
+    ASSERT_EQ(harness.game.experience.count(1), 1u);
+    EXPECT_EQ(harness.game.experience[1].first, 30);
+    EXPECT_EQ(harness.game.experience[1].second, 3);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Gave Alex 30 experience points"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, XpAddsWholeLevels) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "xp add Alex 2 levels", scope).ok);
+    ASSERT_EQ(harness.game.experience.count(1), 1u);
+    // Sixteen points is exactly the floor of level two.
+    EXPECT_EQ(harness.game.experience[1].first, 16);
+    EXPECT_EQ(harness.game.experience[1].second, 2);
+}
+
+TEST(CommandDispatchTest, XpSetStartsFromTheLevelFloor) {
+    Harness harness;
+    harness.game.experience[1] = { 300, 10 };
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "xp set Alex 5 levels", scope).ok);
+    EXPECT_EQ(harness.game.experience[1].first, 55);
+    EXPECT_EQ(harness.game.experience[1].second, 5);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Set Alex's experience level to 5"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, XpNeverGoesBelowZero) {
+    Harness harness;
+    harness.game.experience[1] = { 10, 1 };
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "xp add Alex -50 points", scope).ok);
+    EXPECT_EQ(harness.game.experience[1].first, 0);
+    EXPECT_EQ(harness.game.experience[1].second, 0);
+}
+
+TEST(CommandDispatchTest, XpQueryReportsPointsAndLevels) {
+    Harness harness;
+    harness.game.experience[1] = { 30, 3 };
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "xp query Alex points", scope).ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Alex has 30 experience points"),
+        std::string::npos);
+
+    harness.replies.clear();
+    EXPECT_TRUE(harness.registry.run(origin, "xp query @a levels", scope).ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("combined total of 3 experience levels"),
+        std::string::npos);
 }
 
 TEST(CommandDispatchTest, ExecuteIfReportsATestItCannotRun) {

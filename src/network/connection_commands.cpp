@@ -236,6 +236,30 @@ namespace terila::network {
             return connection_.hub_->clear_items(entity, item_id, max_count);
         }
 
+        std::int32_t experience_points(std::int32_t entity) const override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.experience_points();
+            }
+            const auto found = connection_.hub_->experience_of(entity);
+            return found ? found->points : 0;
+        }
+
+        std::int32_t experience_level(std::int32_t entity) const override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.experience_level();
+            }
+            const auto found = connection_.hub_->experience_of(entity);
+            return found ? found->level : 0;
+        }
+
+        bool set_experience(std::int32_t entity, std::int32_t points,
+            std::int32_t level) override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.set_experience(points, level);
+            }
+            return connection_.hub_->set_experience(entity, points, level);
+        }
+
         bool save_all() override {
             const bool saved = connection_.hub_ != nullptr ? connection_.hub_->save_all()
                                                            : connection_.save_world();

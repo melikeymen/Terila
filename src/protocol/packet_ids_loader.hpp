@@ -139,6 +139,9 @@ namespace terila::protocol {
         set(ids.play_take_item_entity, find("play", "clientbound", "minecraft:take_item_entity"), "play_take_item_entity");
         set(ids.play_set_health, find("play", "clientbound", "minecraft:set_health"), "play_set_health");
         set(ids.play_set_time, find("play", "clientbound", "minecraft:set_time"), "play_set_time");
+        set(ids.play_set_experience,
+            find("play", "clientbound", "minecraft:set_experience"),
+            "play_set_experience");
         set(ids.play_change_difficulty,
             find("play", "clientbound", "minecraft:change_difficulty"),
             "play_change_difficulty");

@@ -109,6 +109,7 @@ target_sources(terila PRIVATE
     "src/commands/commands/clear.cpp"
     "src/commands/commands/server_control.cpp"
     "src/commands/commands/weather.cpp"
+    "src/commands/commands/experience.cpp"
     "src/network/connection_commands.cpp"
     "src/data/recipe_book.hpp"
     "src/data/recipe_book.cpp"
@@ -457,6 +458,7 @@ add_executable(protocol_tests
     "src/commands/commands/clear.cpp"
     "src/commands/commands/server_control.cpp"
     "src/commands/commands/weather.cpp"
+    "src/commands/commands/experience.cpp"
     "src/data/input_store.cpp"
     "src/log/logger.cpp"
 )

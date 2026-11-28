@@ -7,6 +7,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `/xp add|set|query <targets> ... [points|levels]`: a player's experience, kept as the
+  total points and the level they add up to, with the bar derived from the two and sent
+  to the client after every change; `add` moves a negative amount the other way and
+  nothing goes below zero
 - `/execute if|unless <entity|dimension|block> ...`: a test that decides whether the rest of
   the chain runs, naming a selector, a dimension or one block at a position. A block
   written without properties matches every variant of it, `execute in` sets the dimension

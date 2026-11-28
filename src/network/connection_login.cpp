@@ -276,6 +276,7 @@ namespace terila::network {
             // The client starts at full health, but the server has to say so once: the value
             // it shows is the one set_health carried, not the one it guessed.
             send_health();
+            send_experience();
             send_time();
             send_weather();
             LOG_INFO(Network, "{} joined the game", username_);
@@ -360,6 +361,23 @@ namespace terila::network {
                         return connection->clear_inventory(item_id, max_count);
                     }
                     return 0;
+                });
+                // Experience lives on the connection that owns the player, like the health
+                // and the inventory, so a command naming anybody is carried over here.
+                hub_->set_experience_reader(entity_id_, [weak_self]() {
+                    PlayerHub::Experience out;
+                    if (const auto connection = weak_self.lock()) {
+                        out.points = connection->experience_points();
+                        out.level = connection->experience_level();
+                    }
+                    return out;
+                });
+                hub_->set_experience_setter(entity_id_, [weak_self](std::int32_t points,
+                    std::int32_t level) {
+                    if (const auto connection = weak_self.lock()) {
+                        return connection->set_experience(points, level);
+                    }
+                    return false;
                 });
                 hub_->set_saver(entity_id_, [weak_self]() {
                     if (const auto connection = weak_self.lock()) {

@@ -1,5 +1,6 @@
 #include "network/connection.hpp"
 
+#include "entity/experience.hpp"
 #include "protocol/chat.hpp"
 #include "protocol/play.hpp"
 #include "protocol/player_state.hpp"
@@ -30,6 +31,23 @@ namespace terila::network {
         if (terila::protocol::write_set_health(out, health_, food_, saturation_)) {
             send(out);
         }
+    }
+
+    void Connection::send_experience() {
+        std::vector<std::uint8_t> out;
+        const float progress = terila::entity::experience_progress(experience_points_,
+            experience_level_);
+        if (terila::protocol::write_set_experience(out, progress, experience_level_,
+                experience_points_)) {
+            send(out);
+        }
+    }
+
+    bool Connection::set_experience(std::int32_t points, std::int32_t level) {
+        experience_points_ = std::max<std::int32_t>(0, points);
+        experience_level_ = std::clamp(level, 0, terila::entity::kMaxExperienceLevel);
+        send_experience();
+        return true;
     }
 
     // Damage types are not modelled yet, so the cause is only used for the death screen; the
@@ -111,6 +129,8 @@ namespace terila::network {
             send(out);
         }
         send_health();
+        // Dying does not take the experience away, so the bar is restored with the health.
+        send_experience();
 
         player_x_ = spawn_x_ + 0.5;
         player_z_ = spawn_z_ + 0.5;
