@@ -71,6 +71,17 @@ namespace terila::commands {
         install_clear(*this);
         install_server_control(*this);
         install_weather(*this);
+
+        // One pass over the loaded block table, so a test that names a block can tell
+        // which block a state id belongs to.
+        state_index_.clear();
+        for (const auto& [name, variants] : data_.block_states) {
+            for (const auto& variant : variants) {
+                if (variant.id >= 0) {
+                    state_index_.try_emplace(variant.id, StateLookup{ name, &variant });
+                }
+            }
+        }
     }
 
     namespace {
@@ -144,6 +155,14 @@ namespace terila::commands {
     std::int32_t Registry::parser_id(std::string_view wire, std::int32_t fallback) const {
         const auto found = data_.command_argument_types.find(std::string(wire));
         return found == data_.command_argument_types.end() ? fallback : found->second;
+    }
+
+    std::optional<Registry::StateLookup> Registry::state_lookup(std::int32_t id) const {
+        const auto found = state_index_.find(id);
+        if (found == state_index_.end()) {
+            return std::nullopt;
+        }
+        return found->second;
     }
 
     // Tries every child of `node` from the cursor, in declaration order, and backtracks to

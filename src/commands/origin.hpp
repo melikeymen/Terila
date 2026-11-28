@@ -29,6 +29,12 @@ namespace terila::commands {
         // Everything the source can see, players included. A selector written as @e reads
         // this; @a, @p, @r and a plain name stay on players().
         virtual std::vector<Target> entities() const { return players(); }
+        // The dimension a player stands in, spelled as the registry spells it. Empty when
+        // this source cannot tell.
+        virtual std::string_view dimension_of(std::int32_t entity) const {
+            (void)entity;
+            return {};
+        }
         virtual bool give(std::int32_t entity, std::int32_t item_id, std::int32_t count,
             const item::ComponentsPtr& components) = 0;
         virtual bool teleport(std::int32_t entity, double x, double y, double z,

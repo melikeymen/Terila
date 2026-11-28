@@ -87,6 +87,20 @@ namespace terila::network {
             return -1;
         }
 
+        // Which world a player stands in, so `execute if dimension` can compare it with the
+        // name the line wrote.
+        std::string_view dimension_of(std::int32_t entity) const override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return terila::world::worldgen::dimension_name(connection_.dimension_);
+            }
+            for (const auto& member : connection_.hub_->member_info()) {
+                if (member.entity == entity) {
+                    return terila::world::worldgen::dimension_name(member.dimension);
+                }
+            }
+            return {};
+        }
+
         bool summon(std::string_view type, double x, double y, double z) override {
             return connection_.summon_entity(type, x, y, z);
         }

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -38,10 +39,12 @@ namespace terila::commands {
     };
 
     // A block written as `<id>` or `<id>[<property>=<value>,...]`, resolved to the state id
-    // the world stores.
+    // the world stores. The properties the line named are kept, so a test can match any
+    // variant of the block instead of only the one that was resolved.
     struct BlockStateValue {
         std::int32_t id = -1;
         std::string name;
+        std::vector<std::pair<std::string, std::string>> properties;
     };
 
     using Value = std::variant<std::monostate, bool, std::int64_t, double, std::string,

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +19,113 @@ namespace terila::commands {
 
         std::string_view next_word(Cursor& cursor) {
             return cursor.peek();
+        }
+
+        // The name a dimension answers to: `nether` and `minecraft:nether` both mean the
+        // registry's `minecraft:the_nether`.
+        std::string canonical_dimension(std::string_view name) {
+            std::string id = lower(name);
+            if (id.find(':') == std::string::npos) {
+                id = "minecraft:" + id;
+            }
+            if (id == "minecraft:nether") {
+                id = "minecraft:the_nether";
+            }
+            else if (id == "minecraft:end") {
+                id = "minecraft:the_end";
+            }
+            return id;
+        }
+
+        // One `if`/`unless` test, read where the chain stands. Nothing comes back when the
+        // line names a test this build cannot run, so the command fails instead of acting
+        // as if the test had held.
+        std::optional<bool> read_condition(Exec& exec, Origin& origin, Cursor& cursor) {
+            if (cursor.literal("entity")) {
+                auto value = Parser::entities().read(cursor);
+                if (!value) {
+                    origin.say("Expected a target selector");
+                    return std::nullopt;
+                }
+                const auto* selector = std::get_if<Selector>(&*value);
+                if (selector == nullptr) {
+                    origin.say("Expected a target selector");
+                    return std::nullopt;
+                }
+                std::string error;
+                return !targets_of(*selector, origin, error).empty();
+            }
+
+            if (cursor.literal("dimension")) {
+                auto value = Parser::resource_location().read(cursor);
+                if (!value) {
+                    origin.say("Expected a dimension");
+                    return std::nullopt;
+                }
+                const auto* wanted = std::get_if<std::string>(&*value);
+                if (wanted == nullptr) {
+                    origin.say("Expected a dimension");
+                    return std::nullopt;
+                }
+                // `execute in` already settled which world the chain reads from; the source
+                // itself answers the rest.
+                std::string current = origin.dimension;
+                if (current.empty() && origin.game != nullptr) {
+                    current = std::string(origin.game->dimension_of(origin.entity));
+                }
+                if (current.empty()) {
+                    return false;
+                }
+                return canonical_dimension(current) == canonical_dimension(*wanted);
+            }
+
+            if (cursor.literal("block")) {
+                auto position_value = Parser::position().read(cursor);
+                if (!position_value) {
+                    origin.say("Expected a position");
+                    return std::nullopt;
+                }
+                auto block_value = exec.registry.block_state_parser().read(cursor);
+                if (!block_value) {
+                    origin.say("Expected a block");
+                    return std::nullopt;
+                }
+                const auto* position = std::get_if<Position>(&*position_value);
+                const auto* block = std::get_if<BlockStateValue>(&*block_value);
+                if (position == nullptr || block == nullptr || origin.game == nullptr) {
+                    return false;
+                }
+
+                double fx = 0.0;
+                double fy = 0.0;
+                double fz = 0.0;
+                resolve_position(*position, origin.x, origin.y, origin.z, origin.yaw,
+                    origin.pitch, fx, fy, fz);
+                if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz)) {
+                    return false;
+                }
+                const auto state = origin.game->block_state_at(
+                    static_cast<std::int32_t>(std::floor(fx)),
+                    static_cast<std::int32_t>(std::floor(fy)),
+                    static_cast<std::int32_t>(std::floor(fz)));
+                const auto found = exec.registry.state_lookup(state);
+                if (!found || found->block != block->name) {
+                    return false;
+                }
+                // A block written without properties matches every variant of it, the way
+                // the game's block predicate does.
+                for (const auto& [key, value] : block->properties) {
+                    const auto property = found->variant->properties.find(key);
+                    if (property == found->variant->properties.end() ||
+                        property->second != value) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            origin.say("Unsupported execute test '" + std::string(cursor.peek()) + "'");
+            return std::nullopt;
         }
 
         Result run_chain(Exec& exec, Origin origin, std::string_view text, std::size_t start) {
@@ -39,6 +147,20 @@ namespace terila::commands {
                         return Result{ 0, false };
                     }
                     return exec.registry.run(origin, tail, exec.scope);
+                }
+
+                // A test decides whether the rest of the chain runs at all: it answers
+                // nothing itself, and `unless` is the same test read the other way round.
+                if (cursor.literal("if") || cursor.literal("unless")) {
+                    const bool positive = !equal_ignore_case(keyword, "unless");
+                    const auto holds = read_condition(exec, origin, cursor);
+                    if (!holds) {
+                        return Result{ 0, false };
+                    }
+                    if (*holds != positive) {
+                        return Result{ 0, true };
+                    }
+                    continue;
                 }
 
                 // `in <dimension>` does not move the source, it only says which world the
@@ -240,6 +362,20 @@ namespace terila::commands {
         wire_tail(rotated.wire_argument("rotation", Parser::rotation()));
 
         wire_tail(execute.wire_literal("align").wire_argument("axes", Parser::text()));
+
+        // A test carries the command that follows it, so the client offers `if entity`,
+        // `if dimension` and `if block` instead of one opaque argument.
+        const auto wire_tests = [&registry](Node& node) {
+            wire_tail(node.wire_literal("entity")
+                    .wire_argument("targets", Parser::entities()));
+            wire_tail(node.wire_literal("dimension")
+                    .wire_argument("dimension", Parser::resource_location()));
+            wire_tail(node.wire_literal("block")
+                    .wire_argument("pos", Parser::position())
+                    .wire_argument("block", registry.block_state_parser()));
+        };
+        wire_tests(execute.wire_literal("if"));
+        wire_tests(execute.wire_literal("unless"));
     }
 
 } // namespace terila::commands

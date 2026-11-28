@@ -7,8 +7,10 @@
 #include "protocol/command_tree.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace terila::commands {
@@ -38,6 +40,14 @@ namespace terila::commands {
         const data::RegistryData& data() const { return data_; }
         const item::ComponentIds& components() const { return components_; }
 
+        // One block state as the grammar can test it: the block it belongs to and the
+        // variant behind the id. The views point into the registry data.
+        struct StateLookup {
+            std::string_view block;
+            const data::BlockStateInfo* variant = nullptr;
+        };
+        std::optional<StateLookup> state_lookup(std::int32_t id) const;
+
         // The parsers that need registry data carry it with them.
         Parser item_parser() const;
         Parser block_state_parser() const;
@@ -47,6 +57,8 @@ namespace terila::commands {
         const data::RegistryData& data_;
         const item::ComponentIds& components_;
         Node root_;
+        // State id to the block that owns it, built once from the loaded block table.
+        std::unordered_map<std::int32_t, StateLookup> state_index_;
     };
 
     // Installed by command_*.cpp, one per command family.

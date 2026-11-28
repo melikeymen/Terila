@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace terila::commands {
 
@@ -495,7 +496,7 @@ namespace terila::commands {
                 cursor.fail(Problem::Invalid, "no state of '" + id + "' has those properties");
                 return std::nullopt;
             }
-            return BlockStateValue{ chosen, id };
+            return BlockStateValue{ chosen, id, std::move(wanted) };
         }
 
         // The item argument may carry quoted text and component brackets, so it is read

@@ -50,6 +50,7 @@ namespace {
         std::int64_t day = 0;
         bool is_night = false;
         int syncs = 0;
+        std::string dimension = "minecraft:overworld";
 
         FakeGame() {
             members = {
@@ -59,6 +60,8 @@ namespace {
         }
 
         std::vector<commands::Target> players() const override { return members; }
+
+        std::string_view dimension_of(std::int32_t) const override { return dimension; }
 
         bool give(std::int32_t entity, std::int32_t item_id, std::int32_t count,
             const terila::item::ComponentsPtr&) override {
@@ -878,4 +881,96 @@ TEST(CommandDispatchTest, SetIdleTimeoutRefusesNegativeMinutes) {
 
     EXPECT_FALSE(harness.registry.run(origin, "setidletimeout -1", scope).ok);
     EXPECT_EQ(harness.game.idle_timeout, 0);
+}
+
+TEST(CommandDispatchTest, ExecuteIfEntityRunsTheTailOnlyWhenSomethingMatches) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin,
+        "execute if entity @a run give minecraft:stone", scope).ok);
+    ASSERT_EQ(harness.game.gifts.size(), 1u);
+
+    const auto missed = harness.registry.run(origin,
+        "execute if entity @a[name=Nobody] run give minecraft:diamond", scope);
+    EXPECT_TRUE(missed.ok);
+    EXPECT_EQ(missed.count, 0);
+    EXPECT_EQ(harness.game.gifts.size(), 1u);
+}
+
+TEST(CommandDispatchTest, ExecuteUnlessRunsWhenTheTestFails) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto ran = harness.registry.run(origin,
+        "execute unless entity @a[name=Nobody] run give minecraft:stone", scope);
+    EXPECT_TRUE(ran.ok);
+    ASSERT_EQ(harness.game.gifts.size(), 1u);
+
+    const auto skipped = harness.registry.run(origin,
+        "execute unless entity @a run give minecraft:diamond", scope);
+    EXPECT_EQ(skipped.count, 0);
+    EXPECT_EQ(harness.game.gifts.size(), 1u);
+}
+
+TEST(CommandDispatchTest, ExecuteIfBlockMatchesAnyVariantOfTheNamedBlock) {
+    Harness harness;
+    harness.game.blocks[std::make_tuple(0, 64, 0)] = 3;   // oak_stairs facing south
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin, "execute if block 0 64 0 oak_stairs run say hi",
+        scope).ok);
+    ASSERT_EQ(harness.game.broadcasts.size(), 1u);
+
+    const auto other_facing = harness.registry.run(origin,
+        "execute if block 0 64 0 oak_stairs[facing=north] run say hi", scope);
+    EXPECT_TRUE(other_facing.ok);
+    EXPECT_EQ(other_facing.count, 0);
+    EXPECT_EQ(harness.game.broadcasts.size(), 1u);
+
+    const auto other_block = harness.registry.run(origin,
+        "execute if block 0 64 0 stone run say hi", scope);
+    EXPECT_EQ(other_block.count, 0);
+    EXPECT_EQ(harness.game.broadcasts.size(), 1u);
+}
+
+TEST(CommandDispatchTest, ExecuteIfDimensionReadsTheSourceAndTheChain) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_TRUE(harness.registry.run(origin,
+        "execute if dimension overworld run give minecraft:stone", scope).ok);
+    ASSERT_EQ(harness.game.gifts.size(), 1u);
+
+    // `execute in` changes the world the rest of the chain reads from, and the test follows
+    // it; the caller's own world is left alone.
+    EXPECT_TRUE(harness.registry.run(origin,
+        "execute in nether if dimension minecraft:the_nether run give minecraft:diamond",
+        scope).ok);
+    ASSERT_EQ(harness.game.gifts.size(), 2u);
+    EXPECT_TRUE(origin.dimension.empty());
+
+    const auto elsewhere = harness.registry.run(origin,
+        "execute if dimension minecraft:the_end run give minecraft:diamond", scope);
+    EXPECT_EQ(elsewhere.count, 0);
+    EXPECT_EQ(harness.game.gifts.size(), 2u);
+}
+
+TEST(CommandDispatchTest, ExecuteIfReportsATestItCannotRun) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin,
+        "execute if biome 0 64 0 minecraft:plains run say hi", scope);
+
+    EXPECT_FALSE(result.ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Unsupported execute test"),
+        std::string::npos);
+    EXPECT_TRUE(harness.game.broadcasts.empty());
 }

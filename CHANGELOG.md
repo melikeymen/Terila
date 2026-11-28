@@ -7,6 +7,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `/execute if|unless <entity|dimension|block> ...`: a test that decides whether the rest of
+  the chain runs, naming a selector, a dimension or one block at a position. A block
+  written without properties matches every variant of it, `execute in` sets the dimension
+  the test reads, and a test this build cannot run is reported instead of silently passing
 - `/setidletimeout <minutes>`: one shared timeout drops a player who stops sending play
   packets, with keep-alive replies and the client's empty tick marker left out of the
   clock; zero disables the check, and every new value is printed back as vanilla prints it
