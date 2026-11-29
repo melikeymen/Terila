@@ -64,6 +64,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A boat aimed at water started part way down the water cell, so its deck was already
+  under the surface, it counted as submerged and slowly sank to the bottom instead of
+  staying on the water. A hull now starts on the water surface the aim stopped at, which
+  is what the game's own ray gives it
 - `/stop` no longer leaves the connections to be torn down by the io context: every
   socket is closed and the completions already queued are run before the loop ends,
   which removes the access violation on the way out. The close is also what flushes

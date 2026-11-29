@@ -38,8 +38,19 @@ namespace terila::network {
         }
 
         const double x = static_cast<double>(clicked.x) + std::clamp(cursor_x, 0.0, 1.0);
-        const double y = static_cast<double>(clicked.y) + std::clamp(cursor_y, 0.0, 1.0);
+        double y = static_cast<double>(clicked.y) + std::clamp(cursor_y, 0.0, 1.0);
         const double z = static_cast<double>(clicked.z) + std::clamp(cursor_z, 0.0, 1.0);
+        // A ray that is allowed to stop on a fluid stops on its surface rather than inside the
+        // cell it fills, so a hull aimed at water starts on the top of that water. A hull that
+        // starts with its deck under the surface counts as submerged and sinks to the bottom.
+        if (fluids_.is_fluid(state_at(terila::world::BlockPos{ clicked.x, clicked.y, clicked.z }))) {
+            std::int32_t top = clicked.y;
+            while (inside_world(top + 1) &&
+                fluids_.is_fluid(state_at(terila::world::BlockPos{ clicked.x, top + 1, clicked.z }))) {
+                ++top;
+            }
+            y = static_cast<double>(top) + 1.0;
+        }
         if (!inside_world(static_cast<std::int32_t>(std::floor(y)))) {
             return false;
         }
