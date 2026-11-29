@@ -168,6 +168,14 @@ namespace terila::network {
         disconnect_with(reason);
     }
 
+    void Connection::shutdown(std::string_view reason) {
+        if (closed_) {
+            return;
+        }
+        kick(reason);
+        close();
+    }
+
     void Connection::disconnect_with(std::string_view reason) {
         if (closed_ || closing_) {
             return;

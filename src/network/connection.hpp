@@ -169,6 +169,10 @@ namespace terila::network {
 
         bool joined() const { return joined_; }
 
+        // Ends this connection for good: the client is told why, then the socket
+        // closes, which is also what flushes the edits still queued here.
+        void shutdown(std::string_view reason);
+
         // /clear: empties matching stacks and reports how many items left the inventory.        // An item of 0 matches every stack; a max_count of 0 means no limit.
         std::int32_t clear_inventory(std::int32_t item_id, int max_count);
         // /kick: the client receives the reason in a disconnect packet, then the socket

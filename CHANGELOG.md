@@ -58,6 +58,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- `/stop` no longer leaves the connections to be torn down by the io context: every
+  socket is closed and the completions already queued are run before the loop ends,
+  which removes the access violation on the way out. The close is also what flushes
+  the edits of a player whose socket still had a write in flight, so a stop no longer
+  drops the last blocks that player changed
 - `/execute` is no longer offered to the client as one `arguments` placeholder: its
   modifiers are spelled out in the command tree, so typing it suggests `run`, `as`, `at`,
   `in`, `positioned`, `rotated` and `align` while the server still reads the chain itself

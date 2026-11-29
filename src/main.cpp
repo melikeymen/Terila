@@ -894,7 +894,10 @@ int main() {
         asio::post(io, [&io, &players]() {
             for (const auto& weak : players) {
                 if (const auto connection = weak.lock()) {
-                    connection->kick("Server stopped");
+                    // The goodbye is queued, and the close after it is what still
+                    // flushes the edits this player made: a write already in flight
+                    // keeps the socket open, and the loop is about to stop.
+                    connection->shutdown("Server stopped");
                 }
             }
             io.stop();
@@ -1108,6 +1111,21 @@ int main() {
 
     schedule_tick();
     io.run();
+
+    // Each connection is owned by the read operation it was waiting on when the loop
+    // stopped. Closing the sockets and running the completions already queued releases
+    // every connection here, while the context and the world still exist; leaving that to
+    // the context's destructor closes sockets and timers against services that are already
+    // shutting down, which is an access violation on the way out.
+    io.restart();
+    for (const auto& weak : players) {
+        if (const auto connection = weak.lock()) {
+            connection->shutdown("Server stopped");
+        }
+    }
+    for (int round = 0; round < 4 && io.poll() > 0; ++round) {
+    }
+    players.clear();
 
     // Plugin instances hold engine stores and wasm memory, so they are released while the
     // log still writes.
