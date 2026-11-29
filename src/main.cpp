@@ -18,6 +18,7 @@
 #include "protocol/packet_ids_loader.hpp"
 #include "entity/mob.hpp"
 #include "entity/population.hpp"
+#include "entity/experience_bottle.hpp"
 #include "world/block_world.hpp"
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
@@ -643,6 +644,14 @@ int main() {
 
     terila::entity::ItemDropManager drops;
 
+    // Bottles and orbs fly over the same ground the mobs walk on.
+    terila::entity::ExperienceBottleManager bottles;
+    bottles.set_ground_resolver([&world_terrain](double x, double z) {
+        return static_cast<double>(world_terrain.surface_height(
+            static_cast<std::int32_t>(std::floor(x)),
+            static_cast<std::int32_t>(std::floor(z))) + 1.0);
+        });
+
     terila::data::RecipeBook recipes;
     if (!recipes.load("recipes/minecraft.json", "tags/items.json",
             data.item_ids, data.block_state_ids)) {
@@ -938,7 +947,7 @@ int main() {
 
     auto do_accept = [&](auto&& self) -> void {
         acceptor.async_accept(
-            [&acceptor, &data, &mobs, &world, &falling, &fluids, &item_block_state, &block_state_item, &drops, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
+            [&acceptor, &data, &mobs, &world, &falling, &fluids, &item_block_state, &block_state_item, &drops, &bottles, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
                 if (error) {
                     LOG_ERROR(Network, "accept failed: {} ({})", error.message(), error.value());
                     self(self);
@@ -950,7 +959,7 @@ int main() {
                     LOG_DEBUG(Network, "new connection from {}:{}", remote_ep.address().to_string(), remote_ep.port());
                 }
                 auto conn = std::make_shared<terila::network::Connection>(std::move(socket), data, mobs,
-                    world, falling, fluids, item_block_state, player_hub, chunk_stores, &drops, block_state_item,
+                    world, falling, fluids, item_block_state, player_hub, chunk_stores, &drops, &bottles, block_state_item,
                     item_entity_type, &recipes, menu_blocks, furnace_states, furnace_item_id,
                     fluid_items, world_seed, world_type, world_spawn, weather,
                     srv.view_distance,
@@ -1041,6 +1050,7 @@ int main() {
             }
 
             drops.tick(player_positions);
+            bottles.tick(player_positions);
 
             falling.tick();
             fluids.tick();

@@ -4,8 +4,12 @@
 #include "protocol/item.hpp"
 #include "protocol/play.hpp"
 
+#include "entity/experience.hpp"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace terila::network {
 
@@ -258,6 +262,205 @@ namespace terila::network {
             }
             it = known_drops_.erase(it);
         }
+    }
+
+    // A bottle is streamed like a drop: spawned with its facing, moved relatively, and
+    // removed on the tick it breaks. Its splash is per client, so every viewer replays the
+    // particles and the glass for itself.
+    void Connection::send_experience_updates() {
+        if (bottles_ == nullptr || state_ != State::Play || closed_) {
+            return;
+        }
+        // Orbs, bottles and their splash belong to the overworld simulation.
+        if (dimension_ != terila::world::DimensionKind::Overworld) {
+            return;
+        }
+        resolve_experience_ids();
+
+        const double range = static_cast<double>(view_distance_) * 16.0;
+        const double range_sq = range * range;
+
+        std::vector<std::uint8_t> out;
+
+        for (const auto& splash : bottles_->splashes()) {
+            const double dx = splash.x - player_x_;
+            const double dz = splash.z - player_z_;
+            if (dx * dx + dz * dz > range_sq) {
+                continue;
+            }
+
+            // 2002 is the potion splash and 1053 the glass breaking with it; the data of
+            // 2002 carries the colour and the spread of the particles.
+            const std::int32_t bx = static_cast<std::int32_t>(std::floor(splash.x));
+            const std::int32_t by = static_cast<std::int32_t>(std::floor(splash.y));
+            const std::int32_t bz = static_cast<std::int32_t>(std::floor(splash.z));
+            if (terila::protocol::write_level_event(out, 2002, bx, by, bz, -13083194, false)) {
+                send(out);
+            }
+            out.clear();
+            if (terila::protocol::write_level_event(out, 1053, bx, by, bz, 0, false)) {
+                send(out);
+            }
+            out.clear();
+        }
+
+        auto& alive = alive_scratch_;
+        alive.clear();
+
+        if (bottle_entity_type_ != 0) {
+            for (const auto& bottle : bottles_->bottles()) {
+                alive.insert(bottle.id);
+
+                const double dx = bottle.x - player_x_;
+                const double dz = bottle.z - player_z_;
+                if (dx * dx + dz * dz > range_sq) {
+                    if (const auto known = known_bottles_.find(bottle.id);
+                        known != known_bottles_.end()) {
+                        std::vector<std::uint8_t> remove;
+                        if (terila::protocol::write_remove_entity(remove, bottle.id)) {
+                            send(remove);
+                        }
+                        known_bottles_.erase(known);
+                    }
+                    continue;
+                }
+
+                const auto known = known_bottles_.find(bottle.id);
+                if (known == known_bottles_.end()) {
+                    if (terila::protocol::write_add_entity(out, bottle.id, bottle.uuid,
+                            bottle_entity_type_, bottle.x, bottle.y, bottle.z, bottle.yaw,
+                            bottle.pitch, bottle.yaw)) {
+                        send(out);
+                    }
+                    out.clear();
+                    known_bottles_[bottle.id] = KnownBottle{ bottle.x, bottle.y, bottle.z };
+                    continue;
+                }
+
+                const auto dxs = delta_to_short(bottle.x - known->second.x);
+                const auto dys = delta_to_short(bottle.y - known->second.y);
+                const auto dzs = delta_to_short(bottle.z - known->second.z);
+                if (dxs != 0 || dys != 0 || dzs != 0) {
+                    if (terila::protocol::write_move_entity_pos(out, bottle.id, dxs, dys, dzs,
+                            false)) {
+                        send(out);
+                    }
+                    out.clear();
+                    known->second.x = bottle.x;
+                    known->second.y = bottle.y;
+                    known->second.z = bottle.z;
+                }
+            }
+        }
+
+        for (auto it = known_bottles_.begin(); it != known_bottles_.end();) {
+            if (alive.find(it->first) != alive.end()) {
+                ++it;
+                continue;
+            }
+
+            std::vector<std::uint8_t> remove;
+            if (terila::protocol::write_remove_entity(remove, it->first)) {
+                send(remove);
+            }
+            it = known_bottles_.erase(it);
+        }
+
+        alive.clear();
+
+        if (orb_entity_type_ != 0) {
+            for (const auto& orb : bottles_->orbs()) {
+                alive.insert(orb.id);
+
+                const double dx = orb.x - player_x_;
+                const double dz = orb.z - player_z_;
+                if (dx * dx + dz * dz > range_sq) {
+                    if (const auto known = known_orbs_.find(orb.id);
+                        known != known_orbs_.end()) {
+                        std::vector<std::uint8_t> remove;
+                        if (terila::protocol::write_remove_entity(remove, orb.id)) {
+                            send(remove);
+                        }
+                        known_orbs_.erase(known);
+                    }
+                    continue;
+                }
+
+                const auto known = known_orbs_.find(orb.id);
+                if (known == known_orbs_.end()) {
+                    if (terila::protocol::write_add_entity(out, orb.id, orb.uuid,
+                            orb_entity_type_, orb.x, orb.y, orb.z, 0.0f, 0.0f, 0.0f)) {
+                        send(out);
+                    }
+                    out.clear();
+                    if (terila::protocol::write_experience_orb_data(out, orb.id, orb.value)) {
+                        send(out);
+                    }
+                    out.clear();
+                    known_orbs_[orb.id] = KnownOrb{ orb.x, orb.y, orb.z };
+                }
+                else {
+                    const auto dxs = delta_to_short(orb.x - known->second.x);
+                    const auto dys = delta_to_short(orb.y - known->second.y);
+                    const auto dzs = delta_to_short(orb.z - known->second.z);
+                    if (dxs != 0 || dys != 0 || dzs != 0) {
+                        if (terila::protocol::write_move_entity_pos(out, orb.id, dxs, dys, dzs,
+                                false)) {
+                            send(out);
+                        }
+                        out.clear();
+                        known->second.x = orb.x;
+                        known->second.y = orb.y;
+                        known->second.z = orb.z;
+                    }
+                }
+
+                if (orb.collected_by == 0) {
+                    continue;
+                }
+
+                if (orb.collected_by == entity_id_) {
+                    add_experience(orb.value);
+                    std::vector<std::uint8_t> pickup;
+                    // 7 is the players source: the pickup is heard by the collector.
+                    if (terila::protocol::write_named_sound(pickup,
+                            "minecraft:entity.experience_orb.pickup", 7, player_x_, player_y_,
+                            player_z_, 0.1f, 1.0f, 0)) {
+                        send(pickup);
+                    }
+                }
+
+                std::vector<std::uint8_t> remove;
+                if (terila::protocol::write_remove_entity(remove, orb.id)) {
+                    send(remove);
+                }
+                known_orbs_.erase(orb.id);
+            }
+        }
+
+        for (auto it = known_orbs_.begin(); it != known_orbs_.end();) {
+            if (alive.find(it->first) != alive.end()) {
+                ++it;
+                continue;
+            }
+
+            std::vector<std::uint8_t> remove;
+            if (terila::protocol::write_remove_entity(remove, it->first)) {
+                send(remove);
+            }
+            it = known_orbs_.erase(it);
+        }
+    }
+
+    // The level is the reading of the new total, which is what /xp leaves behind as well.
+    void Connection::add_experience(std::int32_t amount) {
+        if (amount <= 0) {
+            return;
+        }
+        const std::int64_t sum = static_cast<std::int64_t>(experience_points_) + amount;
+        const std::int32_t points = static_cast<std::int32_t>(std::min<std::int64_t>(sum,
+            std::numeric_limits<std::int32_t>::max()));
+        set_experience(points, terila::entity::level_for_experience(points));
     }
 
 } // namespace terila::network

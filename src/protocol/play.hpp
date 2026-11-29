@@ -307,4 +307,97 @@ namespace terila::protocol {
         return out;
     }
 
+
+    struct UseItem {
+        std::int32_t hand = 0;
+        std::int32_t sequence = 0;
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+    };
+
+    // ServerboundUseItemPacket: hand, sequence, yaw, pitch. The client sends this for a use
+    // in the air, while use_item_on carries the block it is aiming at.
+    inline std::optional<UseItem> read_use_item(const std::uint8_t* data, std::size_t length) {
+        std::size_t offset = 0;
+
+        const auto hand = read_varint(data, length);
+        if (!hand) {
+            return std::nullopt;
+        }
+        offset += hand->consumed;
+
+        const auto sequence = read_varint(data + offset, length - offset);
+        if (!sequence) {
+            return std::nullopt;
+        }
+        offset += sequence->consumed;
+        if (length < offset + 8) {
+            return std::nullopt;
+        }
+
+        const auto read_angle = [data](std::size_t at) {
+            const std::uint32_t bits = (static_cast<std::uint32_t>(data[at]) << 24) |
+                (static_cast<std::uint32_t>(data[at + 1]) << 16) |
+                (static_cast<std::uint32_t>(data[at + 2]) << 8) |
+                static_cast<std::uint32_t>(data[at + 3]);
+            float value = 0.0f;
+            std::memcpy(&value, &bits, sizeof(value));
+            return value;
+        };
+
+        UseItem out;
+        out.hand = hand->value;
+        out.sequence = sequence->value;
+        out.yaw = read_angle(offset);
+        out.pitch = read_angle(offset + 4);
+        return out;
+    }
+
+    // ClientboundLevelEventPacket: the event type, the packed position, the event's own
+    // data and whether every client hears it. What the effect looks and sounds like lives
+    // on the client.
+    inline bool write_level_event(std::vector<std::uint8_t>& output, std::int32_t type,
+        std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t data, bool global)
+    {
+        std::vector<std::uint8_t> payload;
+        write_int32(payload, type);
+        write_int64(payload, pack_block_pos(x, y, z));
+        write_int32(payload, data);
+        payload.push_back(global ? 1 : 0);
+
+        if (!write_packet(output, packet_ids().play_level_event, payload)) {
+            LOG_WARN(Protocol, "write_level_event: failed (type={})", type);
+            return false;
+        }
+        return true;
+    }
+
+    // ClientboundSoundPacket takes the sound as a holder. A direct one starts with a zero
+    // and then the identifier, so the client resolves the sound by name and the server
+    // needs no numbering for it.
+    inline bool write_named_sound(std::vector<std::uint8_t>& output, const std::string& name,
+        std::int32_t source, double x, double y, double z, float volume, float pitch,
+        std::int64_t seed)
+    {
+        std::vector<std::uint8_t> payload;
+        write_varint(payload, 0);
+        if (!write_string(payload, name)) {
+            LOG_WARN(Protocol, "write_named_sound: name rejected ({})", name);
+            return false;
+        }
+        payload.push_back(0);   // no fixed range
+        write_varint(payload, source);
+        write_int32(payload, static_cast<std::int32_t>(x * 8.0));
+        write_int32(payload, static_cast<std::int32_t>(y * 8.0));
+        write_int32(payload, static_cast<std::int32_t>(z * 8.0));
+        write_float(payload, volume);
+        write_float(payload, pitch);
+        write_int64(payload, seed);
+
+        if (!write_packet(output, packet_ids().play_sound, payload)) {
+            LOG_WARN(Protocol, "write_named_sound: failed ({})", name);
+            return false;
+        }
+        return true;
+    }
 }

@@ -53,6 +53,7 @@ namespace terila::protocol {
         std::int32_t play_attack = -1;
         std::int32_t play_player_action = -1;
         std::int32_t play_use_item_on = -1;
+        std::int32_t play_use_item = -1;
         std::int32_t play_set_creative_mode_slot = -1;
         std::int32_t play_set_carried_item = -1;
         std::int32_t play_pick_item_from_block = -1;
@@ -70,6 +71,9 @@ namespace terila::protocol {
         std::int32_t play_rotate_head = -1;
         std::int32_t play_entity_event = -1;
         std::int32_t play_hurt_animation = -1;
+        // A hardcoded client effect (a splash, a sound) and a sound sent by name.
+        std::int32_t play_level_event = -1;
+        std::int32_t play_sound = -1;
         std::int32_t play_player_info_update = -1;
         std::int32_t play_player_info_remove = -1;
 

@@ -240,6 +240,11 @@ namespace terila::network {
             return;
         }
 
+        // A bottle is not a block item: using it on a block throws it at the world.
+        if (throw_experience_bottle()) {
+            return;
+        }
+
         // Flint and steel and the fire charge are not block items either: they open a
         // portal frame or light a fire.
         if (handle_ignite(clicked, face, sequence)) {

@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A bottle o' enchanting: using one throws it from the eye with the game's own
+  spread, it falls under its own gravity and shatters on the first surface or player
+  it reaches, drawing the splash and the glass for everyone nearby. The break leaves
+  an orb worth three points plus two rolls of zero to four, which drifts, then flies
+  into the nearest player within eight blocks and adds its points to the bar
 - `/xp add|set|query <targets> ... [points|levels]`: a player's experience, kept as the
   total points and the level they add up to, with the bar derived from the two and sent
   to the client after every change; `add` moves a negative amount the other way and

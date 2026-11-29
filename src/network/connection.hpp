@@ -6,6 +6,7 @@
 #include "data/recipe_book.hpp"
 #include "data/registry_data.hpp"
 #include "entity/item_drop.hpp"
+#include "entity/experience_bottle.hpp"
 #include "entity/mob.hpp"
 #include "item/components.hpp"
 #include "log/logger.hpp"
@@ -59,6 +60,7 @@ namespace terila::network {
             std::shared_ptr<PlayerHub> hub,
             const std::array<terila::world::trf::ChunkStore*, terila::world::kDimensionCount>& stores,
             terila::entity::ItemDropManager* drops,
+            terila::entity::ExperienceBottleManager* bottles,
             const std::unordered_map<std::int32_t, std::int32_t>& block_state_item,
             std::int32_t item_entity_type,
             const terila::data::RecipeBook* recipes,
@@ -78,6 +80,7 @@ namespace terila::network {
               login_timer_(socket_.get_executor()), data_(data),
               mobs_(mobs), world_(world), falling_(falling), fluids_(fluids), item_block_state_(item_block_state),
               hub_(std::move(hub)), stores_(stores), store_(stores[0]), drops_(drops),
+              bottles_(bottles),
               block_state_item_(block_state_item), item_entity_type_(item_entity_type),
               recipes_(recipes), menu_blocks_(menu_blocks), furnace_states_(furnace_states),
               furnace_item_id_(furnace_item_id), fluid_items_(fluid_items),
@@ -226,6 +229,18 @@ namespace terila::network {
         };
 
         struct KnownDrop {
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+        };
+
+        struct KnownBottle {
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+        };
+
+        struct KnownOrb {
             double x = 0.0;
             double y = 0.0;
             double z = 0.0;
@@ -427,6 +442,15 @@ namespace terila::network {
         // --- connection_health.cpp -------------------------------------------------
         void handle_client_command(std::int32_t action);
         void handle_interact(const std::vector<std::uint8_t>& payload);
+        void handle_use_item(const std::vector<std::uint8_t>& payload);
+        // The bottle in the hand leaves it and becomes a projectile, so a block
+        // placement never sees it. False when the hand holds something else.
+        bool throw_experience_bottle();
+        // An orb that reached this player: the points join the total the bar is
+        // read from.
+        void add_experience(std::int32_t amount);
+        void resolve_experience_ids();
+        std::uint32_t next_effect_random();
 
         // --- connection_commands.cpp -----------------------------------------------
         friend class CommandBridge;
@@ -457,6 +481,8 @@ namespace terila::network {
         // Spawns and removes mobs as they enter or leave the view distance and sends
         // relative movement for the ones already known to the client.
         void send_entity_updates(const std::vector<terila::entity::Mob>& mobs);
+        // Bottles in flight, the orbs they leave and the splash of every break.
+        void send_experience_updates();
 
         asio::ip::tcp::socket socket_;
         std::vector<std::uint8_t> read_accum_;
@@ -543,6 +569,16 @@ namespace terila::network {
         const std::unordered_map<std::int32_t, std::int32_t>& block_state_item_;
         std::int32_t item_entity_type_ = 0;
         std::unordered_map<std::int32_t, KnownDrop> known_drops_;
+        std::unordered_map<std::int32_t, KnownBottle> known_bottles_;
+        std::unordered_map<std::int32_t, KnownOrb> known_orbs_;
+        terila::entity::ExperienceBottleManager* bottles_ = nullptr;
+        std::int32_t experience_bottle_item_ = 0;
+        std::int32_t bottle_entity_type_ = 0;
+        std::int32_t orb_entity_type_ = 0;
+        bool experience_ids_ready_ = false;
+        // Throws, splashes and orb pickups are random on the client too, so the
+        // server keeps its own small source for them.
+        std::uint32_t effect_rng_ = 0x2545F491u;
         std::array<InvSlot, kInventorySlots> inventory_{};
         // The block a survival player is holding the button down on, and how far that dig
         // has got. Cleared whenever the dig stops for any reason.

@@ -6,9 +6,25 @@
 #include "protocol/chat.hpp"
 #include "protocol/play.hpp"
 
+#include <cmath>
 #include <cstring>
 
 namespace terila::network {
+
+    namespace {
+
+        // The bottle leaves from the eye a tenth of a block below it, and the aim
+        // leans twenty degrees up from where the player looks.
+        constexpr double kEyeHeight = 1.62;
+        constexpr double kThrowDrop = 0.1;
+        constexpr double kThrowPitch = -20.0;
+        constexpr double kThrowPower = 0.7;
+        constexpr double kThrowSpread = 0.0172275;
+        constexpr std::int32_t kNeutralSource = 6;
+        constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
+        constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
+
+    } // namespace
 
     // F3+F4 asks the server for a gamemode; the answer is the game event that carries
     // the new mode plus fresh abilities, so creative flight and spectator flying match.
@@ -206,6 +222,10 @@ namespace terila::network {
             }
             return;
         }
+        if (id == ids.play_use_item) {
+            handle_use_item(payload);
+            return;
+        }
         if (id == ids.play_use_item_on) {
             const auto use = terila::protocol::read_use_item_on(payload.data(), payload.size());
             if (!use) {
@@ -286,6 +306,115 @@ namespace terila::network {
             return;
         }
         LOG_DEBUG(Network, "unhandled play packet id=0x{:02X} ({} bytes)", id, payload.size());
+    }
+
+    // Using an item in the air reaches here; a use against a block arrives through
+    // handle_block_place, which offers the bottle before any placement.
+    void Connection::handle_use_item(const std::vector<std::uint8_t>& payload) {
+        const auto use = terila::protocol::read_use_item(payload.data(), payload.size());
+        if (!use) {
+            LOG_WARN(Network, "invalid use_item ({} bytes)", payload.size());
+            return;
+        }
+        // The off hand is not modelled, so only the main hand can use something.
+        if (use->hand != 0) {
+            return;
+        }
+        throw_experience_bottle();
+    }
+
+    std::uint32_t Connection::next_effect_random() {
+        effect_rng_ ^= effect_rng_ << 13;
+        effect_rng_ ^= effect_rng_ >> 17;
+        effect_rng_ ^= effect_rng_ << 5;
+        return effect_rng_;
+    }
+
+    void Connection::resolve_experience_ids() {
+        if (experience_ids_ready_) {
+            return;
+        }
+        experience_ids_ready_ = true;
+
+        const auto item = data_.item_ids.find("minecraft:experience_bottle");
+        experience_bottle_item_ = item == data_.item_ids.end() ? 0 : item->second;
+        const auto bottle = data_.entity_type_ids.find("minecraft:experience_bottle");
+        bottle_entity_type_ = bottle == data_.entity_type_ids.end() ? 0 : bottle->second;
+        const auto orb = data_.entity_type_ids.find("minecraft:experience_orb");
+        orb_entity_type_ = orb == data_.entity_type_ids.end() ? 0 : orb->second;
+    }
+
+    bool Connection::throw_experience_bottle() {
+        resolve_experience_ids();
+        if (bottles_ == nullptr || experience_bottle_item_ == 0 || bottle_entity_type_ == 0 ||
+            gamemode_ == 3 || held_item_id_ != experience_bottle_item_) {
+            return false;
+        }
+
+        const double yaw_radians = static_cast<double>(yaw_) * kDegreesToRadians;
+        const double pitch_radians =
+            static_cast<double>(pitch_ + kThrowPitch) * kDegreesToRadians;
+        const double cos_pitch = std::cos(pitch_radians);
+
+        double vx = -std::sin(yaw_radians) * cos_pitch;
+        double vy = -std::sin(pitch_radians);
+        double vz = std::cos(yaw_radians) * cos_pitch;
+
+        const double aimed = std::sqrt(vx * vx + vy * vy + vz * vz);
+        if (aimed > 1e-6) {
+            vx /= aimed;
+            vy /= aimed;
+            vz /= aimed;
+        }
+
+        // The same triangle the client's own shot uses, so a throw is never a perfect line.
+        const auto spread = [this]() {
+            const double first = static_cast<double>(next_effect_random() % 10000u) / 10000.0;
+            const double second = static_cast<double>(next_effect_random() % 10000u) / 10000.0;
+            return (first - second) * kThrowSpread;
+        };
+        vx = (vx + spread()) * kThrowPower;
+        vy = (vy + spread()) * kThrowPower;
+        vz = (vz + spread()) * kThrowPower;
+
+        const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
+        const float bottle_yaw = static_cast<float>(std::atan2(vx, vz) * kRadiansToDegrees);
+        const float bottle_pitch = speed > 1e-6
+            ? static_cast<float>(-std::asin(vy / speed) * kRadiansToDegrees)
+            : 0.0f;
+
+        const double eye = player_y_ + kEyeHeight - kThrowDrop;
+        bottles_->throw_bottle(entity_id_, player_x_, eye, player_z_, vx, vy, vz,
+            bottle_yaw, bottle_pitch);
+
+        // Creative keeps the stack; anywhere else one bottle leaves the hand for good.
+        if (gamemode_ != 1) {
+            const std::int32_t slot = 36 + carried_slot_;
+            const std::int32_t index = slot - kFirstInventorySlot;
+            if (index >= 0 && index < kInventorySlots) {
+                auto& entry = inventory_[static_cast<std::size_t>(index)];
+                if (entry.count > 1) {
+                    entry.count -= 1;
+                }
+                else {
+                    entry = InvSlot{};
+                }
+                send_inventory_slot(slot);
+            }
+        }
+
+        std::vector<std::uint8_t> out;
+        const double pitch_roll =
+            static_cast<double>(next_effect_random() % 10000u) / 10000.0;
+        const float sound_pitch = static_cast<float>(0.4 / (pitch_roll * 0.4 + 0.8));
+        if (terila::protocol::write_named_sound(out, "minecraft:entity.experience_bottle.throw",
+                kNeutralSource, player_x_, player_y_ + kEyeHeight, player_z_, 0.5f,
+                sound_pitch, 0)) {
+            send(out);
+        }
+
+        LOG_DEBUG(Network, "{} threw a bottle of enchanting", username_);
+        return true;
     }
 
 } // namespace terila::network

@@ -113,6 +113,7 @@ namespace terila::protocol {
         set(ids.play_attack, find("play", "serverbound", "minecraft:attack"), "play_attack");
         set(ids.play_player_action, find("play", "serverbound", "minecraft:player_action"), "play_player_action");
         set(ids.play_use_item_on, find("play", "serverbound", "minecraft:use_item_on"), "play_use_item_on");
+        set(ids.play_use_item, find("play", "serverbound", "minecraft:use_item"), "play_use_item");
         set(ids.play_set_creative_mode_slot, find("play", "serverbound", "minecraft:set_creative_mode_slot"), "play_set_creative_mode_slot");
         set(ids.play_set_carried_item, find("play", "serverbound", "minecraft:set_carried_item"), "play_set_carried_item");
         set(ids.play_pick_item_from_block, find("play", "serverbound", "minecraft:pick_item_from_block"), "play_pick_item_from_block");
@@ -160,6 +161,8 @@ namespace terila::protocol {
         set(ids.play_rotate_head, find("play", "clientbound", "minecraft:rotate_head"), "play_rotate_head");
         set(ids.play_entity_event, find("play", "clientbound", "minecraft:entity_event"), "play_entity_event");
         set(ids.play_hurt_animation, find("play", "clientbound", "minecraft:hurt_animation"), "play_hurt_animation");
+        set(ids.play_level_event, find("play", "clientbound", "minecraft:level_event"), "play_level_event");
+        set(ids.play_sound, find("play", "clientbound", "minecraft:sound"), "play_sound");
         set(ids.play_player_info_update, find("play", "clientbound", "minecraft:player_info_update"), "play_player_info_update");
         set(ids.play_player_info_remove, find("play", "clientbound", "minecraft:player_info_remove"), "play_player_info_remove");
         set(ids.play_block_update, find("play", "clientbound", "minecraft:block_update"), "play_block_update");

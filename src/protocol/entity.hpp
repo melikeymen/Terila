@@ -182,4 +182,25 @@ namespace terila::protocol {
         return true;
     }
 
+
+    // An experience orb syncs the amount it is worth at index 8, which is what the client
+    // sizes and colours it from.
+    inline constexpr std::uint8_t kExperienceOrbValueIndex = 8;
+
+    inline bool write_experience_orb_data(std::vector<std::uint8_t>& output,
+        std::int32_t entity_id, std::int32_t value)
+    {
+        std::vector<std::uint8_t> payload;
+        write_varint(payload, entity_id);
+        payload.push_back(kExperienceOrbValueIndex);
+        write_varint(payload, 1);   // metadata type int
+        write_varint(payload, value);
+        payload.push_back(0xFF);    // end of metadata
+
+        if (!write_packet(output, packet_ids().play_set_entity_data, payload)) {
+            LOG_WARN(Protocol, "write_experience_orb_data: failed (id={})", entity_id);
+            return false;
+        }
+        return true;
+    }
 }

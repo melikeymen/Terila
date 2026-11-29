@@ -60,6 +60,7 @@ namespace terila::network {
         tick_breaking();
         send_entity_updates(mobs_.mobs());
         send_drop_updates();
+        send_experience_updates();
         tick_menu();
     }
 
