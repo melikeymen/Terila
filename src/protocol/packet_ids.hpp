@@ -104,6 +104,14 @@ namespace terila::protocol {
         std::int32_t play_client_command = -1;
         std::int32_t play_interact = -1;
 
+        // Boats: the oars, the seat and the hull's own position report.
+        std::int32_t play_player_input = -1;
+        std::int32_t play_paddle_boat = -1;
+        std::int32_t play_move_vehicle = -1;
+        // The answer that puts a hull back where the server believes it is.
+        std::int32_t play_move_vehicle_clientbound = -1;
+        std::int32_t play_set_passengers = -1;
+
         // Blocks
         std::int32_t play_block_update = -1;
         std::int32_t play_block_changed_ack = -1;

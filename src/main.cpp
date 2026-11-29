@@ -744,6 +744,9 @@ int main() {
     // Fluid physics: water and lava each carry their own levels. The state ids come from the
     // registry, so both fluids and their sixteen levels match whatever the data dump
     // carries instead of a guessed offset.
+    // The water a hull floats in is the same water the fluid simulation was given.
+    std::unordered_set<std::int32_t> water_states;
+
     terila::world::FluidFlow fluids;
     {
         const auto load_levels = [&data](std::string_view name,
@@ -774,6 +777,11 @@ int main() {
         if (!load_levels("minecraft:water", water)) {
             LOG_CRITICAL(Chunk, "minecraft:water is missing from the registry - water physics "
                 "stays off");
+        }
+        for (const auto state : water.states) {
+            if (state >= 0) {
+                water_states.insert(state);
+            }
         }
         water.drop_off = 1;
         water.slope_find = 4;
@@ -817,6 +825,24 @@ int main() {
         LOG_DEBUG(Chunk, "fluid physics: water level 0 is state {}, lava level 0 is state {}, "
             "{} states can hold fluid", water.states[0], lava.states[0], replaceable_count);
     }
+
+    // A hull floats in that water and rests on the same surface the mobs walk on.
+    terila::entity::BoatManager boats;
+    boats.set_ground_resolver([&world_terrain](double x, double z) {
+        return static_cast<double>(world_terrain.surface_height(
+            static_cast<std::int32_t>(std::floor(x)),
+            static_cast<std::int32_t>(std::floor(z))) + 1.0);
+        });
+    boats.set_water_resolver([&world, &world_terrain, &water_states](double x, double y,
+        double z) {
+        const terila::world::BlockPos pos{ static_cast<std::int32_t>(std::floor(x)),
+            static_cast<std::int32_t>(std::floor(y)),
+            static_cast<std::int32_t>(std::floor(z)) };
+        const std::int32_t state = world.get(pos,
+            world_terrain.state_at(pos.x, pos.y, pos.z));
+        return water_states.count(state) != 0;
+        });
+
 
     // TRF region files live beside the executable, one folder per generator so a flat world
     // never streams chunks a terrain run saved. The seed lives in the descriptor inside.
@@ -945,12 +971,31 @@ int main() {
         return true;
     });
 
+    // Boat items put a hull in the world instead of a block. The chest variants are left out
+    // for now: a boat with a chest wants a container this server does not open yet.
+    std::unordered_map<std::int32_t, std::int32_t> boat_items;
+    for (const auto& [name, item_id] : data.item_ids) {
+        if (name.find("_boat") == std::string::npos &&
+            name.find("_raft") == std::string::npos) {
+            continue;
+        }
+        if (name.find("chest") != std::string::npos) {
+            continue;
+        }
+        const auto entity = data.entity_type_ids.find(name);
+        if (entity == data.entity_type_ids.end()) {
+            continue;
+        }
+        boat_items[item_id] = entity->second;
+    }
+    LOG_DEBUG(Data, "boat items: {}", boat_items.size());
+
     // Mobs use 1..N, so player entities start well above them.
     std::int32_t next_player_entity_id = 1000;
 
     auto do_accept = [&](auto&& self) -> void {
         acceptor.async_accept(
-            [&acceptor, &data, &mobs, &world, &falling, &fluids, &item_block_state, &block_state_item, &drops, &bottles, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
+            [&acceptor, &data, &mobs, &world, &falling, &fluids, &item_block_state, &block_state_item, &drops, &bottles, &boats, &boat_items, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
                 if (error) {
                     LOG_ERROR(Network, "accept failed: {} ({})", error.message(), error.value());
                     self(self);
@@ -962,7 +1007,7 @@ int main() {
                     LOG_DEBUG(Network, "new connection from {}:{}", remote_ep.address().to_string(), remote_ep.port());
                 }
                 auto conn = std::make_shared<terila::network::Connection>(std::move(socket), data, mobs,
-                    world, falling, fluids, item_block_state, player_hub, chunk_stores, &drops, &bottles, block_state_item,
+                    world, falling, fluids, item_block_state, player_hub, chunk_stores, &drops, &bottles, &boats, boat_items, block_state_item,
                     item_entity_type, &recipes, menu_blocks, furnace_states, furnace_item_id,
                     fluid_items, world_seed, world_type, world_spawn, weather,
                     srv.view_distance,
@@ -1054,6 +1099,7 @@ int main() {
 
             drops.tick(player_positions);
             bottles.tick(player_positions);
+            boats.tick(player_positions);
 
             falling.tick();
             fluids.tick();

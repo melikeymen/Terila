@@ -162,4 +162,79 @@ namespace terila::protocol {
         return out;
     }
 
+    // ServerboundPlayerInputPacket: one byte of flags, bit 0 forward, 1 backward, 2 left,
+    // 3 right, 4 jump, 5 shift, 6 sprint.
+    struct PlayerInput {
+        bool forward = false;
+        bool backward = false;
+        bool left = false;
+        bool right = false;
+        bool jump = false;
+        bool sneak = false;
+        bool sprint = false;
+    };
+
+    inline std::optional<PlayerInput> read_player_input(const std::vector<std::uint8_t>& payload) {
+        if (payload.empty()) {
+            return std::nullopt;
+        }
+        const std::uint8_t flags = payload[0];
+        PlayerInput input;
+        input.forward = (flags & 0x01) != 0;
+        input.backward = (flags & 0x02) != 0;
+        input.left = (flags & 0x04) != 0;
+        input.right = (flags & 0x08) != 0;
+        input.jump = (flags & 0x10) != 0;
+        input.sneak = (flags & 0x20) != 0;
+        input.sprint = (flags & 0x40) != 0;
+        return input;
+    }
+
+    // ServerboundPlayerCommandPacket: the entity, then the action. 0 is the shift press,
+    // which is how a rider asks to be put down.
+    inline std::optional<std::int32_t> read_player_command(const std::vector<std::uint8_t>& payload) {
+        const auto entity = read_varint(payload.data(), payload.size());
+        if (!entity) {
+            return std::nullopt;
+        }
+        const auto action = read_varint(payload.data() + entity->consumed,
+            payload.size() - entity->consumed);
+        if (!action) {
+            return std::nullopt;
+        }
+        return action->value;
+    }
+
+    // ServerboundMoveVehiclePacket: position, yaw, pitch and whether the hull is on ground.
+    struct MoveVehicle {
+        double x = 0.0;
+        double y = 0.0;
+        double z = 0.0;
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        bool on_ground = false;
+    };
+
+    inline std::optional<MoveVehicle> read_move_vehicle(const std::vector<std::uint8_t>& payload) {
+        if (payload.size() < 33) {
+            return std::nullopt;
+        }
+        const auto x = read_double(payload.data(), payload.size(), 0);
+        const auto y = read_double(payload.data(), payload.size(), 8);
+        const auto z = read_double(payload.data(), payload.size(), 16);
+        const auto yaw = read_float(payload.data(), payload.size(), 24);
+        const auto pitch = read_float(payload.data(), payload.size(), 28);
+        if (!x || !y || !z || !yaw || !pitch) {
+            return std::nullopt;
+        }
+        MoveVehicle out;
+        out.x = *x;
+        out.y = *y;
+        out.z = *z;
+        out.yaw = *yaw;
+        out.pitch = *pitch;
+        out.on_ground = payload[32] != 0;
+        return out;
+    }
+
 } // namespace terila::protocol

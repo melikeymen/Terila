@@ -150,6 +150,13 @@ namespace terila::protocol {
         set(ids.play_respawn, find("play", "clientbound", "minecraft:respawn"), "play_respawn");
         set(ids.play_client_command, find("play", "serverbound", "minecraft:client_command"), "play_client_command");
         set(ids.play_interact, find("play", "serverbound", "minecraft:interact"), "play_interact");
+        set(ids.play_player_input, find("play", "serverbound", "minecraft:player_input"), "play_player_input");
+        set(ids.play_paddle_boat, find("play", "serverbound", "minecraft:paddle_boat"), "play_paddle_boat");
+        set(ids.play_move_vehicle, find("play", "serverbound", "minecraft:move_vehicle"), "play_move_vehicle");
+        set(ids.play_move_vehicle_clientbound,
+            find("play", "clientbound", "minecraft:move_vehicle"),
+            "play_move_vehicle_clientbound");
+        set(ids.play_set_passengers, find("play", "clientbound", "minecraft:set_passengers"), "play_set_passengers");
 
         // Entity tracking
         set(ids.play_add_entity, find("play", "clientbound", "minecraft:add_entity"), "play_add_entity");

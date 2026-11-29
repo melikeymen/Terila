@@ -61,6 +61,7 @@ namespace terila::network {
         send_entity_updates(mobs_.mobs());
         send_drop_updates();
         send_experience_updates();
+        send_boat_updates();
         tick_menu();
     }
 
@@ -253,6 +254,12 @@ namespace terila::network {
         // Edits made since the last flush live only in this queue, so writing it here is
         // what stops a relog from restoring blocks the player had already broken.
         flush_pending_saves(pending_saves_.size());
+
+        // A player who disconnects steps out of his boat, so the hull keeps no ghost seat.
+        if (riding_boat_ != 0 && boats_ != nullptr) {
+            boats_->dismount(riding_boat_);
+        }
+        riding_boat_ = 0;
 
         if (hub_ && joined_) {
             hub_->leave(entity_id_);

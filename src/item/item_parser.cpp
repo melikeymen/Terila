@@ -1,4 +1,4 @@
-#include "item/item_parser.hpp"
+﻿#include "item/item_parser.hpp"
 
 #include "nbt/nbt_text.hpp"
 

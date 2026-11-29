@@ -233,7 +233,8 @@ namespace terila::network {
                 return;
             }
 
-            handle_block_place(use->pos, use->face, use->sequence);
+            handle_block_place(use->pos, use->face, use->sequence, use->cursor_x,
+                use->cursor_y, use->cursor_z);
             return;
         }
         if (id == ids.play_client_command) {
@@ -249,10 +250,29 @@ namespace terila::network {
             handle_interact(payload);
             return;
         }
+        if (id == ids.play_player_input) {
+            handle_player_input(payload);
+            return;
+        }
+        if (id == ids.play_paddle_boat) {
+            // The oars the rider is pulling are visual only: the client that sits in the
+            // hull animates them itself, and the server never steers.
+            return;
+        }
+        if (id == ids.play_move_vehicle) {
+            handle_move_vehicle(payload);
+            return;
+        }
         if (id == ids.play_attack) {
             const auto target = terila::protocol::read_varint(payload.data(), payload.size());
             if (!target.has_value()) {
                 LOG_WARN(Network, "invalid attack packet ({} bytes)", payload.size());
+                return;
+            }
+
+            // A hull breaks under any hit and leaves its item behind.
+            if (boats_ != nullptr && boats_->find(target->value) != nullptr) {
+                break_boat(target->value);
                 return;
             }
 

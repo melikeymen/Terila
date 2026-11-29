@@ -452,6 +452,113 @@ namespace terila::network {
         }
     }
 
+    // Boats are streamed like the rest: spawned with their own hull type, moved relatively
+    // afterwards, and one passenger packet whenever the seat changes.
+    void Connection::send_boat_updates() {
+        if (boats_ == nullptr || state_ != State::Play || closed_) {
+            return;
+        }
+        // Hulls belong to the overworld simulation, like the drops and the orbs.
+        if (dimension_ != terila::world::DimensionKind::Overworld) {
+            return;
+        }
+
+        const double range = static_cast<double>(view_distance_) * 16.0;
+        const double range_sq = range * range;
+
+        auto& alive = alive_scratch_;
+        alive.clear();
+        std::vector<std::uint8_t> out;
+
+        for (const auto& boat : boats_->boats()) {
+            alive.insert(boat.id);
+
+            const double dx = boat.x - player_x_;
+            const double dz = boat.z - player_z_;
+            if (dx * dx + dz * dz > range_sq) {
+                if (const auto known = known_boats_.find(boat.id);
+                    known != known_boats_.end()) {
+                    std::vector<std::uint8_t> remove;
+                    if (terila::protocol::write_remove_entity(remove, boat.id)) {
+                        send(remove);
+                    }
+                    known_boats_.erase(known);
+                }
+                continue;
+            }
+
+            const auto known = known_boats_.find(boat.id);
+            if (known == known_boats_.end()) {
+                if (terila::protocol::write_add_entity(out, boat.id, boat.uuid, boat.type_id,
+                        boat.x, boat.y, boat.z, boat.yaw, 0.0f, boat.yaw)) {
+                    send(out);
+                }
+                out.clear();
+                if (boat.rider != 0) {
+                    if (terila::protocol::write_set_passengers(out, boat.id, { boat.rider })) {
+                        send(out);
+                    }
+                    out.clear();
+                }
+                known_boats_[boat.id] = KnownBoat{ boat.x, boat.y, boat.z, boat.yaw, boat.rider };
+                continue;
+            }
+
+            if (known->second.rider != boat.rider) {
+                known->second.rider = boat.rider;
+                std::vector<std::int32_t> riders;
+                if (boat.rider != 0) {
+                    riders.push_back(boat.rider);
+                }
+                if (terila::protocol::write_set_passengers(out, boat.id, riders)) {
+                    send(out);
+                }
+                out.clear();
+            }
+
+            const auto dxs = delta_to_short(boat.x - known->second.x);
+            const auto dys = delta_to_short(boat.y - known->second.y);
+            const auto dzs = delta_to_short(boat.z - known->second.z);
+            const bool moved = dxs != 0 || dys != 0 || dzs != 0;
+            const bool turned = boat.yaw != known->second.yaw;
+
+            if (moved) {
+                // A hull that turns while it moves sends both, or the client keeps the old
+                // heading and the boat looks like it slides sideways.
+                if (terila::protocol::write_move_entity_pos_rot(out, boat.id, dxs, dys, dzs,
+                        boat.yaw, 0.0f, boat.on_ground)) {
+                    send(out);
+                }
+                out.clear();
+            }
+            else if (turned) {
+                if (terila::protocol::write_move_entity_rot(out, boat.id, boat.yaw, 0.0f,
+                        boat.on_ground)) {
+                    send(out);
+                }
+                out.clear();
+            }
+
+            known->second.x = boat.x;
+            known->second.y = boat.y;
+            known->second.z = boat.z;
+            known->second.yaw = boat.yaw;
+        }
+
+        for (auto it = known_boats_.begin(); it != known_boats_.end();) {
+            if (alive.find(it->first) != alive.end()) {
+                ++it;
+                continue;
+            }
+
+            std::vector<std::uint8_t> remove;
+            if (terila::protocol::write_remove_entity(remove, it->first)) {
+                send(remove);
+            }
+            it = known_boats_.erase(it);
+        }
+    }
+
     // The level is the reading of the new total, which is what /xp leaves behind as well.
     void Connection::add_experience(std::int32_t amount) {
         if (amount <= 0) {

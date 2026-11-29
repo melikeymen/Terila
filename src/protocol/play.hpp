@@ -268,6 +268,10 @@ namespace terila::protocol {
         BlockPosValue pos{};
         std::int32_t face = 0;
         std::int32_t sequence = 0;
+        // Where inside the clicked cell the player was aiming, 0..1 on each axis.
+        float cursor_x = 0.5f;
+        float cursor_y = 0.5f;
+        float cursor_z = 0.5f;
     };
 
     // hand (varint), block position (long), face (varint), cursor x/y/z (three floats),
@@ -297,6 +301,15 @@ namespace terila::protocol {
 
         // The cursor position and the inside-block flag sit between the face and the
         // sequence; getting this length wrong only costs the ack its sequence number.
+        if (const auto cursor_x = read_float(data + offset, length - offset, 0)) {
+            out.cursor_x = *cursor_x;
+        }
+        if (const auto cursor_y = read_float(data + offset, length - offset, 4)) {
+            out.cursor_y = *cursor_y;
+        }
+        if (const auto cursor_z = read_float(data + offset, length - offset, 8)) {
+            out.cursor_z = *cursor_z;
+        }
         offset += 12 + 1;
         if (length >= offset) {
             if (const auto sequence = read_varint(data + offset, length - offset)) {

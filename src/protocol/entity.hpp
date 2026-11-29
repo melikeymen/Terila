@@ -203,4 +203,42 @@ namespace terila::protocol {
         }
         return true;
     }
+
+    // ClientboundMoveVehiclePacket: where the hull really is, sent when a reported step was
+    // refused. It carries no entity id because it always means the vehicle being ridden.
+    inline bool write_move_vehicle(std::vector<std::uint8_t>& output, double x, double y,
+        double z, float yaw, float pitch)
+    {
+        std::vector<std::uint8_t> payload;
+        write_double(payload, x);
+        write_double(payload, y);
+        write_double(payload, z);
+        write_float(payload, yaw);
+        write_float(payload, pitch);
+
+        if (!write_packet(output, packet_ids().play_move_vehicle_clientbound, payload)) {
+            LOG_WARN(Protocol, "write_move_vehicle: failed");
+            return false;
+        }
+        return true;
+    }
+
+    // ClientboundSetPassengersPacket: the vehicle, then the entities sitting in it. An empty
+    // list is how the client is told that its player climbed off.
+    inline bool write_set_passengers(std::vector<std::uint8_t>& output,
+        std::int32_t vehicle_id, const std::vector<std::int32_t>& passengers)
+    {
+        std::vector<std::uint8_t> payload;
+        write_varint(payload, vehicle_id);
+        write_varint(payload, static_cast<std::int32_t>(passengers.size()));
+        for (const auto id : passengers) {
+            write_varint(payload, id);
+        }
+
+        if (!write_packet(output, packet_ids().play_set_passengers, payload)) {
+            LOG_WARN(Protocol, "write_set_passengers: failed (id={})", vehicle_id);
+            return false;
+        }
+        return true;
+    }
 }

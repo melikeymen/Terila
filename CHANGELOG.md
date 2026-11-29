@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Boats: a boat item places its own hull at the point it was aimed at, keeping the yaw the
+  player faced, and a hand click on that hull seats him in it. The client steers the hull it
+  sits in and reports where it got to, the server refuses a step no tick explains, the shift
+  key climbs back out beside the boat, and blows add up until the hull gives way and leaves
+  its item behind. A hull dropped into water is put down on the surface and stays there; an
+  empty one sinks only when it is pushed under and left there
 - A bottle o' enchanting: using one throws it from the eye with the game's own
   spread, it falls under its own gravity and shatters on the first surface or player
   it reaches, drawing the splash and the glass for everyone nearby. The break leaves

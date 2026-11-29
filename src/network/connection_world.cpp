@@ -229,7 +229,8 @@ namespace terila::network {
     }
 
     void Connection::handle_block_place(const terila::protocol::BlockPosValue& clicked,
-        std::int32_t face, std::int32_t sequence) {
+        std::int32_t face, std::int32_t sequence, double cursor_x, double cursor_y,
+        double cursor_z) {
         static constexpr std::int32_t kFaceOffset[6][3] = {
             { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 }, { -1, 0, 0 }, { 1, 0, 0 }
         };
@@ -263,6 +264,11 @@ namespace terila::network {
         }
         if (fluid_items_.bucket != 0 && held_item_id_ == fluid_items_.bucket) {
             pickup_with_bucket(clicked, sequence);
+            return;
+        }
+
+        // A boat item does not place a block: it puts a hull where it was used.
+        if (place_boat(clicked, face, cursor_x, cursor_y, cursor_z)) {
             return;
         }
 

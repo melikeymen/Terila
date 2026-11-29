@@ -1,4 +1,4 @@
-#include "item/components.hpp"
+﻿#include "item/components.hpp"
 
 #include "log/logger.hpp"
 #include "nbt/nbt_text.hpp"

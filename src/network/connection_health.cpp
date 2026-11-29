@@ -227,6 +227,16 @@ namespace terila::network {
             return;
         }
 
+        sneaking_ = interact->secondary;
+
+        // A boat is a seat: a hand click on the hull takes it when nobody is in it.
+        if (boats_ != nullptr && !interact->secondary) {
+            if (const auto* boat = boats_->find(interact->entity_id); boat != nullptr) {
+                mount_boat(boat->id);
+                return;
+            }
+        }
+
         if (mobs_.feed(interact->entity_id, held_item_name_)) {
             LOG_DEBUG(Network, "{} fed entity {} with {}", username_, interact->entity_id,
                 held_item_name_);

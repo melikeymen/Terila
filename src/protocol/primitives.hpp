@@ -62,6 +62,18 @@ namespace terila::protocol {
 		output.push_back(static_cast<uint8_t>(bits & 0xFF));
 	}
 
+	inline std::optional<float> read_float(const std::uint8_t* data, std::size_t length, std::size_t offset = 0) {
+		if (data == nullptr || offset > length || length - offset < 4) {
+			LOG_TRACE(Protocol, "read_float: insufficient data (length={}, offset={})", length, offset);
+			return std::nullopt;
+		}
+		std::uint32_t bits = 0;
+		for (int i = 0; i < 4; ++i) bits = (bits << 8) | data[offset + i];
+		float value = 0.0f;
+		std::memcpy(&value, &bits, sizeof(value));
+		return value;
+	}
+
 	inline std::optional<double> read_double(const std::uint8_t* data, std::size_t length, std::size_t offset = 0) {
 		// Written as a subtraction: offset + 8 wraps for an offset near the end of the address
 		// space and the check would then pass.

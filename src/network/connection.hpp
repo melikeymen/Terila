@@ -6,6 +6,7 @@
 #include "data/recipe_book.hpp"
 #include "data/registry_data.hpp"
 #include "entity/item_drop.hpp"
+#include "entity/boat.hpp"
 #include "entity/experience_bottle.hpp"
 #include "entity/mob.hpp"
 #include "item/components.hpp"
@@ -61,6 +62,8 @@ namespace terila::network {
             const std::array<terila::world::trf::ChunkStore*, terila::world::kDimensionCount>& stores,
             terila::entity::ItemDropManager* drops,
             terila::entity::ExperienceBottleManager* bottles,
+            terila::entity::BoatManager* boats,
+            const std::unordered_map<std::int32_t, std::int32_t>& boat_items,
             const std::unordered_map<std::int32_t, std::int32_t>& block_state_item,
             std::int32_t item_entity_type,
             const terila::data::RecipeBook* recipes,
@@ -82,6 +85,7 @@ namespace terila::network {
               hub_(std::move(hub)), stores_(stores), store_(stores[0]), drops_(drops),
               bottles_(bottles),
               block_state_item_(block_state_item), item_entity_type_(item_entity_type),
+              boats_(boats), boat_items_(boat_items),
               recipes_(recipes), menu_blocks_(menu_blocks), furnace_states_(furnace_states),
               furnace_item_id_(furnace_item_id), fluid_items_(fluid_items),
               world_seed_(world_seed),
@@ -250,6 +254,15 @@ namespace terila::network {
             double z = 0.0;
         };
 
+        struct KnownBoat {
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+            float yaw = 0.0f;
+            // The seat the client was last told about, so a change is sent once.
+            std::int32_t rider = 0;
+        };
+
         struct InvSlot {
             std::int32_t item_id = 0;
             std::int32_t count = 0;
@@ -366,8 +379,11 @@ namespace terila::network {
             std::int32_t sequence);
         void handle_block_break(const terila::protocol::BlockPosValue& clicked,
             std::int32_t sequence);
+        // The cursor is the point inside the clicked cell the player aimed at, which is
+        // where a boat starts.
         void handle_block_place(const terila::protocol::BlockPosValue& clicked,
-            std::int32_t face, std::int32_t sequence);
+            std::int32_t face, std::int32_t sequence, double cursor_x = 0.5,
+            double cursor_y = 0.5, double cursor_z = 0.5);
         void refresh_held_item();
 
         // --- nether portal (connection_world.cpp) -----------------------------------
@@ -487,6 +503,28 @@ namespace terila::network {
         void send_entity_updates(const std::vector<terila::entity::Mob>& mobs);
         // Bottles in flight, the orbs they leave and the splash of every break.
         void send_experience_updates();
+        // The hulls in the view distance, with the seat each one carries.
+        void send_boat_updates();
+
+        // --- connection_boats.cpp ---------------------------------------------------
+        // A boat item puts a hull where the player aimed instead of a block; false when the
+        // hand holds anything else.
+        bool place_boat(const terila::protocol::BlockPosValue& clicked, std::int32_t face,
+            double cursor_x, double cursor_y, double cursor_z);
+        // The game refuses a hull that would start inside a block: its footprint and its
+        // deck have to be free.
+        bool boat_room(double x, double y, double z) const;
+        // Takes one of the held stack in survival; creative keeps it.
+        void consume_held_item();
+        // The rider's input carries the shift key, which is what climbs him out, and the
+        // position report is what his client steers the hull to.
+        void handle_player_input(const std::vector<std::uint8_t>& payload);
+        void handle_move_vehicle(const std::vector<std::uint8_t>& payload);
+        bool mount_boat(std::int32_t boat_id);
+        // Ends the ride either way: the hull is freed, the client is told and the player is
+        // put back on his feet next to the boat.
+        void leave_boat(bool place_player);
+        void break_boat(std::int32_t boat_id);
 
         asio::ip::tcp::socket socket_;
         std::vector<std::uint8_t> read_accum_;
@@ -572,6 +610,13 @@ namespace terila::network {
         terila::entity::ItemDropManager* drops_ = nullptr;
         const std::unordered_map<std::int32_t, std::int32_t>& block_state_item_;
         std::int32_t item_entity_type_ = 0;
+        // Which hull each boat item places, and the hulls currently floating.
+        terila::entity::BoatManager* boats_ = nullptr;
+        const std::unordered_map<std::int32_t, std::int32_t>& boat_items_;
+        std::unordered_map<std::int32_t, KnownBoat> known_boats_;
+        std::int32_t riding_boat_ = 0;
+        // The client's shift key. A boat is boarded with it up and left with it down.
+        bool sneaking_ = false;
         std::unordered_map<std::int32_t, KnownDrop> known_drops_;
         std::unordered_map<std::int32_t, KnownBottle> known_bottles_;
         std::unordered_map<std::int32_t, KnownOrb> known_orbs_;
