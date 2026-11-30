@@ -622,16 +622,50 @@ int main() {
         if (block == data.block_state_ids.end()) continue;
         item_block_state[entry.second] = block->second;
     }
+    // Redstone dust is the wire block under another name, so the name match above misses
+    // it: without this the placement is refused and the client's predicted dust vanishes.
+    if (const auto item = data.item_ids.find("minecraft:redstone");
+        item != data.item_ids.end()) {
+        if (const auto wire = data.block_state_ids.find("minecraft:redstone_wire");
+            wire != data.block_state_ids.end()) {
+            item_block_state[item->second] = wire->second;
+        }
+    }
     LOG_DEBUG(Data, "placeable block items: {}", item_block_state.size());
 
     // The reverse of the table above: which item a block state turns into when it is
-    // broken or picked with the middle mouse button.
+    // broken or picked with the middle mouse button. Every variant of a block drops that
+    // block's item, not only its default state.
     std::unordered_map<std::int32_t, std::int32_t> block_state_item;
     for (const auto& entry : item_block_state) {
         if (block_state_item.find(entry.second) == block_state_item.end()) {
             block_state_item[entry.second] = entry.first;
         }
     }
+    for (const auto& [name, variants] : data.block_states) {
+        const auto item = data.item_ids.find(name);
+        if (item == data.item_ids.end()) {
+            continue;
+        }
+        for (const auto& variant : variants) {
+            block_state_item.try_emplace(variant.id, item->second);
+        }
+    }
+    // The wire block is redstone_wire while its item is redstone, and a wall torch is a
+    // separate block from the torch that placed it.
+    const auto map_block_to_item = [&](std::string_view block_name,
+        std::string_view item_name) {
+        const auto block = data.block_states.find(std::string(block_name));
+        const auto item = data.item_ids.find(std::string(item_name));
+        if (block == data.block_states.end() || item == data.item_ids.end()) {
+            return;
+        }
+        for (const auto& variant : block->second) {
+            block_state_item.try_emplace(variant.id, item->second);
+        }
+    };
+    map_block_to_item("minecraft:redstone_wire", "minecraft:redstone");
+    map_block_to_item("minecraft:redstone_wall_torch", "minecraft:redstone_torch");
 
     std::int32_t item_entity_type = 0;
     if (const auto it = data.entity_type_ids.find("minecraft:item");
