@@ -62,8 +62,25 @@ All notable changes to Terila, newest first. Format follows
   reason and is closed, so the client is never left waiting on a server that stopped
   talking to it
 
+### Changed
+
+- Structures are placed by a type per file under `world/worldgen/structures/types/` (a
+  ruined portal, a shipwreck, a jigsaw structure) instead of one block of code shared by
+  all of them, and every structure goes through one writer, so the beard and the cells of
+  a wreck and of a village cannot drift apart. A jigsaw piece is also laid down turned to
+  face the jigsaw it joins, which is how a house that does not already face a street still
+  meets it
+
 ### Fixed
 
+- Jigsaw structures now start at the height their data names instead of on the ground
+  under their site. A trial chamber draws from the same -40 to -20 range the game uses and
+  stays under the surface, where before the range was read as no height at all and the
+  chambers were built on the grass the player walks on. A structure that projects its
+  start onto the heightmap adds the ground to its own height, so a trail ruin is buried the
+  fifteen blocks below the surface its data asks for rather than standing on it, and a
+  village still stands on the surface. The terrain adaptation is read too: an encapsulated
+  structure gets the rock above its roof back instead of leaving it open to the first cave
 - A boat aimed at water started part way down the water cell, so its deck was already
   under the surface, it counted as submerged and slowly sank to the bottom instead of
   staying on the water. A hull now starts on the water surface the aim stopped at, which

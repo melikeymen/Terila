@@ -6,9 +6,11 @@
 // structure the data adds appears here without a new line of C++.
 
 #include "data/input_store.hpp"
+#include "world/terrain_noise.hpp"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -17,6 +19,14 @@
 
 namespace terila::world::worldgen {
 
+    // The bounds the assembler falls back on: the expansion depth the game stops at, how far
+    // from the start a piece may reach, and the piece cap that keeps a breadth-first walk
+    // finite when a pool refers back to itself.
+    inline constexpr int kJigsawDepth = 7;
+    inline constexpr int kJigsawReach = 80;
+    inline constexpr int kJigsawPieces = 32;
+    inline constexpr int kJigsawPiecesPerLayer = 16;
+
     // One `minecraft:jigsaw` entry of structures.json, flattened into the few fields the
     // assembler reads.
     struct JigsawSpec {
@@ -24,14 +34,39 @@ namespace terila::world::worldgen {
         std::string set_id;
         std::string start_pool;
         std::string start_jigsaw_name;
-        int start_height = 0;
-        bool has_start_height = false;
+        // The height the start piece stands at: one fixed value, or a range the site draws
+        // from. Trial chambers use a range of their own, deep under the surface.
+        int height_min = 0;
+        int height_max = 0;
+        bool has_height = false;
         bool project_start_to_heightmap = false;
         int size = 0;
         int max_distance = 0;
         std::string terrain_adaptation;
         bool use_expansion_hack = false;
         std::vector<std::string> biome_names;
+
+        // The height this site starts at. A range is drawn from the site itself, so the same
+        // seed always puts the same structure at the same depth. When the structure projects
+        // its start onto the heightmap the caller adds the ground under it to this value,
+        // which is how villages stand on the surface while trail ruins sit below it.
+        std::int32_t sample_start_height(std::uint64_t seed, std::int32_t chunk_x,
+            std::int32_t chunk_z) const {
+            if (!has_height) {
+                return 0;
+            }
+            if (height_max <= height_min) {
+                return height_min;
+            }
+            const std::uint64_t mixed = terrain::detail::hash64(seed ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunk_x)) << 32) ^
+                static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunk_z)) ^
+                0x2545F4914F6CDD1Dull);
+            const std::uint64_t span =
+                static_cast<std::uint64_t>(height_max - height_min + 1);
+            return static_cast<std::int32_t>(height_min +
+                static_cast<int>(mixed % span));
+        }
     };
 
     inline bool read_worldgen_doc(const char* path, nlohmann::json& out) {
@@ -162,9 +197,37 @@ namespace terila::world::worldgen {
             spec.project_start_to_heightmap = data.contains("project_start_to_heightmap");
             if (data.contains("start_height") && data.at("start_height").is_object()) {
                 const nlohmann::json& height = data.at("start_height");
+                // A height provider is either one absolute height (`{"absolute": -27}`),
+                // a constant provider, or a uniform range between two absolute heights.
+                // The range is what puts trial chambers between -40 and -20.
+                const auto absolute = [](const nlohmann::json& value, int fallback) {
+                    if (value.is_object() && value.contains("absolute")) {
+                        return value.at("absolute").get<int>();
+                    }
+                    if (value.is_number()) {
+                        return value.get<int>();
+                    }
+                    return fallback;
+                };
                 if (height.contains("absolute")) {
-                    spec.start_height = height.at("absolute").get<int>();
-                    spec.has_start_height = true;
+                    spec.height_min = absolute(height, 0);
+                    spec.height_max = spec.height_min;
+                    spec.has_height = true;
+                }
+                else if (height.contains("min_inclusive") || height.contains("max_inclusive")) {
+                    spec.height_min =
+                        absolute(height.value("min_inclusive", nlohmann::json()), 0);
+                    spec.height_max = absolute(
+                        height.value("max_inclusive", nlohmann::json()), spec.height_min);
+                    if (spec.height_max < spec.height_min) {
+                        std::swap(spec.height_min, spec.height_max);
+                    }
+                    spec.has_height = true;
+                }
+                else if (height.contains("value")) {
+                    spec.height_min = absolute(height.at("value"), 0);
+                    spec.height_max = spec.height_min;
+                    spec.has_height = true;
                 }
             }
             if (data.contains("biomes")) {

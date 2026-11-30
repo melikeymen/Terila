@@ -1,56 +1,53 @@
 #pragma once
 
-// The structures Terila builds today. The game assembles these from code, so the templates
-// each one can pick from are named in a table here; how often and how far apart they appear
-// comes from the data (worldgen/structure_sets.json), and the height is the surface under
-// the site. A chunk asks for the sites that reach into it and writes the part that is its own.
+// The structures Terila builds. The runner below walks the spread grid of every structure set
+// and asks the type behind it what stands at a candidate site. The types live one per file
+// under `types/` (a ruined portal, a shipwreck, a jigsaw structure), the way the game keeps
+// one class per structure type; how often a set places, how far apart, at which height and
+// how the terrain is made to meet the result all come from the data.
 
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
 #include "world/worldgen/structures/catalog.hpp"
 #include "world/worldgen/structures/jigsaw.hpp"
 #include "world/worldgen/structures/placement.hpp"
+#include "world/worldgen/structures/site.hpp"
 #include "world/worldgen/structures/template.hpp"
+#include "world/worldgen/structures/types/jigsaw_structure.hpp"
+#include "world/worldgen/structures/types/ruined_portal.hpp"
+#include "world/worldgen/structures/types/shipwreck.hpp"
+#include "world/worldgen/structures/writer.hpp"
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace terila::world::worldgen {
 
-    // The bounds the assembler falls back on: the expansion depth the game stops at, how far
-    // from the start a piece may reach, and the piece cap that keeps a breadth-first walk
-    // finite when a pool refers back to itself.
-    inline constexpr int kJigsawDepth = 7;
-    inline constexpr int kJigsawReach = 80;
-    inline constexpr int kJigsawPieces = 32;
-    inline constexpr int kJigsawPiecesPerLayer = 16;
+    // The structure types that are not data-driven jigsaw structures. Everything else the
+    // game builds from a start pool comes from the catalog.
+    enum class StructureKindType { RuinedPortal, Shipwreck };
 
     struct StructureKind {
         std::string id;
         std::string set_id;
-        std::vector<std::string> templates;          // For single-template structures (portal, wreck)
-        std::string start_pool;                      // For jigsaw structures (outpost, village, city)
-        std::string start_jigsaw_name;               // The jigsaw name at the structure center
-        int start_height_absolute = 0;               // Absolute Y for underground structures
-        bool has_start_height = false;
-        bool project_start_to_heightmap = false;     // Project start to WORLD_SURFACE_WG
-        // A shipwreck lies on the sea floor; a portal sits on dry land.
+        StructureKindType type = StructureKindType::RuinedPortal;
+        std::vector<std::string> templates;
         bool underwater = false;
     };
 
-    // Ruined portals are the ones the game builds from single templates, so they are the
-    // first structure Terila places: no jigsaw assembly is needed to finish one.
+    // The two families of structures placed from whole templates. Their shapes are named in
+    // the game's own code, so they are the only ones listed here.
     inline std::vector<StructureKind> built_structures() {
         StructureKind portal;
         portal.id = "minecraft:ruined_portal";
         portal.set_id = "minecraft:ruined_portals";
+        portal.type = StructureKindType::RuinedPortal;
         for (int index = 1; index <= 10; ++index) {
             portal.templates.push_back("minecraft:ruined_portal/portal_" +
                 std::to_string(index));
@@ -59,10 +56,11 @@ namespace terila::world::worldgen {
             portal.templates.push_back("minecraft:ruined_portal/giant_portal_" +
                 std::to_string(index));
         }
-        // A shipwreck ships as whole hulls, so it is placed without assembling a jigsaw.
+
         StructureKind wreck;
         wreck.id = "minecraft:shipwreck";
         wreck.set_id = "minecraft:shipwrecks";
+        wreck.type = StructureKindType::Shipwreck;
         wreck.underwater = true;
         for (const char* hull : { "rightsideup_full", "upsidedown_full", "sideways_full" }) {
             wreck.templates.push_back(std::string("minecraft:shipwreck/") + hull);
@@ -72,8 +70,6 @@ namespace terila::world::worldgen {
         beached.id = "minecraft:shipwreck_beached";
         beached.underwater = false;
 
-        // Everything the game assembles from a jigsaw is read from the data by the catalog,
-        // so only the structures built from one whole template are named here.
         std::vector<StructureKind> kinds;
         kinds.push_back(std::move(portal));
         kinds.push_back(std::move(wreck));
@@ -88,8 +84,11 @@ namespace terila::world::worldgen {
             const StateTextResolver& state = {}, const StateRotator& rotate = {},
             bool include_jigsaw = true) {
             seed_ = seed;
-            kinds_.clear();
-            jigsaw_kinds_.clear();
+            portals_.clear();
+            wrecks_.clear();
+            jigsaws_.clear();
+            rotate_ = rotate;
+
             const StateTextResolver resolve = state ? state : StateTextResolver([block](std::string_view text) {
                 // The generator knows block names, not states, so a palette entry lands on
                 // the block's default state.
@@ -99,291 +98,142 @@ namespace terila::world::worldgen {
                 const auto id = block(name);
                 return id ? *id : 0;
             });
-
-            // Kept for the jigsaw assembly: the palettes of the pieces need the full state
-            // table, not the block-default fallback, and a turned piece needs the registry's
-            // own rotated variants of those states.
-            state_ = resolve;
-            rotate_ = rotate;
             // The ground a piece stands on is filled with the same block a beard uses.
             filler_ = resolve("minecraft:dirt");
+
             for (StructureKind& kind : kinds) {
-                Item item;
-                item.spread = spread_of(kind.set_id);
-                if (item.spread.spacing <= 0) {
+                const StructureSpread spread = spread_of(kind.set_id);
+                if (spread.spacing <= 0) {
                     continue;
                 }
+                std::vector<StructureTemplate> shapes;
                 for (const std::string& id : kind.templates) {
-                    StructureTemplate tmpl;
-                    if (load_template(id, resolve, tmpl) && !tmpl.empty()) {
-                        item.templates.push_back(std::move(tmpl));
+                    StructureTemplate shape;
+                    if (load_template(id, resolve, shape) && !shape.empty()) {
+                        shapes.push_back(std::move(shape));
                     }
                 }
-                if (item.templates.empty()) {
+                if (shapes.empty()) {
                     continue;
                 }
-                item.id = std::move(kind.id);
-                item.underwater = kind.underwater;
-                // A structure only goes where its biome tag allows it to.
-                item.biomes = biomes_of(item.id, biome_id);
-                kinds_.push_back(std::move(item));
+                std::vector<int> biomes = biomes_of(kind.id, biome_id);
+                switch (kind.type) {
+                    case StructureKindType::RuinedPortal:
+                        portals_.emplace_back(spread, std::move(shapes), std::move(biomes));
+                        break;
+                    case StructureKindType::Shipwreck:
+                        wrecks_.emplace_back(spread, kind.underwater, std::move(shapes),
+                            std::move(biomes));
+                        break;
+                }
             }
 
             // The jigsaw structures come from the data: the catalog names the start pool, the
-            // height the start is projected to, how far the pieces may grow and the biomes the
+            // height the start stands at, how far the pieces may grow and the biomes the
             // structure may sit in.
             for (const JigsawSpec& spec : include_jigsaw ? jigsaw_specs()
                                                          : std::vector<JigsawSpec>{}) {
-                JigsawItem item;
-                item.spread = spread_of(spec.set_id);
-                if (item.spread.spacing <= 0) {
+                const StructureSpread spread = spread_of(spec.set_id);
+                if (spread.spacing <= 0) {
                     continue;
                 }
-                item.id = spec.id;
-                item.start_pool = spec.start_pool;
-                item.start_jigsaw_name = spec.start_jigsaw_name;
-                item.start_height_absolute = spec.start_height;
-                item.has_start_height = spec.has_start_height;
-                item.project_start_to_heightmap = spec.project_start_to_heightmap;
-                item.max_depth = spec.size > 0 ? spec.size : kJigsawDepth;
-                item.max_distance = spec.max_distance > 0 ? spec.max_distance : kJigsawReach;
-                item.max_pieces = kJigsawPieces + item.max_depth * kJigsawPiecesPerLayer;
-                // A structure only goes where its biome tag allows it to.
+                std::vector<int> biomes;
                 for (const std::string& name : spec.biome_names) {
                     const int id = biome_id(name);
                     if (id >= 0) {
-                        item.biomes.push_back(id);
+                        biomes.push_back(id);
                     }
                 }
-                jigsaw_kinds_.push_back(std::move(item));
+                jigsaws_.emplace_back(spec, spread, std::move(biomes), resolve);
             }
-            return !kinds_.empty() || !jigsaw_kinds_.empty();
+            return !portals_.empty() || !wrecks_.empty() || !jigsaws_.empty();
         }
 
-        bool empty() const { return kinds_.empty() && jigsaw_kinds_.empty(); }
+        bool empty() const { return portals_.empty() && wrecks_.empty() && jigsaws_.empty(); }
 
-        // Writes every structure that reaches into the chunk. `sea_level` keeps a structure
-        // out of the water: a site whose surface is below it is left alone.
+        // Writes every structure that reaches into the chunk. `sea_level` keeps a wreck under
+        // the water and a portal above it.
         template<class SurfaceFn, class BiomeFn, class Write>
         int apply(std::int32_t chunk_x, std::int32_t chunk_z, std::int32_t sea_level,
             SurfaceFn&& surface, BiomeFn&& biome_of, Write&& write) const {
             int placed = 0;
-            // Regular (single-template) structures.
-            for (const Item& item : kinds_) {
-                const std::int32_t base_x = spread_cell(chunk_x, item.spread.spacing);
-                const std::int32_t base_z = spread_cell(chunk_z, item.spread.spacing);
-                // A template reaches at most a few chunks, so the neighbouring cells are the
-                // only ones that can cover this chunk.
-                for (std::int32_t gz = base_z - 2; gz <= base_z + 2; ++gz) {
-                    for (std::int32_t gx = base_x - 2; gx <= base_x + 2; ++gx) {
-                        const StructureSite site = spread_site(seed_, item.spread, gx, gz);
-                        if (!site.valid) {
-                            continue;
+            for (const RuinedPortalType& type : portals_) {
+                scan_sites(type.spread(), chunk_x, chunk_z, sea_level, surface, biome_of,
+                    [&](const SiteQuery& site) {
+                        if (!type.wants(site)) {
+                            return;
                         }
-                        const StructureTemplate& tmpl = item.templates[template_for(item, site)];
-                        // Vanilla lays a whole template down with a turn of its own, so a
-                        // wreck or a portal is not always built the same way round.
-                        const std::int32_t rotation = rotation_for(site);
-                        if (!covers(site, tmpl, rotation, chunk_x, chunk_z)) {
-                            continue;
+                        const std::vector<PieceView> pieces = type.plan(site);
+                        if (!plan_reaches_chunk(pieces, chunk_x, chunk_z)) {
+                            return;
                         }
-                        const std::int32_t centre_x = site.chunk_x * 16 + 8;
-                        const std::int32_t centre_z = site.chunk_z * 16 + 8;
-                        const std::int32_t ground = surface(centre_x, centre_z);
-                        // A wreck lies on the sea floor and a portal on dry land, so the
-                        // waterline decides which sites each kind accepts.
-                        if (item.underwater ? (ground >= sea_level) : (ground < sea_level)) {
-                            continue;
-                        }
-                        if (!item.biomes.empty()) {
-                            const int biome = biome_of(centre_x, centre_z);
-                            if (std::find(item.biomes.begin(), item.biomes.end(), biome) ==
-                                item.biomes.end()) {
-                                continue;
-                            }
-                        }
-                        const std::int32_t origin_x = centre_x -
-                            rotated_size_x(rotation, tmpl.size_x, tmpl.size_z) / 2;
-                        const std::int32_t origin_z = centre_z -
-                            rotated_size_z(rotation, tmpl.size_x, tmpl.size_z) / 2;
-                        // Two thirds of the template sit above the ground, the rest is the
-                        // buried part of the structure.
-                        const std::int32_t origin_y = ground - tmpl.size_y * 2 / 3;
-                        // A whole structure also meets the ground under it: on a slope the
-                        // lower side is raised instead of hanging over the drop.
-                        fill_beard(tmpl, origin_x, origin_y, origin_z, chunk_x, chunk_z,
-                            rotation, surface, filler_, write);
-                        placed += apply_template(tmpl, origin_x, origin_y, origin_z, chunk_x,
-                            chunk_z, rotation, rotate_, write);
-                    }
-                }
+                        placed += write_plan(pieces, type.adaptation(), chunk_x, chunk_z,
+                            surface, filler_, rotate_, write);
+                    });
             }
-            // Jigsaw structures (outpost, village, ancient city, etc.).
-            for (const JigsawItem& item : jigsaw_kinds_) {
-                const std::int32_t base_x = spread_cell(chunk_x, item.spread.spacing);
-                const std::int32_t base_z = spread_cell(chunk_z, item.spread.spacing);
-                for (std::int32_t gz = base_z - 2; gz <= base_z + 2; ++gz) {
-                    for (std::int32_t gx = base_x - 2; gx <= base_x + 2; ++gx) {
-                        const StructureSite site = spread_site(seed_, item.spread, gx, gz);
-                        if (!site.valid) {
-                            continue;
+            for (const ShipwreckType& type : wrecks_) {
+                scan_sites(type.spread(), chunk_x, chunk_z, sea_level, surface, biome_of,
+                    [&](const SiteQuery& site) {
+                        if (!type.wants(site)) {
+                            return;
                         }
-                        const std::int32_t centre_x = site.chunk_x * 16 + 8;
-                        const std::int32_t centre_z = site.chunk_z * 16 + 8;
-                        // Determine ground height at the structure center.
-                        // A structure that projects its start onto the heightmap stands on
-                        // the surface; one that names a height stands where the data puts it,
-                        // which is how an underground city stays at its own depth.
-                        std::int32_t ground = surface(centre_x, centre_z);
-                        if (!item.project_start_to_heightmap && item.has_start_height) {
-                            ground = item.start_height_absolute;
+                        const std::vector<PieceView> pieces = type.plan(site);
+                        if (!plan_reaches_chunk(pieces, chunk_x, chunk_z)) {
+                            return;
                         }
-                        if (!item.biomes.empty()) {
-                            const int biome = biome_of(centre_x, centre_z);
-                            if (std::find(item.biomes.begin(), item.biomes.end(), biome) ==
-                                item.biomes.end()) {
-                                continue;
-                            }
+                        placed += write_plan(pieces, type.adaptation(), chunk_x, chunk_z,
+                            surface, filler_, rotate_, write);
+                    });
+            }
+            for (const JigsawStructureType& type : jigsaws_) {
+                scan_sites(type.spread(), chunk_x, chunk_z, sea_level, surface, biome_of,
+                    [&](const SiteQuery& site) {
+                        if (!type.wants(site)) {
+                            return;
                         }
-                        // Assemble the jigsaw structure.
-                        // The start piece is centered at (centre_x, ground, centre_z).
-                        // We need a deterministic seed for this structure instance.
-                        const std::uint64_t structure_seed = terrain::detail::hash64(seed_ ^
-                            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_x)) << 32) ^
-                            static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_z)) ^
-                            0x9E3779B97F4A7C15ull);
-                        const std::int32_t origin_x = centre_x;
-                        const std::int32_t origin_z = centre_z;
-                        const std::int32_t origin_y = ground;
-                        auto pieces = assemble_jigsaw(item.start_pool, state_,
-                            origin_x, origin_y, origin_z, structure_seed, item.max_pieces,
-                            item.max_depth, item.max_distance);
-                        // Check if any piece reaches this chunk.
-                        bool reaches = false;
-                        for (const auto& piece : pieces) {
-                            const std::int32_t low_x = piece.origin_x;
-                            const std::int32_t high_x = piece.origin_x + piece_size_x(piece) - 1;
-                            const std::int32_t low_z = piece.origin_z;
-                            const std::int32_t high_z = piece.origin_z + piece_size_z(piece) - 1;
-                            if ((low_x >> 4) <= chunk_x && (high_x >> 4) >= chunk_x &&
-                                (low_z >> 4) <= chunk_z && (high_z >> 4) >= chunk_z) {
-                                reaches = true;
-                                break;
-                            }
+                        // A site is only assembled once its biome and its neighbours are
+                        // settled, because a large structure reaches into the chunks around
+                        // the one it starts in.
+                        const std::vector<PlacedPiece> pieces = type.plan(site, rotate_);
+                        const std::vector<PieceView> views = piece_views_of(pieces);
+                        if (!plan_reaches_chunk(views, chunk_x, chunk_z)) {
+                            return;
                         }
-                        if (!reaches) continue;
-                        placed += write_jigsaw_pieces(pieces, chunk_x, chunk_z, surface,
-                            filler_, rotate_, write);
-                    }
-                }
+                        placed += write_plan(views, type.adaptation(), chunk_x, chunk_z,
+                            surface, filler_, rotate_, write);
+                    });
             }
             return placed;
         }
 
     private:
-        struct Item {
-            std::string id;
-            StructureSpread spread;
-            std::vector<StructureTemplate> templates;
-            std::vector<int> biomes;
-            bool underwater = false;
-        };
-
-        struct JigsawItem {
-            std::string id;
-            StructureSpread spread;
-            std::string start_pool;
-            std::string start_jigsaw_name;
-            int start_height_absolute = 0;
-            bool has_start_height = false;
-            bool project_start_to_heightmap = false;
-            int max_pieces = 48;
-            int max_depth = 7;
-            int max_distance = 80;
-            bool underwater = false;
-            std::vector<int> biomes;
-        };
-
-        // The tags the game ships, loaded once: a structure's biome field is usually a tag.
-        static const std::unordered_map<std::string, std::vector<std::string>>& biome_tags() {
-            static const std::unordered_map<std::string, std::vector<std::string>> table = [] {
-                std::unordered_map<std::string, std::vector<std::string>> loaded;
-                std::string text;
-                if (!data::input::read_text("tags/all.json", text)) {
-                    return loaded;
-                }
-                try {
-                    const nlohmann::json parsed = nlohmann::json::parse(text);
-                    // The dump is one entry per registry; the biome tags are the ones a
-                    // structure names in its `biomes` field.
-                    for (const nlohmann::json& registry : parsed.at("data")) {
-                        if (registry.value("registry", std::string()) != "minecraft:worldgen/biome") {
-                            continue;
-                        }
-                        for (const nlohmann::json& tag : registry.at("tags")) {
-                            const std::string id = tag.value("id", std::string());
-                            for (const nlohmann::json& value : tag.at("values")) {
-                                const std::string name = value.is_string()
-                                    ? value.get<std::string>()
-                                    : value.value("id", std::string());
-                                if (!name.empty()) {
-                                    loaded[id].push_back(name);
-                                }
-                            }
-                        }
-                        break;
-                    }
-                }
-                catch (const std::exception&) {
-                }
-                return loaded;
-            }();
-            return table;
-        }
-
-        // The biomes a structure may sit in, from its `biomes` field in structures.json.
-        static std::vector<int> biomes_of(const std::string& structure_id,
-            const std::function<int(std::string_view)>& biome_id) {
-            std::vector<int> ids;
-            std::string text;
-            if (!data::input::read_text("worldgen/structures.json", text)) {
-                return ids;
-            }
-            try {
-                const nlohmann::json parsed = nlohmann::json::parse(text);
-                for (const nlohmann::json& entry : parsed.at("data")) {
-                    if (entry.at("id").get<std::string>() != structure_id) {
+        // Hands every site of the spread grid around this chunk to the structure type. A
+        // template reaches at most a few chunks, so the neighbouring cells are the only ones
+        // that can cover the chunk being generated.
+        template<class SurfaceFn, class BiomeFn, class Visit>
+        void scan_sites(const StructureSpread& spread, std::int32_t chunk_x,
+            std::int32_t chunk_z, std::int32_t sea_level, SurfaceFn&& surface,
+            BiomeFn&& biome_of, Visit&& visit) const {
+            const std::int32_t base_x = spread_cell(chunk_x, spread.spacing);
+            const std::int32_t base_z = spread_cell(chunk_z, spread.spacing);
+            for (std::int32_t gz = base_z - 2; gz <= base_z + 2; ++gz) {
+                for (std::int32_t gx = base_x - 2; gx <= base_x + 2; ++gx) {
+                    const StructureSite site = spread_site(seed_, spread, gx, gz);
+                    if (!site.valid) {
                         continue;
                     }
-                    const nlohmann::json& biomes = entry.at("data").at("biomes");
-                    std::vector<std::string> names;
-                    if (biomes.is_string()) {
-                        std::string tag = biomes.get<std::string>();
-                        if (!tag.empty() && tag.front() == '#') {
-                            tag.erase(0, 1);
-                        }
-                        const auto found = biome_tags().find(tag);
-                        if (found != biome_tags().end()) {
-                            names = found->second;
-                        }
-                    }
-                    else if (biomes.is_array()) {
-                        for (const nlohmann::json& value : biomes) {
-                            names.push_back(value.get<std::string>());
-                        }
-                    }
-                    for (const std::string& name : names) {
-                        const int id = biome_id(name);
-                        if (id >= 0) {
-                            ids.push_back(id);
-                        }
-                    }
-                    break;
+                    SiteQuery query;
+                    query.seed = seed_;
+                    query.chunk_x = site.chunk_x;
+                    query.chunk_z = site.chunk_z;
+                    query.centre_x = site.chunk_x * 16 + 8;
+                    query.centre_z = site.chunk_z * 16 + 8;
+                    query.ground = surface(query.centre_x, query.centre_z);
+                    query.sea_level = sea_level;
+                    query.biome = biome_of(query.centre_x, query.centre_z);
+                    visit(query);
                 }
             }
-            catch (const std::exception&) {
-            }
-            return ids;
         }
 
         // The placement block of a set: salt, spacing and separation from the data.
@@ -412,44 +262,40 @@ namespace terila::world::worldgen {
             return spread;
         }
 
-        std::size_t template_for(const Item& item, const StructureSite& site) const {
-            const std::uint64_t mixed = terrain::detail::hash64(seed_ ^
-                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_x)) << 32) ^
-                static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_z)) ^ 0xC2B2AE3Dull);
-            return static_cast<std::size_t>(mixed % item.templates.size());
-        }
-
-        // The quarter turn a site's template is laid down with. Without a rotation table the
-        // blocks would keep their unturned states, so the template stays as it is drawn.
-        std::int32_t rotation_for(const StructureSite& site) const {
-            if (!rotate_) {
-                return 0;
+        // The biomes a structure may sit in, from its `biomes` field in structures.json.
+        static std::vector<int> biomes_of(const std::string& structure_id,
+            const std::function<int(std::string_view)>& biome_id) {
+            std::vector<int> ids;
+            nlohmann::json structures;
+            if (!read_worldgen_doc("worldgen/structures.json", structures)) {
+                return ids;
             }
-            const std::uint64_t mixed = terrain::detail::hash64(seed_ ^
-                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_x)) << 32) ^
-                static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_z)) ^ 0x51ED270Bull);
-            return static_cast<std::int32_t>(mixed % 4);
-        }
-
-        static bool covers(const StructureSite& site, const StructureTemplate& tmpl,
-            std::int32_t rotation, std::int32_t chunk_x, std::int32_t chunk_z) {
-            if (tmpl.empty()) {
-                return false;
+            try {
+                for (const nlohmann::json& entry : structures.at("data")) {
+                    if (entry.value("id", std::string()) != structure_id) {
+                        continue;
+                    }
+                    const nlohmann::json& data = entry.at("data");
+                    if (data.contains("biomes")) {
+                        for (const std::string& name : expand_biomes(data.at("biomes"))) {
+                            const int id = biome_id(name);
+                            if (id >= 0) {
+                                ids.push_back(id);
+                            }
+                        }
+                    }
+                    break;
+                }
             }
-            const std::int32_t size_x = rotated_size_x(rotation, tmpl.size_x, tmpl.size_z);
-            const std::int32_t size_z = rotated_size_z(rotation, tmpl.size_x, tmpl.size_z);
-            const std::int32_t centre_x = site.chunk_x * 16 + 8;
-            const std::int32_t centre_z = site.chunk_z * 16 + 8;
-            const std::int32_t low_x = centre_x - size_x / 2;
-            const std::int32_t low_z = centre_z - size_z / 2;
-            return (low_x >> 4) <= chunk_x && ((low_x + size_x - 1) >> 4) >= chunk_x &&
-                (low_z >> 4) <= chunk_z && ((low_z + size_z - 1) >> 4) >= chunk_z;
+            catch (const std::exception&) {
+            }
+            return ids;
         }
 
         std::uint64_t seed_ = 0;
-        std::vector<Item> kinds_;
-        std::vector<JigsawItem> jigsaw_kinds_;
-        StateTextResolver state_;
+        std::vector<RuinedPortalType> portals_;
+        std::vector<ShipwreckType> wrecks_;
+        std::vector<JigsawStructureType> jigsaws_;
         StateRotator rotate_;
         std::int32_t filler_ = 0;
     };

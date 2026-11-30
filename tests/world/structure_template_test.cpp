@@ -397,6 +397,93 @@ namespace {
     }
 
 
+    TEST(StructurePlacementTest, AJigsawStructureStartsAtTheHeightItsDataNames) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::JigsawSpec;
+        using terila::world::worldgen::JigsawStructureType;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::jigsaw_specs;
+
+        // Trial chambers name a uniform range under the ground. Reading only the fixed
+        // heights left the range out, and the chambers were built on the surface instead.
+        bool has_trial = false;
+        JigsawSpec trial;
+        for (const JigsawSpec& spec : jigsaw_specs()) {
+            if (spec.id == "minecraft:trial_chambers") {
+                trial = spec;
+                has_trial = true;
+            }
+            if (!spec.has_height) {
+                continue;
+            }
+            for (std::int32_t site = 0; site < 8; ++site) {
+                const std::int32_t sampled =
+                    spec.sample_start_height(1337, site * 37, -site * 11);
+                EXPECT_GE(sampled, spec.height_min) << spec.id;
+                EXPECT_LE(sampled, spec.height_max) << spec.id;
+            }
+        }
+        ASSERT_TRUE(has_trial);
+        EXPECT_LE(trial.height_max, 0) << "trial chambers are an underground structure";
+        EXPECT_EQ(trial.height_min, -40);
+        EXPECT_EQ(trial.height_max, -20);
+        EXPECT_FALSE(trial.project_start_to_heightmap);
+
+        // And the assembled chambers start under the ground the player walks on, not on it.
+        const auto resolve = [](std::string_view) { return 0; };
+        const auto rotate = [](std::int32_t state, int) { return state; };
+        {
+            StructureSpread spread;
+            spread.spacing = 1;
+            spread.separation = 0;
+            JigsawStructureType type(trial, spread, {}, resolve);
+            SiteQuery site;
+            site.seed = 1337;
+            site.centre_x = 8;
+            site.centre_z = 8;
+            site.ground = 70;
+            const auto pieces = type.plan(site, rotate);
+            ASSERT_FALSE(pieces.empty());
+            // The start is under the ground and the corridors grow from it; what matters is
+            // that no room reaches the surface the player walks on.
+            std::int32_t highest = -1000;
+            for (const auto& piece : pieces) {
+                const std::int32_t top = piece.origin_y + piece.tmpl.size_y - 1;
+                if (top > highest) {
+                    highest = top;
+                }
+            }
+            EXPECT_LT(highest, site.ground - 10) << "a chamber reached the surface";
+        }
+
+        // A structure that projects its start adds the ground under the site to its own
+        // height: a trail ruin starts fifteen blocks below the surface it was found on.
+        bool has_trail = false;
+        for (const JigsawSpec& spec : jigsaw_specs()) {
+            if (spec.id != "minecraft:trail_ruins") {
+                continue;
+            }
+            has_trail = true;
+            ASSERT_TRUE(spec.project_start_to_heightmap);
+            StructureSpread spread;
+            spread.spacing = 1;
+            spread.separation = 0;
+            JigsawStructureType type(spec, spread, {}, resolve);
+            SiteQuery site;
+            site.seed = 1337;
+            site.centre_x = 8;
+            site.centre_z = 8;
+            site.ground = 70;
+            const auto pieces = type.plan(site, rotate);
+            ASSERT_FALSE(pieces.empty());
+            EXPECT_EQ(pieces.front().origin_y, 70 + spec.height_min);
+        }
+        EXPECT_TRUE(has_trail);
+    }
+
     TEST(JigsawTest, PillagerOutpostAssemblesFromPools) {
         if (!input_available()) {
             GTEST_SKIP() << "input/ is not next to the build tree";
