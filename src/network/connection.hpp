@@ -17,6 +17,7 @@
 #include "world/block_world.hpp"
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
+#include "world/redstone.hpp"
 #include "commands/registry.hpp"
 #include "world/world_context.hpp"
 #include "world/chunk_jobs.hpp"
@@ -57,6 +58,7 @@ namespace terila::network {
             terila::entity::MobManager& mobs, terila::world::BlockWorld& world,
             terila::world::FallingBlocks& falling,
             terila::world::FluidFlow& fluids,
+            terila::world::Redstone& redstone,
             const std::unordered_map<std::int32_t, std::int32_t>& item_block_state,
             std::shared_ptr<PlayerHub> hub,
             const std::array<terila::world::trf::ChunkStore*, terila::world::kDimensionCount>& stores,
@@ -81,7 +83,8 @@ namespace terila::network {
             std::shared_ptr<terila::world::WorldClock> clock, int sea_level)
             : socket_(std::move(socket)), keep_alive_timer_(socket_.get_executor()),
               login_timer_(socket_.get_executor()), data_(data),
-              mobs_(mobs), world_(world), falling_(falling), fluids_(fluids), item_block_state_(item_block_state),
+              mobs_(mobs), world_(world), falling_(falling), fluids_(fluids),
+              redstone_(redstone), item_block_state_(item_block_state),
               hub_(std::move(hub)), stores_(stores), store_(stores[0]), drops_(drops),
               bottles_(bottles),
               block_state_item_(block_state_item), item_entity_type_(item_entity_type),
@@ -163,6 +166,13 @@ namespace terila::network {
         // A command edits the world: the state goes into the shared overlay, the falling and
         // fluid simulations hear about it, and every running client is told.
         bool set_block_state(const terila::world::BlockPos& pos, std::int32_t state);
+        // The redstone overlay is the overworld's, so an edit in another dimension must not
+        // queue cells at the same coordinates that belong to the overworld.
+        void notify_redstone(const terila::world::BlockPos& pos) {
+            if (dimension_ == terila::world::DimensionKind::Overworld) {
+                redstone_.block_changed(pos);
+            }
+        }
         void persist_chunk_edits(std::int32_t cx, std::int32_t cz);
         // /save-all: writes every column this player's dimension edited in memory, then the
         // ones still waiting in the queue.
@@ -602,6 +612,7 @@ namespace terila::network {
         terila::world::BlockWorld& world_;
         terila::world::FallingBlocks& falling_;
         terila::world::FluidFlow& fluids_;
+        terila::world::Redstone& redstone_;
         const std::unordered_map<std::int32_t, std::int32_t>& item_block_state_;
         std::shared_ptr<PlayerHub> hub_;
         std::array<terila::world::trf::ChunkStore*, terila::world::kDimensionCount> stores_{};

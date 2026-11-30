@@ -3,6 +3,18 @@
 All notable changes to Terila, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Redstone: wire carries a strength of 0..15 and loses one level per block, levers, buttons
+  and torches feed it and a block of redstone powers it directly. A torch inverts the block
+  it hangs on, a repeater holds its signal for two to eight ticks and locks from the side,
+  a comparator compares or subtracts its back and side inputs, and lamps, doors, trapdoors
+  and fence gates follow the power they receive. Clicking a lever, button or diode works it,
+  the components and their states come from the block registry, and every change reaches
+  the clients and is saved with its column
+
 ## [v0.26.0] — 2026-11-30
 
 ### Added

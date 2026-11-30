@@ -1,0 +1,1221 @@
+#pragma once
+
+// Redstone runs on the block overlay like the fluids do: a component that hears about a
+// change is queued and re-evaluated, and the state it settles on is written back into the
+// world. Nothing is stored per component between ticks except the timers a diode, a button
+// and a torch need, so a server restart leaves no half-powered circuit behind.
+//
+// Power is the 0..15 strength of the game. A source (lever, button, torch, redstone block,
+// diode) emits toward the cells it faces, a solid block carries strong power from whatever
+// is attached to it, and wire loses one level per block it travels. Consumers - lamps,
+// doors, trapdoors and fence gates - look at the power they receive and follow it.
+
+#include "world/block_world.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cmath>
+#include <functional>
+#include <map>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace terila::world {
+
+    // The six directions in the order the placement packet numbers its faces.
+    inline constexpr int kDirDown = 0;
+    inline constexpr int kDirUp = 1;
+    inline constexpr int kDirNorth = 2;
+    inline constexpr int kDirSouth = 3;
+    inline constexpr int kDirWest = 4;
+    inline constexpr int kDirEast = 5;
+
+    inline constexpr int kDirDx[6] = { 0, 0, 0, 0, -1, 1 };
+    inline constexpr int kDirDy[6] = { -1, 1, 0, 0, 0, 0 };
+    inline constexpr int kDirDz[6] = { 0, 0, -1, 1, 0, 0 };
+
+    inline int opposite_direction(int dir) noexcept {
+        switch (dir) {
+        case kDirDown: return kDirUp;
+        case kDirUp: return kDirDown;
+        case kDirNorth: return kDirSouth;
+        case kDirSouth: return kDirNorth;
+        case kDirWest: return kDirEast;
+        default: return kDirWest;
+        }
+    }
+
+    // A facing property names where a block points: north is -z and west is -x.
+    inline int direction_of_facing(std::string_view facing) noexcept {
+        if (facing == "north") return kDirNorth;
+        if (facing == "south") return kDirSouth;
+        if (facing == "west") return kDirWest;
+        if (facing == "east") return kDirEast;
+        if (facing == "up") return kDirUp;
+        if (facing == "down") return kDirDown;
+        return -1;
+    }
+
+    // One variant of a block as the registry lists it. The builders below only look at
+    // ids and properties, so the loader stays in charge of where they come from.
+    struct RedstoneVariant {
+        std::int32_t id = -1;
+        std::map<std::string, std::string> properties;
+    };
+
+    // A block whose single boolean property flips between two values. Both directions are
+    // kept, so a lever can be toggled without the caller knowing its face or facing.
+    struct RedstoneSwitch {
+        std::unordered_map<std::int32_t, std::int32_t> on;
+        std::unordered_map<std::int32_t, std::int32_t> off;
+
+        bool contains(std::int32_t state) const {
+            return on.find(state) != on.end() || off.find(state) != off.end();
+        }
+        // `on` is keyed by the idle state and `off` by the active one, so a state is on
+        // exactly when it is a key of the second table.
+        bool is_on(std::int32_t state) const { return off.find(state) != off.end(); }
+        std::int32_t turned_on(std::int32_t state) const {
+            const auto it = on.find(state);
+            return it == on.end() ? -1 : it->second;
+        }
+        std::int32_t turned_off(std::int32_t state) const {
+            const auto it = off.find(state);
+            return it == off.end() ? -1 : it->second;
+        }
+        void merge(RedstoneSwitch other) {
+            on.insert(other.on.begin(), other.on.end());
+            off.insert(other.off.begin(), other.off.end());
+        }
+    };
+
+    // A comparator's mode is named instead of boolean, so it gets its own pair of tables.
+    struct RedstoneModes {
+        std::unordered_map<std::int32_t, std::int32_t> to_subtract;
+        std::unordered_map<std::int32_t, std::int32_t> to_compare;
+
+        bool contains(std::int32_t state) const {
+            return to_subtract.find(state) != to_subtract.end() ||
+                to_compare.find(state) != to_compare.end();
+        }
+        bool subtracting(std::int32_t state) const {
+            return to_compare.find(state) != to_compare.end();
+        }
+        std::int32_t toggled(std::int32_t state) const {
+            if (const auto it = to_subtract.find(state); it != to_subtract.end()) {
+                return it->second;
+            }
+            const auto it = to_compare.find(state);
+            return it == to_compare.end() ? -1 : it->second;
+        }
+    };
+
+    // Wire keeps its connection shape while the power changes, so every state of a shape is
+    // paired with the same shape at each of the sixteen levels.
+    struct RedstoneWireStates {
+        std::unordered_map<std::int32_t, int> power;
+        std::array<std::unordered_map<std::int32_t, std::int32_t>, 16> at_power;
+        // The same shape at every level, keyed by the connection properties, so a wire can
+        // be redrawn when a neighbour appears or goes away.
+        std::unordered_map<std::string, std::array<std::int32_t, 16>> by_shape;
+        std::unordered_map<std::int32_t, std::string> shape_of;
+
+        bool contains(std::int32_t state) const { return power.find(state) != power.end(); }
+        std::int32_t state_for(const std::string& shape, int level) const {
+            if (level < 0 || level >= 16) {
+                return -1;
+            }
+            const auto it = by_shape.find(shape);
+            return it == by_shape.end() ? -1 : it->second[static_cast<std::size_t>(level)];
+        }
+        int power_of(std::int32_t state) const {
+            const auto it = power.find(state);
+            return it == power.end() ? 0 : it->second;
+        }
+        std::int32_t with_power(std::int32_t state, int level) const {
+            if (level < 0 || level >= 16) {
+                return -1;
+            }
+            const auto it = at_power[static_cast<std::size_t>(level)].find(state);
+            return it == at_power[static_cast<std::size_t>(level)].end() ? -1 : it->second;
+        }
+    };
+
+    inline std::string key_without(const RedstoneVariant& variant, std::string_view skip) {
+        std::string key;
+        for (const auto& [name, value] : variant.properties) {
+            if (name == skip) {
+                continue;
+            }
+            key.append(name);
+            key.push_back('=');
+            key.append(value);
+            key.push_back(';');
+        }
+        return key;
+    }
+
+    inline RedstoneSwitch build_switch(const std::vector<RedstoneVariant>& variants,
+        std::string_view property) {
+        std::unordered_map<std::string, std::int32_t> offs;
+        std::unordered_map<std::string, std::int32_t> ons;
+        for (const auto& variant : variants) {
+            const auto it = variant.properties.find(std::string(property));
+            if (it == variant.properties.end()) {
+                continue;
+            }
+            const std::string key = key_without(variant, property);
+            if (it->second == "true") {
+                ons[key] = variant.id;
+            }
+            else if (it->second == "false") {
+                offs[key] = variant.id;
+            }
+        }
+
+        RedstoneSwitch out;
+        for (const auto& [key, off] : offs) {
+            const auto on = ons.find(key);
+            if (on == ons.end()) {
+                continue;
+            }
+            out.on[off] = on->second;
+            out.off[on->second] = off;
+        }
+        return out;
+    }
+
+    inline RedstoneModes build_modes(const std::vector<RedstoneVariant>& variants,
+        std::string_view first, std::string_view second) {
+        std::unordered_map<std::string, std::int32_t> left;
+        std::unordered_map<std::string, std::int32_t> right;
+        for (const auto& variant : variants) {
+            const auto it = variant.properties.find("mode");
+            if (it == variant.properties.end()) {
+                continue;
+            }
+            const std::string key = key_without(variant, "mode");
+            if (it->second == first) {
+                left[key] = variant.id;
+            }
+            else if (it->second == second) {
+                right[key] = variant.id;
+            }
+        }
+
+        RedstoneModes out;
+        for (const auto& [key, state] : left) {
+            const auto other = right.find(key);
+            if (other == right.end()) {
+                continue;
+            }
+            out.to_subtract[state] = other->second;
+            out.to_compare[other->second] = state;
+        }
+        return out;
+    }
+
+    inline RedstoneWireStates build_wire_states(const std::vector<RedstoneVariant>& variants) {
+        RedstoneWireStates out;
+        std::unordered_map<std::int32_t, std::string> shapes;
+        std::unordered_map<std::string, std::array<std::int32_t, 16>> levels;
+        for (const auto& variant : variants) {
+            const auto it = variant.properties.find("power");
+            if (it == variant.properties.end()) {
+                continue;
+            }
+            int level = 0;
+            try {
+                level = std::stoi(it->second);
+            }
+            catch (...) {
+                continue;
+            }
+            if (level < 0 || level >= 16) {
+                continue;
+            }
+            out.power[variant.id] = level;
+            const std::string key = key_without(variant, "power");
+            shapes[variant.id] = key;
+            out.shape_of[variant.id] = key;
+            levels[key][static_cast<std::size_t>(level)] = variant.id;
+        }
+
+        for (const auto& [key, state_ids] : levels) {
+            out.by_shape[key] = state_ids;
+        }
+        for (const auto& [state, key] : shapes) {
+            const auto& shape = levels[key];
+            for (int level = 0; level < 16; ++level) {
+                out.at_power[static_cast<std::size_t>(level)][state] =
+                    shape[static_cast<std::size_t>(level)];
+            }
+        }
+        return out;
+    }
+
+    // Where a torch, lever or button hangs: a floor block points down, a ceiling one up and
+    // a wall one at the block behind its facing. A floor torch has no facing at all.
+    inline std::unordered_map<std::int32_t, int> build_attachment(
+        const std::vector<RedstoneVariant>& variants) {
+        std::unordered_map<std::int32_t, int> out;
+        for (const auto& variant : variants) {
+            int dir = kDirDown;
+            if (const auto face = variant.properties.find("face");
+                face != variant.properties.end()) {
+                if (face->second == "ceiling") {
+                    dir = kDirUp;
+                }
+                else if (face->second == "wall") {
+                    const auto facing = variant.properties.find("facing");
+                    const int side = facing == variant.properties.end()
+                        ? kDirNorth : direction_of_facing(facing->second);
+                    dir = opposite_direction(side);
+                }
+            }
+            else if (const auto facing = variant.properties.find("facing");
+                facing != variant.properties.end()) {
+                dir = opposite_direction(direction_of_facing(facing->second));
+            }
+            out[variant.id] = dir;
+        }
+        return out;
+    }
+
+    // A diode's output direction straight from its facing property.
+    inline std::unordered_map<std::int32_t, int> build_facing(
+        const std::vector<RedstoneVariant>& variants) {
+        std::unordered_map<std::int32_t, int> out;
+        for (const auto& variant : variants) {
+            const auto it = variant.properties.find("facing");
+            if (it == variant.properties.end()) {
+                continue;
+            }
+            const int dir = direction_of_facing(it->second);
+            if (dir >= 0) {
+                out[variant.id] = dir;
+            }
+        }
+        return out;
+    }
+
+    // The delay property of a repeater, plus the state that comes from clicking it: one
+    // step longer, wrapping back to one tick.
+    struct RedstoneDelays {
+        std::unordered_map<std::int32_t, int> delay;
+        std::unordered_map<std::int32_t, std::int32_t> next;
+    };
+
+    inline RedstoneDelays build_delays(const std::vector<RedstoneVariant>& variants) {
+        RedstoneDelays out;
+        std::unordered_map<std::int32_t, std::string> keys;
+        std::unordered_map<std::string, std::array<std::int32_t, 5>> states;
+        for (const auto& variant : variants) {
+            const auto it = variant.properties.find("delay");
+            if (it == variant.properties.end()) {
+                continue;
+            }
+            int delay = 1;
+            try {
+                delay = std::stoi(it->second);
+            }
+            catch (...) {
+                continue;
+            }
+            if (delay < 1 || delay > 4) {
+                continue;
+            }
+            out.delay[variant.id] = delay;
+            const std::string key = key_without(variant, "delay");
+            keys[variant.id] = key;
+            states[key][static_cast<std::size_t>(delay)] = variant.id;
+        }
+        for (const auto& [state, key] : keys) {
+            const auto& shape = states[key];
+            const int delay = out.delay[state];
+            out.next[state] = shape[static_cast<std::size_t>(delay == 4 ? 1 : delay + 1)];
+        }
+        return out;
+    }
+
+    // Which states of a two block door are its upper half.
+    inline std::unordered_map<std::int32_t, bool> build_upper_half(
+        const std::vector<RedstoneVariant>& variants) {
+        std::unordered_map<std::int32_t, bool> out;
+        for (const auto& variant : variants) {
+            const auto it = variant.properties.find("half");
+            if (it == variant.properties.end()) {
+                continue;
+            }
+            out[variant.id] = it->second == "upper";
+        }
+        return out;
+    }
+
+    struct RedstoneStates {
+        RedstoneWireStates wire;
+        RedstoneSwitch torch;
+        RedstoneSwitch wall_torch;
+        RedstoneSwitch lever;
+        RedstoneSwitch button;
+        RedstoneSwitch repeater_powered;
+        RedstoneSwitch repeater_locked;
+        RedstoneSwitch comparator_powered;
+        RedstoneSwitch lamp;
+        RedstoneSwitch door;
+        RedstoneSwitch door_powered;
+        RedstoneSwitch trapdoor;
+        RedstoneSwitch trapdoor_powered;
+        RedstoneSwitch gate;
+        RedstoneSwitch gate_powered;
+        RedstoneModes comparator_mode;
+        RedstoneDelays repeater_delays;
+        std::unordered_map<std::int32_t, int> repeater_facing;
+        std::unordered_map<std::int32_t, int> comparator_facing;
+        std::unordered_map<std::int32_t, int> attachment;
+        std::unordered_map<std::int32_t, bool> door_upper;
+        // States a wire connects to on its way along a wall: full blocks from the registry.
+        std::unordered_set<std::int32_t> solid;
+        // New components are looked up by every property they were placed with, so a
+        // lever or diode keeps the face and direction the player chose.
+        std::unordered_map<std::string, std::int32_t> lever_place;
+        std::unordered_map<std::string, std::int32_t> button_place;
+        std::unordered_map<std::string, std::int32_t> repeater_place;
+        std::unordered_map<std::string, std::int32_t> comparator_place;
+        std::int32_t redstone_block = -1;
+
+        bool active() const { return !wire.power.empty() || !lever.on.empty(); }
+    };
+
+    // Every property of a variant, sorted by name, so a placement can name all of them.
+    inline std::string variant_key(const std::map<std::string, std::string>& properties) {
+        std::string key;
+        for (const auto& [name, value] : properties) {
+            key.append(name);
+            key.push_back('=');
+            key.append(value);
+            key.push_back(';');
+        }
+        return key;
+    }
+
+    inline const char* direction_name(int dir) noexcept {
+        switch (dir) {
+        case kDirUp: return "up";
+        case kDirDown: return "down";
+        case kDirSouth: return "south";
+        case kDirWest: return "west";
+        case kDirEast: return "east";
+        default: return "north";
+        }
+    }
+
+    // The game's yaw: zero looks south and grows toward the west.
+    inline int direction_of_yaw(float yaw) noexcept {
+        const int octant = ((static_cast<int>(std::floor(yaw / 90.0f + 0.5f)) % 4) + 4) % 4;
+        static constexpr int kDirs[4] = { kDirSouth, kDirWest, kDirNorth, kDirEast };
+        return kDirs[octant];
+    }
+
+    // The components the simulation knows. Anything else is a plain block: it carries
+    // strong power but is never queued on its own.
+    class Redstone {
+    public:
+        static constexpr int kMaxStepsPerTick = 200000;
+        static constexpr int kTorchDelay = 1;
+        static constexpr int kButtonTicks = 20;
+
+        using StateAt = std::function<std::int32_t(const BlockPos&)>;
+        using ChangeSink = std::function<void(const BlockPos&, std::int32_t)>;
+
+        void set_world(BlockWorld* world, std::int32_t air_state, std::int32_t min_y,
+            std::int32_t max_y) {
+            world_ = world;
+            air_state_ = air_state;
+            min_y_ = min_y;
+            max_y_ = max_y;
+        }
+
+        void set_states(RedstoneStates states) { states_ = std::move(states); }
+        const RedstoneStates& states() const noexcept { return states_; }
+        void set_state_at(StateAt state_at) { state_at_ = std::move(state_at); }
+        void set_change_sink(ChangeSink sink) { sink_ = std::move(sink); }
+
+        std::size_t pending() const noexcept { return queue_.size(); }
+
+        // The state a freshly placed component takes. A diode points away from the
+        // player, a lever or button hangs on the face it was clicked on, and anything the
+        // tables do not know keeps the state it would have been placed with.
+        std::int32_t placed_state(std::int32_t state, int face, float yaw) const {
+            const int player = direction_of_yaw(yaw);
+            std::map<std::string, std::string> properties;
+            switch (kind_of(state)) {
+            case Kind::Repeater:
+                properties = { { "facing", direction_name(opposite_direction(player)) },
+                    { "delay", "1" }, { "locked", "false" }, { "powered", "false" } };
+                return lookup_placement(states_.repeater_place, properties, state);
+            case Kind::Comparator:
+                properties = { { "facing", direction_name(opposite_direction(player)) },
+                    { "mode", "compare" }, { "powered", "false" } };
+                return lookup_placement(states_.comparator_place, properties, state);
+            case Kind::Lever:
+            case Kind::Button: {
+                if (face == kDirUp || face == kDirDown) {
+                    properties = { { "face", face == kDirUp ? "floor" : "ceiling" },
+                        { "facing", direction_name(opposite_direction(player)) },
+                        { "powered", "false" } };
+                }
+                else {
+                    properties = { { "face", "wall" },
+                        { "facing", direction_name(face) }, { "powered", "false" } };
+                }
+                const auto& table = kind_of(state) == Kind::Lever ? states_.lever_place
+                    : states_.button_place;
+                return lookup_placement(table, properties, state);
+            }
+            default:
+                return state;
+            }
+        }
+
+        // A block changed: the cell, its six neighbours and the cells around whatever this
+        // block strongly powers all get a fresh look.
+        void block_changed(const BlockPos& pos) {
+            if (!inside(pos)) {
+                return;
+            }
+            schedule(pos);
+            for (int dir = 0; dir < 6; ++dir) {
+                schedule(neighbour(pos, dir));
+            }
+            const auto strong = strong_target(pos, state_at(pos));
+            if (strong.x != pos.x || strong.y != pos.y || strong.z != pos.z) {
+                for (int dir = 0; dir < 6; ++dir) {
+                    schedule(neighbour(strong, dir));
+                }
+            }
+        }
+
+        // A click on a component. False means the block is not interactive and the caller
+        // may place against it instead.
+        bool use(const BlockPos& pos) {
+            if (!inside(pos)) {
+                return false;
+            }
+            const std::int32_t state = state_at(pos);
+            switch (kind_of(state)) {
+            case Kind::Lever: {
+                const bool lit = states_.lever.is_on(state);
+                const std::int32_t next = lit ? states_.lever.turned_off(state)
+                    : states_.lever.turned_on(state);
+                return write_block(pos, next);
+            }
+            case Kind::Button: {
+                if (states_.button.is_on(state)) {
+                    return true;
+                }
+                const std::int32_t next = states_.button.turned_on(state);
+                if (!write_block(pos, next)) {
+                    return true;
+                }
+                button_timer_[key_of(pos)] = now_ + kButtonTicks;
+                schedule(pos, kButtonTicks);
+                return true;
+            }
+            case Kind::Repeater: {
+                const auto it = states_.repeater_delays.next.find(state);
+                if (it != states_.repeater_delays.next.end()) {
+                    pending_.erase(key_of(pos));
+                    write_block(pos, it->second);
+                }
+                return true;
+            }
+            case Kind::Comparator: {
+                write_block(pos, states_.comparator_mode.toggled(state));
+                return true;
+            }
+            case Kind::Door:
+                return toggle_door(pos, state);
+            case Kind::Trapdoor: {
+                const bool open = states_.trapdoor.is_on(state);
+                std::int32_t next = open ? states_.trapdoor.turned_off(state)
+                    : states_.trapdoor.turned_on(state);
+                if (next >= 0) {
+                    const std::int32_t flag = states_.trapdoor_powered.turned_off(next);
+                    if (flag >= 0) {
+                        next = flag;
+                    }
+                }
+                return write_block(pos, next);
+            }
+            case Kind::Gate: {
+                const bool open = states_.gate.is_on(state);
+                std::int32_t next = open ? states_.gate.turned_off(state)
+                    : states_.gate.turned_on(state);
+                if (next >= 0) {
+                    const std::int32_t flag = states_.gate_powered.turned_off(next);
+                    if (flag >= 0) {
+                        next = flag;
+                    }
+                }
+                return write_block(pos, next);
+            }
+            default:
+                return false;
+            }
+        }
+
+        // Every component the queue still holds is given its turn, and anything a change
+        // wakes up with no delay is handled in the same tick; that is what makes wire look
+        // instant while a repeater and a torch keep their own tick counts.
+        void tick() {
+            ++now_;
+            std::size_t steps = 0;
+            while (steps++ < kMaxStepsPerTick) {
+                bool due = false;
+                for (const auto& job : queue_) {
+                    if (job.due <= now_) {
+                        due = true;
+                        break;
+                    }
+                }
+                if (!due) {
+                    break;
+                }
+
+                std::vector<Job> batch;
+                batch.reserve(queue_.size());
+                for (auto& job : queue_) {
+                    if (job.due <= now_) {
+                        queued_.erase(key_of(job.pos));
+                        batch.push_back(job);
+                    }
+                }
+                queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                    [this](const Job& job) { return job.due <= now_; }), queue_.end());
+
+                for (const auto& job : batch) {
+                    evaluate(job.pos);
+                }
+            }
+        }
+
+    private:
+        enum class Kind {
+            None,
+            Wire,
+            Torch,
+            WallTorch,
+            Lever,
+            Button,
+            Repeater,
+            Comparator,
+            Lamp,
+            Door,
+            Trapdoor,
+            Gate,
+            RedstoneBlock
+        };
+
+        struct Job {
+            BlockPos pos{};
+            std::int64_t due = 0;
+        };
+
+        struct PendingPower {
+            bool powered = false;
+            std::int64_t due = 0;
+        };
+
+        static std::uint64_t key_of(const BlockPos& pos) noexcept {
+            const auto x = static_cast<std::uint64_t>(
+                static_cast<std::uint32_t>(pos.x) & 0x3FFFFFFu);
+            const auto z = static_cast<std::uint64_t>(
+                static_cast<std::uint32_t>(pos.z) & 0x3FFFFFFu);
+            const auto y = static_cast<std::uint64_t>(
+                static_cast<std::uint32_t>(pos.y + 4096) & 0xFFFu);
+            return (x << 38) | (z << 12) | y;
+        }
+
+        static BlockPos neighbour(const BlockPos& pos, int dir) noexcept {
+            return BlockPos{ pos.x + kDirDx[dir], pos.y + kDirDy[dir], pos.z + kDirDz[dir] };
+        }
+
+        bool inside(const BlockPos& pos) const noexcept {
+            return pos.y >= min_y_ && pos.y <= max_y_;
+        }
+
+        std::int32_t state_at(const BlockPos& pos) const {
+            const std::int32_t generated = state_at_ ? state_at_(pos) : air_state_;
+            return world_ == nullptr ? generated : world_->get(pos, generated);
+        }
+
+        Kind kind_of(std::int32_t state) const {
+            if (state < 0) {
+                return Kind::None;
+            }
+            if (states_.wire.contains(state)) return Kind::Wire;
+            if (states_.torch.contains(state)) return Kind::Torch;
+            if (states_.wall_torch.contains(state)) return Kind::WallTorch;
+            if (states_.lever.contains(state)) return Kind::Lever;
+            if (states_.button.contains(state)) return Kind::Button;
+            if (states_.repeater_powered.contains(state)) return Kind::Repeater;
+            if (states_.comparator_powered.contains(state)) return Kind::Comparator;
+            if (states_.lamp.contains(state)) return Kind::Lamp;
+            if (states_.door.contains(state)) return Kind::Door;
+            if (states_.trapdoor.contains(state)) return Kind::Trapdoor;
+            if (states_.gate.contains(state)) return Kind::Gate;
+            if (state == states_.redstone_block) return Kind::RedstoneBlock;
+            return Kind::None;
+        }
+
+        int facing_of(std::int32_t state, bool repeater) const {
+            const auto& table = repeater ? states_.repeater_facing : states_.comparator_facing;
+            const auto it = table.find(state);
+            return it == table.end() ? kDirNorth : it->second;
+        }
+
+        // The block a source pushes its strong power into, which is the block its own
+        // neighbours have to ask about when the source flips.
+        BlockPos strong_target(const BlockPos& pos, std::int32_t state) const {
+            switch (kind_of(state)) {
+            case Kind::Torch:
+            case Kind::WallTorch:
+                return BlockPos{ pos.x, pos.y + 1, pos.z };
+            case Kind::Lever:
+            case Kind::Button: {
+                const auto it = states_.attachment.find(state);
+                return neighbour(pos, it == states_.attachment.end() ? kDirDown : it->second);
+            }
+            case Kind::Repeater:
+                return neighbour(pos, facing_of(state, true));
+            case Kind::Comparator:
+                return neighbour(pos, facing_of(state, false));
+            default:
+                return pos;
+            }
+        }
+
+        // The signal a component at `src` sends toward `target`.
+        int source_signal(const BlockPos& src, int dir) const {
+            const std::int32_t state = state_at(src);
+            switch (kind_of(state)) {
+            case Kind::Wire:
+                return states_.wire.power_of(state);
+            case Kind::Torch:
+                return states_.torch.is_on(state) ? 15 : 0;
+            case Kind::WallTorch:
+                return states_.wall_torch.is_on(state) ? 15 : 0;
+            case Kind::Lever:
+                return states_.lever.is_on(state) ? 15 : 0;
+            case Kind::Button:
+                return states_.button.is_on(state) ? 15 : 0;
+            case Kind::Repeater:
+                return states_.repeater_powered.is_on(state) &&
+                    facing_of(state, true) == dir ? 15 : 0;
+            case Kind::Comparator:
+                return states_.comparator_powered.is_on(state) &&
+                    facing_of(state, false) == dir ? comparator_output(src) : 0;
+            case Kind::RedstoneBlock:
+                return 15;
+            default:
+                return 0;
+            }
+        }
+
+        // Strong power: what a solid block carries and hands to wire on top of it and to
+        // mechanisms touching it. A torch powers the block above it, a lever the block it
+        // hangs on and a diode the block it faces.
+        int strong_power_at(const BlockPos& pos) const {
+            const BlockPos below{ pos.x, pos.y - 1, pos.z };
+            const std::int32_t under = state_at(below);
+            if (kind_of(under) == Kind::Torch && states_.torch.is_on(under)) {
+                return 15;
+            }
+            if (kind_of(under) == Kind::WallTorch && states_.wall_torch.is_on(under)) {
+                return 15;
+            }
+
+            for (int dir = 0; dir < 6; ++dir) {
+                const BlockPos side = neighbour(pos, dir);
+                const std::int32_t state = state_at(side);
+                const Kind kind = kind_of(state);
+                const int toward = opposite_direction(dir);
+                if (kind == Kind::Lever) {
+                    const auto it = states_.attachment.find(state);
+                    if (states_.lever.is_on(state) &&
+                        it != states_.attachment.end() && it->second == toward) {
+                        return 15;
+                    }
+                }
+                else if (kind == Kind::Button) {
+                    const auto it = states_.attachment.find(state);
+                    if (states_.button.is_on(state) &&
+                        it != states_.attachment.end() && it->second == toward) {
+                        return 15;
+                    }
+                }
+                else if (kind == Kind::Repeater) {
+                    if (states_.repeater_powered.is_on(state) &&
+                        facing_of(state, true) == toward) {
+                        return 15;
+                    }
+                }
+                else if (kind == Kind::Comparator) {
+                    if (states_.comparator_powered.is_on(state) &&
+                        facing_of(state, false) == toward) {
+                        return 15;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        // What a mechanism at `pos` receives: strong power of its own block and every
+        // source, wire included, that touches it.
+        int weak_power_at(const BlockPos& pos) const {
+            int best = strong_power_at(pos);
+            for (int dir = 0; dir < 6; ++dir) {
+                const int signal = source_signal(neighbour(pos, dir),
+                    opposite_direction(dir));
+                if (signal > best) {
+                    best = signal;
+                }
+            }
+            return best;
+        }
+
+        // What a diode reads from one of its input cells: a wire's level, what a source in
+        // that cell sends this way, or the strong power a solid block carries.
+        int input_signal(const BlockPos& pos, int toward) const {
+            const std::int32_t state = state_at(pos);
+            switch (kind_of(state)) {
+            case Kind::Wire:
+                return states_.wire.power_of(state);
+            case Kind::Torch:
+            case Kind::WallTorch:
+            case Kind::Lever:
+            case Kind::Button:
+            case Kind::Repeater:
+            case Kind::Comparator:
+            case Kind::RedstoneBlock:
+                return source_signal(pos, toward);
+            default:
+                return strong_power_at(pos);
+            }
+        }
+
+        int side_of(int facing, bool left) const {
+            switch (facing) {
+            case kDirNorth: return left ? kDirWest : kDirEast;
+            case kDirSouth: return left ? kDirEast : kDirWest;
+            case kDirWest: return left ? kDirSouth : kDirNorth;
+            case kDirEast: return left ? kDirNorth : kDirSouth;
+            default: return left ? kDirWest : kDirEast;
+            }
+        }
+
+        int comparator_output(const BlockPos& pos) const {
+            if (probe_depth_ > 8) {
+                return 0;
+            }
+            const std::int32_t state = state_at(pos);
+            if (kind_of(state) != Kind::Comparator) {
+                return 0;
+            }
+            ++probe_depth_;
+            const int facing = facing_of(state, false);
+            const int back = input_signal(neighbour(pos, opposite_direction(facing)), facing);
+            const int left_dir = side_of(facing, true);
+            const int right_dir = side_of(facing, false);
+            const int left = input_signal(neighbour(pos, left_dir),
+                opposite_direction(left_dir));
+            const int right = input_signal(neighbour(pos, right_dir),
+                opposite_direction(right_dir));
+            --probe_depth_;
+            const int side = left > right ? left : right;
+            if (states_.comparator_mode.subtracting(state)) {
+                return back > side ? back - side : 0;
+            }
+            return back >= side ? back : 0;
+        }
+
+        void schedule(const BlockPos& pos) {
+            schedule(pos, 0);
+        }
+
+        void schedule(const BlockPos& pos, int delay) {
+            if (!inside(pos)) {
+                return;
+            }
+            if (!queued_.insert(key_of(pos)).second) {
+                return;
+            }
+            queue_.push_back(Job{ pos, now_ + delay });
+        }
+
+        static std::int32_t lookup_placement(
+            const std::unordered_map<std::string, std::int32_t>& table,
+            const std::map<std::string, std::string>& properties, std::int32_t fallback) {
+            const auto it = table.find(variant_key(properties));
+            return it == table.end() ? fallback : it->second;
+        }
+
+        bool write_block(const BlockPos& pos, std::int32_t state) {
+            if (state < 0 || !inside(pos) || state_at(pos) == state) {
+                return false;
+            }
+            if (world_ == nullptr) {
+                return false;
+            }
+            world_->set(pos, state);
+            if (sink_) {
+                sink_(pos, state);
+            }
+            block_changed(pos);
+            return true;
+        }
+
+        void evaluate(const BlockPos& pos) {
+            if (!inside(pos)) {
+                return;
+            }
+            const std::int32_t state = state_at(pos);
+            switch (kind_of(state)) {
+            case Kind::Wire: step_wire(pos, state); break;
+            case Kind::Torch:
+            case Kind::WallTorch: step_torch(pos, state); break;
+            case Kind::Button: step_button(pos, state); break;
+            case Kind::Repeater: step_repeater(pos, state); break;
+            case Kind::Comparator: step_comparator(pos, state); break;
+            case Kind::Lamp:
+            case Kind::Door:
+            case Kind::Trapdoor:
+            case Kind::Gate: step_consumer(pos, state); break;
+            default: break;
+            }
+        }
+
+        void step_wire(const BlockPos& pos, std::int32_t state) {
+            int target = 0;
+
+            // Wire sitting on a strongly powered block takes its full strength.
+            const int support = strong_power_at(
+                BlockPos{ pos.x, pos.y - 1, pos.z });
+            if (support > target) {
+                target = support;
+            }
+
+            for (int dir = 0; dir < 6; ++dir) {
+                const BlockPos side = neighbour(pos, dir);
+                const std::int32_t beside = state_at(side);
+                if (kind_of(beside) == Kind::Wire) {
+                    const int carried = states_.wire.power_of(beside) - 1;
+                    if (carried > target) {
+                        target = carried;
+                    }
+                    continue;
+                }
+                const int signal = source_signal(side, opposite_direction(dir));
+                if (signal > target) {
+                    target = signal;
+                }
+            }
+
+            if (target < 0) {
+                target = 0;
+            }
+            if (target > 15) {
+                target = 15;
+            }
+            // The painted connections follow the neighbours, so a wire redraws its sides
+            // as one is placed or removed and keeps its power level.
+            const std::string shape = wire_shape(pos);
+            std::int32_t next = states_.wire.state_for(shape, target);
+            if (next < 0) {
+                next = states_.wire.with_power(state, target);
+            }
+            if (next >= 0 && next != state) {
+                write_block(pos, next);
+            }
+        }
+
+        // A wire runs along the four horizontal directions. A wire connects to another
+        // wire, to a full block (rising up its side when a wire sits on top of it) and to
+        // any component, which is what the game draws as a side connection.
+        std::string wire_shape(const BlockPos& pos) const {
+            const auto value = [&](int dir) -> const char* {
+                const BlockPos side = neighbour(pos, dir);
+                const std::int32_t state = state_at(side);
+                const Kind kind = kind_of(state);
+                if (kind == Kind::Wire) {
+                    return "side";
+                }
+                if (states_.solid.count(state) != 0) {
+                    const BlockPos above{ side.x, side.y + 1, side.z };
+                    if (kind_of(state_at(above)) == Kind::Wire) {
+                        return "up";
+                    }
+                    return "side";
+                }
+                return kind != Kind::None ? "side" : "none";
+            };
+
+            std::string key;
+            key.reserve(64);
+            key += "east="; key += value(kDirEast); key += ';';
+            key += "north="; key += value(kDirNorth); key += ';';
+            key += "south="; key += value(kDirSouth); key += ';';
+            key += "west="; key += value(kDirWest); key += ';';
+            return key;
+        }
+
+        void step_torch(const BlockPos& pos, std::int32_t state) {
+            const bool lit = kind_of(state) == Kind::Torch
+                ? states_.torch.is_on(state) : states_.wall_torch.is_on(state);
+            const auto attachment = states_.attachment.find(state);
+            const int dir = attachment == states_.attachment.end() ? kDirDown
+                : attachment->second;
+            const bool should = strong_power_at(neighbour(pos, dir)) == 0;
+            if (should == lit) {
+                torch_timer_.erase(key_of(pos));
+                return;
+            }
+
+            const auto timer = torch_timer_.find(key_of(pos));
+            if (timer == torch_timer_.end()) {
+                torch_timer_[key_of(pos)] = now_ + kTorchDelay;
+                schedule(pos, kTorchDelay);
+                return;
+            }
+            if (now_ < timer->second) {
+                schedule(pos, static_cast<int>(timer->second - now_));
+                return;
+            }
+
+            torch_timer_.erase(timer);
+            const std::int32_t next = kind_of(state) == Kind::Torch
+                ? (should ? states_.torch.turned_on(state) : states_.torch.turned_off(state))
+                : (should ? states_.wall_torch.turned_on(state)
+                    : states_.wall_torch.turned_off(state));
+            write_block(pos, next);
+        }
+
+        void step_button(const BlockPos& pos, std::int32_t state) {
+            if (!states_.button.is_on(state)) {
+                button_timer_.erase(key_of(pos));
+                return;
+            }
+            const auto timer = button_timer_.find(key_of(pos));
+            if (timer == button_timer_.end()) {
+                return;
+            }
+            if (now_ < timer->second) {
+                schedule(pos, static_cast<int>(timer->second - now_));
+                return;
+            }
+            button_timer_.erase(timer);
+            write_block(pos, states_.button.turned_off(state));
+        }
+
+        bool repeater_locked(const BlockPos& pos) const {
+            for (int dir = kDirNorth; dir <= kDirEast; ++dir) {
+                const BlockPos side = neighbour(pos, dir);
+                const std::int32_t state = state_at(side);
+                const Kind kind = kind_of(state);
+                const int toward = opposite_direction(dir);
+                if (kind == Kind::Repeater && states_.repeater_powered.is_on(state) &&
+                    facing_of(state, true) == toward) {
+                    return true;
+                }
+                if (kind == Kind::Comparator && states_.comparator_powered.is_on(state) &&
+                    facing_of(state, false) == toward) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void step_repeater(const BlockPos& pos, std::int32_t state) {
+            const bool locked = states_.repeater_locked.is_on(state);
+            const bool should_lock = repeater_locked(pos);
+            if (locked != should_lock) {
+                const std::int32_t next = should_lock
+                    ? states_.repeater_locked.turned_on(state)
+                    : states_.repeater_locked.turned_off(state);
+                write_block(pos, next);
+                return;
+            }
+
+            const auto key = key_of(pos);
+            if (should_lock) {
+                pending_.erase(key);
+                return;
+            }
+
+            const int facing = facing_of(state, true);
+            const bool want = input_signal(neighbour(pos, opposite_direction(facing)),
+                facing) > 0;
+            const bool powered = states_.repeater_powered.is_on(state);
+            if (want == powered) {
+                pending_.erase(key);
+                return;
+            }
+
+            const int delay = 2 * states_.repeater_delays.delay[state];
+            auto pending = pending_.find(key);
+            if (pending == pending_.end() || pending->second.powered != want) {
+                pending_[key] = PendingPower{ want, now_ + delay };
+                schedule(pos, delay);
+                return;
+            }
+            if (now_ < pending->second.due) {
+                schedule(pos, static_cast<int>(pending->second.due - now_));
+                return;
+            }
+
+            pending_.erase(pending);
+            const std::int32_t next = want
+                ? states_.repeater_powered.turned_on(state)
+                : states_.repeater_powered.turned_off(state);
+            write_block(pos, next);
+        }
+
+        void step_comparator(const BlockPos& pos, std::int32_t state) {
+            const int output = comparator_output(pos);
+            const bool powered = states_.comparator_powered.is_on(state);
+            if ((output > 0) == powered) {
+                return;
+            }
+            const std::int32_t next = output > 0
+                ? states_.comparator_powered.turned_on(state)
+                : states_.comparator_powered.turned_off(state);
+            write_block(pos, next);
+        }
+
+        void step_consumer(const BlockPos& pos, std::int32_t state) {
+            const bool powered = weak_power_at(pos) > 0;
+            switch (kind_of(state)) {
+            case Kind::Lamp: {
+                if (states_.lamp.is_on(state) == powered) {
+                    return;
+                }
+                write_block(pos, powered ? states_.lamp.turned_on(state)
+                    : states_.lamp.turned_off(state));
+                return;
+            }
+            case Kind::Trapdoor: {
+                if (states_.trapdoor.is_on(state) == powered) {
+                    return;
+                }
+                std::int32_t next = powered ? states_.trapdoor.turned_on(state)
+                    : states_.trapdoor.turned_off(state);
+                if (next >= 0) {
+                    const std::int32_t flag = powered
+                        ? states_.trapdoor_powered.turned_on(next)
+                        : states_.trapdoor_powered.turned_off(next);
+                    if (flag >= 0) {
+                        next = flag;
+                    }
+                }
+                write_block(pos, next);
+                return;
+            }
+            case Kind::Gate: {
+                if (states_.gate.is_on(state) == powered) {
+                    return;
+                }
+                std::int32_t next = powered ? states_.gate.turned_on(state)
+                    : states_.gate.turned_off(state);
+                if (next >= 0) {
+                    const std::int32_t flag = powered
+                        ? states_.gate_powered.turned_on(next)
+                        : states_.gate_powered.turned_off(next);
+                    if (flag >= 0) {
+                        next = flag;
+                    }
+                }
+                write_block(pos, next);
+                return;
+            }
+            case Kind::Door: {
+                // Either half can be the one a source touches, so the door reads both.
+                bool door_power = powered;
+                const BlockPos other = other_half(pos, state);
+                if (inside(other) && states_.door.contains(state_at(other))) {
+                    door_power = door_power || weak_power_at(other) > 0;
+                }
+                apply_door(pos, state, door_power);
+                return;
+            }
+            default:
+                return;
+            }
+        }
+
+        // The other half is the cell above or below, depending on which half this one is.
+        BlockPos other_half(const BlockPos& pos, std::int32_t state) const {
+            const auto upper = states_.door_upper.find(state);
+            const bool is_upper = upper != states_.door_upper.end() && upper->second;
+            return BlockPos{ pos.x, is_upper ? pos.y - 1 : pos.y + 1, pos.z };
+        }
+
+        // Both halves open together and both carry the power state, so neither half reads
+        // the other as unpowered and closes the door again.
+        void apply_door(const BlockPos& pos, std::int32_t state, bool open) {
+            set_door_half(pos, state, open, true);
+            const BlockPos other = other_half(pos, state);
+            if (inside(other) && states_.door.contains(state_at(other))) {
+                set_door_half(other, state_at(other), open, true);
+            }
+        }
+
+        void set_door_half(const BlockPos& pos, std::int32_t state, bool open,
+            bool update_powered) {
+            std::int32_t next = state;
+            if (states_.door.is_on(next) != open) {
+                next = open ? states_.door.turned_on(next) : states_.door.turned_off(next);
+            }
+            if (update_powered) {
+                const std::int32_t powered = open
+                    ? states_.door_powered.turned_on(next)
+                    : states_.door_powered.turned_off(next);
+                if (powered >= 0) {
+                    next = powered;
+                }
+            }
+            write_block(pos, next);
+        }
+
+        bool toggle_door(const BlockPos& pos, std::int32_t state) {
+            const bool open = states_.door.is_on(state);
+            set_door_half(pos, state, !open, false);
+            const BlockPos other = other_half(pos, state);
+            if (inside(other) && states_.door.contains(state_at(other))) {
+                set_door_half(other, state_at(other), !open, false);
+            }
+            return true;
+        }
+
+        BlockWorld* world_ = nullptr;
+        std::int32_t air_state_ = 0;
+        std::int32_t min_y_ = -64;
+        std::int32_t max_y_ = 319;
+        RedstoneStates states_;
+        StateAt state_at_;
+        ChangeSink sink_;
+        std::vector<Job> queue_;
+        std::unordered_set<std::uint64_t> queued_;
+        std::unordered_map<std::uint64_t, std::int64_t> torch_timer_;
+        std::unordered_map<std::uint64_t, std::int64_t> button_timer_;
+        std::unordered_map<std::uint64_t, PendingPower> pending_;
+        std::int64_t now_ = 0;
+        mutable int probe_depth_ = 0;
+    };
+
+} // namespace terila::world

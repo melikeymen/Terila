@@ -57,6 +57,7 @@ namespace terila::network {
         // question: the simulations are told about every edit a command makes.
         falling_.block_changed(pos);
         fluids_.block_changed(pos);
+        notify_redstone(pos);
         persist_block_change(pos);
         send_world_block(pos, state);
         return true;
@@ -217,6 +218,7 @@ namespace terila::network {
         // Whatever stood on it may now be hanging, so it and the cell above get a tick.
         falling_.block_changed(target);
         fluids_.block_changed(target);
+        notify_redstone(target);
         // Creative breaks leave nothing behind: a drop would only be collected into the
         // inventory the player is arranging by hand, landing on whatever stack sits first.
         if (gamemode_ == 0) {
@@ -238,6 +240,14 @@ namespace terila::network {
         const terila::world::BlockPos clicked_pos{ clicked.x, clicked.y, clicked.z };
         if (const int menu = menu_kind_for_state(state_at(clicked_pos)); menu != kMenuNone) {
             open_menu(menu, menu == kMenuCrafting ? "Crafting" : "Furnace");
+            return;
+        }
+
+        // A lever, button or diode swallows the click. Sneaking is how the game lets a
+        // player place a block against one instead, so the interaction is skipped then.
+        if (dimension_ == terila::world::DimensionKind::Overworld && gamemode_ != 3 &&
+            !sneaking_ && redstone_.use(clicked_pos)) {
+            send_block_change(clicked_pos, state_at(clicked_pos), sequence);
             return;
         }
 
@@ -314,11 +324,14 @@ namespace terila::network {
             }
         }
 
+        // A diode, lever or button is placed facing the way it was clicked and looked at.
+        placed = redstone_.placed_state(placed, face, yaw_);
         world_.set(target, placed, dimension_);
         // A placed sand is scheduled like any other block that might not stay up, and the
         // water around a placement checks whether it can flow into the new gap.
         falling_.block_changed(target);
         fluids_.block_changed(target);
+        notify_redstone(target);
         persist_block_change(target);
         send_block_change(target, placed, sequence);
         LOG_DEBUG(Network, "{} placed block state {} at ({}, {}, {})",

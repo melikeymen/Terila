@@ -22,6 +22,7 @@
 #include "world/block_world.hpp"
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
+#include "world/redstone.hpp"
 #include "world/chunk_jobs.hpp"
 #include "world/world_clock.hpp"
 #include "world/world_context.hpp"
@@ -826,6 +827,141 @@ int main() {
             "{} states can hold fluid", water.states[0], lava.states[0], replaceable_count);
     }
 
+    // Redstone: wire, its sources and the blocks that follow them. Every state table comes
+    // from the registry, so a lever's faces, a repeater's four delays and a lamp's lit
+    // state are exactly the ids the dump carries.
+    terila::world::Redstone redstone;
+    {
+        // The engine keeps properties sorted so a variant key stays stable; the registry
+        // hands them out hash-ordered, so each one is copied into the sorted map.
+        const auto to_variant = [](const terila::data::BlockStateInfo& state) {
+            terila::world::RedstoneVariant out;
+            out.id = state.id;
+            for (const auto& [name, value] : state.properties) {
+                out.properties.emplace(name, value);
+            }
+            return out;
+        };
+        std::unordered_map<std::string, std::vector<terila::world::RedstoneVariant>> named;
+        const auto collect = [&](std::string_view name) {
+            const auto it = data.block_states.find(std::string(name));
+            if (it == data.block_states.end()) {
+                return;
+            }
+            auto& out = named[std::string(name)];
+            out.reserve(it->second.size());
+            for (const auto& variant : it->second) {
+                out.push_back(to_variant(variant));
+            }
+        };
+        for (const auto name : { "minecraft:redstone_wire", "minecraft:redstone_torch",
+                 "minecraft:redstone_wall_torch", "minecraft:lever", "minecraft:repeater",
+                 "minecraft:comparator", "minecraft:redstone_lamp",
+                 "minecraft:redstone_block" }) {
+            collect(name);
+        }
+
+        std::vector<terila::world::RedstoneVariant> doors;
+        std::vector<terila::world::RedstoneVariant> trapdoors;
+        std::vector<terila::world::RedstoneVariant> gates;
+        std::vector<terila::world::RedstoneVariant> buttons;
+        const auto append = [&to_variant](std::vector<terila::world::RedstoneVariant>& out,
+            const std::vector<terila::data::BlockStateInfo>& variants) {
+            for (const auto& variant : variants) {
+                out.push_back(to_variant(variant));
+            }
+        };
+        for (const auto& [name, variants] : data.block_states) {
+            if (name.ends_with("_trapdoor")) {
+                append(trapdoors, variants);
+            }
+            else if (name.ends_with("_fence_gate")) {
+                append(gates, variants);
+            }
+            else if (name.ends_with("_door")) {
+                append(doors, variants);
+            }
+            else if (name.ends_with("_button")) {
+                append(buttons, variants);
+            }
+        }
+
+        const auto variants = [&](std::string_view name)
+            -> const std::vector<terila::world::RedstoneVariant>& {
+            static const std::vector<terila::world::RedstoneVariant> empty;
+            const auto it = named.find(std::string(name));
+            return it == named.end() ? empty : it->second;
+        };
+
+        terila::world::RedstoneStates states;
+        states.wire = terila::world::build_wire_states(variants("minecraft:redstone_wire"));
+        states.torch = terila::world::build_switch(variants("minecraft:redstone_torch"),
+            "lit");
+        states.wall_torch = terila::world::build_switch(
+            variants("minecraft:redstone_wall_torch"), "lit");
+        states.lever = terila::world::build_switch(variants("minecraft:lever"), "powered");
+        states.button = terila::world::build_switch(buttons, "powered");
+        states.repeater_powered = terila::world::build_switch(
+            variants("minecraft:repeater"), "powered");
+        states.repeater_locked = terila::world::build_switch(
+            variants("minecraft:repeater"), "locked");
+        states.repeater_facing = terila::world::build_facing(variants("minecraft:repeater"));
+        states.repeater_delays = terila::world::build_delays(variants("minecraft:repeater"));
+        states.comparator_powered = terila::world::build_switch(
+            variants("minecraft:comparator"), "powered");
+        states.comparator_mode = terila::world::build_modes(
+            variants("minecraft:comparator"), "compare", "subtract");
+        states.comparator_facing = terila::world::build_facing(
+            variants("minecraft:comparator"));
+        states.lamp = terila::world::build_switch(variants("minecraft:redstone_lamp"), "lit");
+        states.door = terila::world::build_switch(doors, "open");
+        states.door_powered = terila::world::build_switch(doors, "powered");
+        states.door_upper = terila::world::build_upper_half(doors);
+        states.trapdoor = terila::world::build_switch(trapdoors, "open");
+        states.trapdoor_powered = terila::world::build_switch(trapdoors, "powered");
+        states.gate = terila::world::build_switch(gates, "open");
+        states.gate_powered = terila::world::build_switch(gates, "powered");
+        states.redstone_block = resolve_block_id("minecraft:redstone_block").value_or(-1);
+        for (const auto& [state, light] : data.block_light) {
+            if (light.collides) {
+                states.solid.insert(state);
+            }
+        }
+
+        const auto fill_placement = [](const std::vector<terila::world::RedstoneVariant>& list,
+            std::unordered_map<std::string, std::int32_t>& out) {
+            for (const auto& variant : list) {
+                out[terila::world::variant_key(variant.properties)] = variant.id;
+            }
+        };
+        fill_placement(variants("minecraft:lever"), states.lever_place);
+        fill_placement(buttons, states.button_place);
+        fill_placement(variants("minecraft:repeater"), states.repeater_place);
+        fill_placement(variants("minecraft:comparator"), states.comparator_place);
+
+        const auto attach = [&states](const std::vector<terila::world::RedstoneVariant>& list) {
+            for (const auto& [id, dir] : terila::world::build_attachment(list)) {
+                states.attachment[id] = dir;
+            }
+        };
+        attach(variants("minecraft:lever"));
+        attach(variants("minecraft:redstone_torch"));
+        attach(variants("minecraft:redstone_wall_torch"));
+        attach(buttons);
+
+        const auto wire_count = states.wire.power.size();
+        redstone.set_world(&world, resolve_block_id("minecraft:air").value_or(0),
+            data.overworld.min_y, data.overworld.min_y + data.overworld.height - 1);
+        redstone.set_state_at([&world_terrain](const terila::world::BlockPos& pos) {
+            return world_terrain.state_at(pos.x, pos.y, pos.z);
+            });
+        redstone.set_states(std::move(states));
+        LOG_DEBUG(Chunk, "redstone: {} wire states, {} levers, {} repeaters, {} doors, "
+            "{} gates", wire_count, redstone.states().lever.on.size(),
+            redstone.states().repeater_powered.on.size(), redstone.states().door.on.size(),
+            redstone.states().gate.on.size());
+    }
+
     // A hull floats in that water and rests on the same surface the mobs walk on.
     terila::entity::BoatManager boats;
     boats.set_ground_resolver([&world_terrain](double x, double z) {
@@ -901,6 +1037,16 @@ int main() {
         });
 
     fluids.set_change_sink([&](const terila::world::BlockPos& pos, std::int32_t state) {
+        for (const auto& player : players) {
+            if (const auto conn = player.lock()) {
+                conn->send_world_block(pos, state);
+            }
+        }
+        falling_dirty_chunks.insert(
+            terila::world::BlockWorld::chunk_key(pos.x >> 4, pos.z >> 4));
+        });
+
+    redstone.set_change_sink([&](const terila::world::BlockPos& pos, std::int32_t state) {
         for (const auto& player : players) {
             if (const auto conn = player.lock()) {
                 conn->send_world_block(pos, state);
@@ -995,7 +1141,7 @@ int main() {
 
     auto do_accept = [&](auto&& self) -> void {
         acceptor.async_accept(
-            [&acceptor, &data, &mobs, &world, &falling, &fluids, &item_block_state, &block_state_item, &drops, &bottles, &boats, &boat_items, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
+            [&acceptor, &data, &mobs, &world, &falling, &fluids, &redstone, &item_block_state, &block_state_item, &drops, &bottles, &boats, &boat_items, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
                 if (error) {
                     LOG_ERROR(Network, "accept failed: {} ({})", error.message(), error.value());
                     self(self);
@@ -1007,7 +1153,7 @@ int main() {
                     LOG_DEBUG(Network, "new connection from {}:{}", remote_ep.address().to_string(), remote_ep.port());
                 }
                 auto conn = std::make_shared<terila::network::Connection>(std::move(socket), data, mobs,
-                    world, falling, fluids, item_block_state, player_hub, chunk_stores, &drops, &bottles, &boats, boat_items, block_state_item,
+                    world, falling, fluids, redstone, item_block_state, player_hub, chunk_stores, &drops, &bottles, &boats, boat_items, block_state_item,
                     item_entity_type, &recipes, menu_blocks, furnace_states, furnace_item_id,
                     fluid_items, world_seed, world_type, world_spawn, weather,
                     srv.view_distance,
@@ -1103,12 +1249,14 @@ int main() {
 
             falling.tick();
             fluids.tick();
+            redstone.tick();
             if (!falling_dirty_chunks.empty()) {
                 ++falling_dirty_ticks;
                 // Re-encoding a column re-lights it and generates its neighbours, so the
                 // save waits for the end of the cascade (or a second of continuous falling)
                 // and then writes every touched column once.
-                if ((falling.pending() == 0 && fluids.pending() == 0) ||
+                if ((falling.pending() == 0 && fluids.pending() == 0 &&
+                        redstone.pending() == 0) ||
                     falling_dirty_ticks >= 20) {
                     for (const auto& player : players) {
                         if (const auto conn = player.lock()) {
