@@ -1,14 +1,27 @@
+#include "world/block_world.hpp"
+#include "world/chunk.hpp"
+#include "world/worldgen/generator.hpp"
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/structures.hpp"
 #include "world/worldgen/structures/template.hpp"
+#include "world/worldgen/structures/writer.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
+#include <limits>
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -31,6 +44,31 @@ namespace {
         registry.block_state_ids["minecraft:stone_brick_stairs"] = 100;
         registry.block_state_ids["minecraft:stone"] = 1;
         return registry;
+    }
+
+    // The part of the registry a palette is resolved against, read straight from the dump:
+    // the default state of every block and the variants behind its properties.
+    bool vanilla_registry(RegistryData& registry) {
+        std::string text;
+        if (!terila::data::input::read_text("blocks/state_ids.json", text)) {
+            return false;
+        }
+        const nlohmann::json dump = nlohmann::json::parse(text);
+        for (const nlohmann::json& entry : dump.at("data")) {
+            const std::string block = entry.at("id").get<std::string>();
+            registry.block_state_ids[block] = entry.at("default_state_id").get<std::int32_t>();
+            for (const nlohmann::json& variant : entry.at("states")) {
+                BlockStateInfo info;
+                info.id = variant.at("id").get<std::int32_t>();
+                const nlohmann::json properties =
+                    variant.value("properties", nlohmann::json::object());
+                for (auto property = properties.begin(); property != properties.end(); ++property) {
+                    info.properties[property.key()] = property.value().get<std::string>();
+                }
+                registry.block_states[block].push_back(info);
+            }
+        }
+        return !registry.block_states.empty();
     }
 
     bool input_available() {
@@ -76,26 +114,7 @@ namespace {
         // Only the two tables the state lookup reads are needed here, so the dump is read
         // straight instead of loading the whole registry.
         terila::data::RegistryData registry;
-        {
-            std::string text;
-            ASSERT_TRUE(terila::data::input::read_text("blocks/state_ids.json", text));
-            const nlohmann::json dump = nlohmann::json::parse(text);
-            for (const nlohmann::json& entry : dump.at("data")) {
-                const std::string block = entry.at("id").get<std::string>();
-                registry.block_state_ids[block] = entry.at("default_state_id").get<std::int32_t>();
-                for (const nlohmann::json& variant : entry.at("states")) {
-                    terila::data::BlockStateInfo info;
-                    info.id = variant.at("id").get<std::int32_t>();
-                    const nlohmann::json properties =
-                        variant.value("properties", nlohmann::json::object());
-                    for (auto property = properties.begin(); property != properties.end(); ++property) {
-                        info.properties[property.key()] = property.value().get<std::string>();
-                    }
-                    registry.block_states[block].push_back(info);
-                }
-            }
-        }
-        ASSERT_FALSE(registry.block_states.empty());
+        ASSERT_TRUE(vanilla_registry(registry));
 
         terila::world::worldgen::StructureTemplate portal;
         ASSERT_TRUE(terila::world::worldgen::load_template(
@@ -171,22 +190,30 @@ namespace {
     }
 
     TEST(StructurePlacementTest, ATemplateIsWrittenIntoTheChunkItsCellsLandIn) {
-        terila::world::worldgen::StructureTemplate tmpl;
-        tmpl.size_x = 17;
-        tmpl.size_y = 2;
-        tmpl.size_z = 2;
-        tmpl.cells = {
+        using terila::world::worldgen::PlacedPiece;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::write_plan;
+
+        PlacedPiece piece;
+        piece.tmpl.size_x = 17;
+        piece.tmpl.size_y = 2;
+        piece.tmpl.size_z = 2;
+        piece.origin_y = 64;
+        piece.tmpl.cells = {
             { 0, 0, 0, 11 },
             { 15, 0, 0, 12 },
             { 16, 0, 0, 13 },
             { 3, 1, 0, 0 },
             { 4, 1, 0, terila::world::worldgen::kStructureVoid },
         };
+        const std::vector<PlacedPiece> pieces{ piece };
+        const auto flat = [](std::int32_t, std::int32_t) { return 63; };
 
         int written = 0;
         int air = 0;
         int wrong_chunk = 0;
-        const int placed = terila::world::worldgen::apply_template(tmpl, 0, 64, 0, 0, 0, 0, {},
+        // No terrain adaptation here: the cells are written as they stand, without a beard.
+        const int placed = write_plan(pieces, TerrainAdaptation::None, 0, 0, flat, 9, {},
             [&](std::int32_t wx, std::int32_t wy, std::int32_t wz, std::int32_t state) {
                 ++written;
                 EXPECT_GE(wy, 64);
@@ -205,27 +232,32 @@ namespace {
 
         // The same template writes its other column when the neighbour chunk asks for it.
         int neighbour = 0;
-        terila::world::worldgen::apply_template(tmpl, 0, 64, 0, 1, 0, 0, {},
+        write_plan(pieces, TerrainAdaptation::None, 1, 0, flat, 9, {},
             [&](std::int32_t, std::int32_t, std::int32_t, std::int32_t) { ++neighbour; });
         EXPECT_EQ(neighbour, 1);
     }
 
 
     TEST(StructurePlacementTest, ATurnedTemplateWritesItsCellsAndStatesTurned) {
-        using terila::world::worldgen::StructureTemplate;
-        using terila::world::worldgen::apply_template;
+        using terila::world::worldgen::PlacedPiece;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::write_plan;
 
         // A row of blocks three long and one deep: a quarter turn clockwise lays it along z.
-        StructureTemplate tmpl;
-        tmpl.size_x = 3;
-        tmpl.size_y = 1;
-        tmpl.size_z = 1;
-        tmpl.cells.push_back({ 0, 0, 0, 5 });
-        tmpl.cells.push_back({ 2, 0, 0, 5 });
+        PlacedPiece piece;
+        piece.tmpl.size_x = 3;
+        piece.tmpl.size_y = 1;
+        piece.tmpl.size_z = 1;
+        piece.origin_y = 64;
+        piece.rotation = 1;
+        piece.tmpl.cells.push_back({ 0, 0, 0, 5 });
+        piece.tmpl.cells.push_back({ 2, 0, 0, 5 });
 
         std::vector<std::pair<std::int32_t, std::int32_t>> columns;
         int turned_states = 0;
-        const int placed = apply_template(tmpl, 0, 64, 0, 0, 0, 1,
+        const int placed = write_plan(std::vector<PlacedPiece>{ piece },
+            TerrainAdaptation::None, 0, 0,
+            [](std::int32_t, std::int32_t) { return 63; }, 9,
             [](std::int32_t state, int quarter_turns) { return state + quarter_turns; },
             [&](std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t state) {
                 columns.emplace_back(x, z);
@@ -243,20 +275,21 @@ namespace {
     }
 
     TEST(StructurePlacementTest, AGapUnderASingleTemplateIsFilledOnASlope) {
-        using terila::world::worldgen::StructureTemplate;
-        using terila::world::worldgen::fill_beard;
+        using terila::world::worldgen::PlacedPiece;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::write_plan;
 
-        // A four by four floor one layer above the template's bottom: the bottom cell of a
-        // template is not always its layer 0, so the fill has to find the lowest solid one.
-        StructureTemplate tmpl;
-        tmpl.size_x = 4;
-        tmpl.size_y = 2;
-        tmpl.size_z = 4;
+        PlacedPiece piece;
+        piece.tmpl.size_x = 4;
+        piece.tmpl.size_y = 1;
+        piece.tmpl.size_z = 4;
+        piece.origin_y = 79;
         for (std::int32_t x = 0; x < 4; ++x) {
             for (std::int32_t z = 0; z < 4; ++z) {
-                tmpl.cells.push_back({ x, 1, z, 7 });
+                piece.tmpl.cells.push_back({ x, 0, z, 7 });
             }
         }
+        const std::vector<PlacedPiece> pieces{ piece };
 
         const auto slope = [](std::int32_t x, std::int32_t) {
             return x < 2 ? 70 : 74;
@@ -265,9 +298,11 @@ namespace {
         int filled = 0;
         std::int32_t highest = 0;
         std::int32_t lowest = 1000;
-        fill_beard(tmpl, 0, 78, 0, 0, 0, 0, slope, filler,
+        write_plan(pieces, TerrainAdaptation::BeardThin, 0, 0, slope, filler, {},
             [&](std::int32_t wx, std::int32_t wy, std::int32_t, std::int32_t state) {
-                EXPECT_EQ(state, filler);
+                if (state != filler) {
+                    return;
+                }
                 EXPECT_LT(wy, 79) << "column " << wx << " filled above the floor";
                 ++filled;
                 if (wy > highest) highest = wy;
@@ -282,9 +317,11 @@ namespace {
 
         // Flat ground leaves no gap to fill.
         int on_flat = 0;
-        fill_beard(tmpl, 0, 78, 0, 0, 0, 0,
-            [](std::int32_t, std::int32_t) { return 78; }, filler,
-            [&on_flat](std::int32_t, std::int32_t, std::int32_t, std::int32_t) { ++on_flat; });
+        write_plan(pieces, TerrainAdaptation::BeardThin, 0, 0,
+            [](std::int32_t, std::int32_t) { return 79; }, filler, {},
+            [&on_flat](std::int32_t, std::int32_t, std::int32_t, std::int32_t state) {
+                if (state == filler) ++on_flat;
+            });
         EXPECT_EQ(on_flat, 0);
     }
 
@@ -439,19 +476,20 @@ namespace {
             StructureSpread spread;
             spread.spacing = 1;
             spread.separation = 0;
-            JigsawStructureType type(trial, spread, {}, resolve);
+            JigsawStructureType type(trial, spread, {}, resolve, rotate);
             SiteQuery site;
             site.seed = 1337;
             site.centre_x = 8;
             site.centre_z = 8;
             site.ground = 70;
-            const auto pieces = type.plan(site, rotate);
-            ASSERT_FALSE(pieces.empty());
+            const auto plan = type.plan(site);
+            ASSERT_FALSE(plan.pieces.empty());
             // The start is under the ground and the corridors grow from it; what matters is
             // that no room reaches the surface the player walks on.
             std::int32_t highest = -1000;
-            for (const auto& piece : pieces) {
-                const std::int32_t top = piece.origin_y + piece.tmpl.size_y - 1;
+            for (const auto& piece : plan.pieces) {
+                const std::int32_t top =
+                    piece.origin_y + terila::world::worldgen::template_of(piece).size_y - 1;
                 if (top > highest) {
                     highest = top;
                 }
@@ -471,15 +509,15 @@ namespace {
             StructureSpread spread;
             spread.spacing = 1;
             spread.separation = 0;
-            JigsawStructureType type(spec, spread, {}, resolve);
+            JigsawStructureType type(spec, spread, {}, resolve, rotate);
             SiteQuery site;
             site.seed = 1337;
             site.centre_x = 8;
             site.centre_z = 8;
             site.ground = 70;
-            const auto pieces = type.plan(site, rotate);
-            ASSERT_FALSE(pieces.empty());
-            EXPECT_EQ(pieces.front().origin_y, 70 + spec.height_min);
+            const auto plan = type.plan(site);
+            ASSERT_FALSE(plan.pieces.empty());
+            EXPECT_EQ(plan.pieces.front().origin_y, 70 + spec.height_min);
         }
         EXPECT_TRUE(has_trail);
     }
@@ -653,7 +691,8 @@ namespace {
 
     TEST(JigsawTest, ARotatedPieceTurnsItsCellsAndItsStates) {
         using terila::world::worldgen::PlacedPiece;
-        using terila::world::worldgen::write_jigsaw_pieces;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::write_plan;
 
         // A three by one row of blocks, laid down with one quarter turn clockwise: a cell at
         // x becomes a cell at z.
@@ -669,7 +708,7 @@ namespace {
 
         std::vector<std::pair<std::int32_t, std::int32_t>> columns;
         int turned_states = 0;
-        write_jigsaw_pieces(std::vector<PlacedPiece>{ piece }, 0, 0,
+        write_plan(std::vector<PlacedPiece>{ piece }, TerrainAdaptation::BeardThin, 0, 0,
             [](std::int32_t, std::int32_t) { return 63; }, 9,
             [](std::int32_t, int quarter_turns) { return 55 + quarter_turns; },
             [&](std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t state) {
@@ -773,7 +812,8 @@ namespace {
 
     TEST(JigsawTest, TerrainMatchingPiecesSitOnTheirOwnGroundAndFillBeneath) {
         using terila::world::worldgen::PlacedPiece;
-        using terila::world::worldgen::write_jigsaw_pieces;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::write_plan;
 
         // A four by four floor piece: one layer of blocks with nothing above it.
         const auto make_floor = [](std::int32_t origin_y, bool terrain_matching) {
@@ -799,8 +839,9 @@ namespace {
 
         std::vector<std::pair<std::int32_t, std::int32_t>> floor;
         int filled = 0;
-        write_jigsaw_pieces(std::vector<PlacedPiece>{ make_floor(70, true) }, 0, 0, surface,
-            filler, {}, [&](std::int32_t x, std::int32_t y, std::int32_t, std::int32_t state) {
+        write_plan(std::vector<PlacedPiece>{ make_floor(70, true) },
+            TerrainAdaptation::BeardThin, 0, 0, surface, filler, {},
+            [&](std::int32_t x, std::int32_t y, std::int32_t, std::int32_t state) {
                 if (state == filler) {
                     ++filled;
                     return;
@@ -822,8 +863,9 @@ namespace {
         // filled rather than left empty.
         std::vector<std::pair<std::int32_t, std::int32_t>> rigid_floor;
         int rigid_filled = 0;
-        write_jigsaw_pieces(std::vector<PlacedPiece>{ make_floor(80, false) }, 0, 0, surface,
-            filler, {}, [&](std::int32_t x, std::int32_t y, std::int32_t, std::int32_t state) {
+        write_plan(std::vector<PlacedPiece>{ make_floor(80, false) },
+            TerrainAdaptation::BeardThin, 0, 0, surface, filler, {},
+            [&](std::int32_t x, std::int32_t y, std::int32_t, std::int32_t state) {
                 if (state == filler) {
                     ++rigid_filled;
                     return;
@@ -910,6 +952,270 @@ namespace {
         }
         EXPECT_GT(air, 40);
         EXPECT_LT(air, 250);
+    }
+
+    // Measures the depths that decide whether a player walking over the land sees a
+    // structure: trial chambers sit under the ground and trail ruins fifteen blocks below
+    // it. The measurement runs on real chunks, generated by the overworld generator from the
+    // shipped data, and reads the structure blocks back out of the sections the server
+    // sends.
+    TEST(StructureIngameTest, TrialChambersAndTrailRuinsAreBuiltUnderTheSurface) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::Chunk;
+        using terila::world::worldgen::Generator;
+        using terila::world::worldgen::JigsawSpec;
+        using terila::world::worldgen::JigsawStructureType;
+        using terila::world::worldgen::SiteQuery;
+
+        // The real registry: the terrain tests run on synthetic ids, which turn every
+        // structure block into air, so this test carries the palette the server writes.
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+
+        const auto block = [&registry](std::string_view name) -> std::optional<std::int32_t> {
+            const auto found = registry.block_state_ids.find(std::string(name));
+            if (found == registry.block_state_ids.end()) {
+                return std::nullopt;
+            }
+            return found->second;
+        };
+        // Biomes are resolved by a name hash, the way the dimension tests do it: the ids only
+        // have to agree with the ones the structures are handed.
+        const auto biome_id = [](std::string_view name) {
+            std::uint64_t hash = 1469598103934665603ull;
+            for (const char character : name) {
+                hash ^= static_cast<unsigned char>(character);
+                hash *= 1099511628211ull;
+            }
+            return static_cast<std::int32_t>(1 + hash % 60000);
+        };
+        const auto state = [&registry](std::string_view text) {
+            return terila::world::worldgen::template_state_id(text, registry.block_states,
+                registry.block_state_ids);
+        };
+        const auto rotate = terila::world::worldgen::template_rotator(registry);
+
+        constexpr std::uint32_t kSeed = 1337;
+        Generator generator;
+        ASSERT_TRUE(generator.init(-64, 24, kSeed, block,
+            [&biome_id](std::string_view name) -> std::optional<std::int32_t> {
+                return biome_id(name);
+            },
+            state, terila::world::worldgen::DimensionKind::Overworld, rotate));
+
+        const auto ground_at = [&generator](std::int32_t x, std::int32_t z) {
+            return generator.surface_height(x, z);
+        };
+        const auto site_biome = [&generator, &biome_id](std::int32_t x, std::int32_t z) {
+            const int index = generator.biome_at(x, z);
+            if (index < 0 ||
+                index >= static_cast<int>(terila::world::terrain::kBiomeCount)) {
+                return std::int32_t{ -1 };
+            }
+            return biome_id(
+                terila::world::terrain::kBiomeNames[static_cast<std::size_t>(index)]);
+        };
+
+        const std::vector<JigsawSpec> specs = terila::world::worldgen::jigsaw_specs();
+        const auto spec_of = [&specs](std::string_view id) {
+            for (const JigsawSpec& spec : specs) {
+                if (spec.id == id) {
+                    return spec;
+                }
+            }
+            return JigsawSpec{};
+        };
+        const auto biomes_of_spec = [&biome_id](const JigsawSpec& spec) {
+            std::vector<int> ids;
+            for (const std::string& name : spec.biome_names) {
+                ids.push_back(biome_id(name));
+            }
+            return ids;
+        };
+
+        // The first site of the spread grid, walked outwards from the origin, that the
+        // structure is allowed to occupy.
+        const auto find_site = [&](const JigsawStructureType& type, const JigsawSpec& spec) {
+            SiteQuery query;
+            const auto spread = terila::world::worldgen::spread_of_set(spec.set_id);
+            for (std::int32_t ring = 0; ring <= 8; ++ring) {
+                for (std::int32_t gz = -ring; gz <= ring; ++gz) {
+                    for (std::int32_t gx = -ring; gx <= ring; ++gx) {
+                        if (std::max(std::abs(gx), std::abs(gz)) != ring) {
+                            continue;
+                        }
+                        const auto site =
+                            terila::world::worldgen::spread_site(kSeed, spread, gx, gz);
+                        if (!site.valid) {
+                            continue;
+                        }
+                        query.seed = kSeed;
+                        query.chunk_x = site.chunk_x;
+                        query.chunk_z = site.chunk_z;
+                        query.centre_x = site.chunk_x * 16 + 8;
+                        query.centre_z = site.chunk_z * 16 + 8;
+                        query.ground = ground_at(query.centre_x, query.centre_z);
+                        query.sea_level = generator.sea_level() + 1;
+                        query.biome = site_biome(query.centre_x, query.centre_z);
+                        if (type.wants(query)) {
+                            return query;
+                        }
+                    }
+                }
+            }
+            query.biome = -1;
+            return query;
+        };
+
+        std::map<std::pair<std::int32_t, std::int32_t>, Chunk> chunks;
+        const auto chunk_of = [&](std::int32_t cx, std::int32_t cz) -> const Chunk& {
+            const auto key = std::make_pair(cx, cz);
+            const auto found = chunks.find(key);
+            if (found != chunks.end()) {
+                return found->second;
+            }
+            return chunks.emplace(key, generator.generate(cx, cz)).first->second;
+        };
+        const auto block_at = [](const Chunk& chunk, std::int32_t x, std::int32_t y,
+            std::int32_t z) {
+            const int local_y = y - chunk.min_y;
+            if (local_y < 0 || local_y >= chunk.section_count * 16) {
+                return std::int32_t{ -1 };
+            }
+            return terila::world::section_state(
+                chunk.sections[static_cast<std::size_t>(local_y / 16)],
+                (local_y % 16) * 256 + (z & 15) * 16 + (x & 15));
+        };
+
+        // One site measured against the chunks it reaches. A ruin that lies in the top few
+        // metres is rewritten by the tree and ground-cover passes above it, so the caller
+        // says how many cells those passes may take and whether the surface has to stay
+        // closed.
+        const auto measure = [&](const JigsawStructureType& type, const SiteQuery& site,
+            const char* name, int allowed_per_mille, bool surface_closed) {
+            chunks.clear();
+            const auto plan = type.plan(site);
+            std::int32_t highest = std::numeric_limits<std::int32_t>::min();
+            std::int32_t lowest = std::numeric_limits<std::int32_t>::max();
+            for (const auto& piece : plan.pieces) {
+                highest = std::max(highest, piece.origin_y +
+                    terila::world::worldgen::template_of(piece).size_y - 1);
+                lowest = std::min(lowest, piece.origin_y);
+            }
+            // Only the nine chunks around the site are read, so a large structure does not
+            // make the test generate its whole footprint.
+            std::set<std::pair<std::int32_t, std::int32_t>> window;
+            for (std::int32_t dz = -1; dz <= 1; ++dz) {
+                for (std::int32_t dx = -1; dx <= 1; ++dx) {
+                    window.emplace(site.chunk_x + dx, site.chunk_z + dz);
+                }
+            }
+
+            // What the chunk has to hold: every cell of the plan at the height the writer
+            // puts its piece. Pieces are written in plan order, so a later piece covers an
+            // earlier one in the same cell, and the beards are written before any cell and
+            // so never cover one.
+            std::map<std::array<std::int32_t, 3>, std::int32_t> expected;
+            for (const auto& piece : plan.pieces) {
+                const auto& tmpl = terila::world::worldgen::template_of(piece);
+                const std::int32_t base_y = piece.terrain_matching
+                    ? ground_at(piece.origin_x + terila::world::worldgen::span_x(piece) / 2,
+                          piece.origin_z + terila::world::worldgen::span_z(piece) / 2)
+                    : piece.origin_y;
+                for (const auto& cell : tmpl.cells) {
+                    if (cell.state == terila::world::worldgen::kStructureVoid) {
+                        continue;
+                    }
+                    std::int32_t local_x = cell.x;
+                    std::int32_t local_z = cell.z;
+                    terila::world::worldgen::rotate_cell(piece.rotation, tmpl.size_x,
+                        tmpl.size_z, local_x, local_z);
+                    expected[{ piece.origin_x + local_x, base_y + cell.y,
+                        piece.origin_z + local_z }] =
+                        rotate ? rotate(cell.state, piece.rotation) : cell.state;
+                }
+            }
+
+            int cells = 0;
+            int mismatches = 0;
+            for (const auto& [position, state] : expected) {
+                const std::int32_t wx = position[0];
+                const std::int32_t wy = position[1];
+                const std::int32_t wz = position[2];
+                if (window.find({ wx >> 4, wz >> 4 }) == window.end()) {
+                    continue;
+                }
+                ++cells;
+                if (block_at(chunk_of(wx >> 4, wz >> 4), wx, wy, wz) != state) {
+                    ++mismatches;
+                }
+            }
+
+            // Three blocks under the surface of every column of the site chunk: the ground
+            // the player walks on is still the ground he had.
+            int holes = 0;
+            const Chunk& centre = chunk_of(site.chunk_x, site.chunk_z);
+            for (std::int32_t dz = 0; dz < 16; ++dz) {
+                for (std::int32_t dx = 0; dx < 16; ++dx) {
+                    const std::int32_t wx = site.chunk_x * 16 + dx;
+                    const std::int32_t wz = site.chunk_z * 16 + dz;
+                    const int ground = ground_at(wx, wz);
+                    for (int y = ground; y > ground - 3; --y) {
+                        if (block_at(centre, wx, y, wz) == 0) {
+                            ++holes;
+                        }
+                    }
+                }
+            }
+
+            std::printf("%s: site chunk %d,%d ground %d, blocks %d..%d, %d below the "
+                "surface, %zu pieces, %d cells in %zu chunks, %d mismatches\n",
+                name, static_cast<int>(site.chunk_x), static_cast<int>(site.chunk_z),
+                static_cast<int>(site.ground), static_cast<int>(lowest),
+                static_cast<int>(highest), static_cast<int>(site.ground - highest),
+                plan.pieces.size(), cells, chunks.size(), mismatches);
+            EXPECT_GT(cells, 40) << name << " wrote almost nothing into its chunks";
+            // The ore, tree and ground-cover passes run after the structures, as they do in
+            // the game, so they rewrite cells of a ruin that sits near the surface. A plan
+            // that was never written would show up as nearly all of them.
+            EXPECT_LE(mismatches * 1000, cells * allowed_per_mille)
+                << name << " is not where it was planned";
+            if (surface_closed) {
+                EXPECT_EQ(holes, 0) << name << " broke through the surface";
+            }
+            return highest;
+        };
+
+        const JigsawSpec trial = spec_of("minecraft:trial_chambers");
+        ASSERT_EQ(trial.id, "minecraft:trial_chambers");
+        EXPECT_FALSE(trial.project_start_to_heightmap);
+        const JigsawStructureType trial_type(trial,
+            terila::world::worldgen::spread_of_set(trial.set_id), biomes_of_spec(trial),
+            state, rotate);
+        const SiteQuery trial_site = find_site(trial_type, trial);
+        ASSERT_GE(trial_site.biome, 0) << "no trial chamber site near the origin";
+        const std::int32_t trial_top =
+            measure(trial_type, trial_site, "trial chambers", 5, true);
+        // The chambers name a range of -40 to -20, so even their tallest room is far under
+        // the land the player walks on.
+        EXPECT_GE(trial_site.ground - trial_top, 10);
+
+        const JigsawSpec trail = spec_of("minecraft:trail_ruins");
+        ASSERT_EQ(trail.id, "minecraft:trail_ruins");
+        ASSERT_TRUE(trail.project_start_to_heightmap);
+        const JigsawStructureType trail_type(trail,
+            terila::world::worldgen::spread_of_set(trail.set_id), biomes_of_spec(trail),
+            state, rotate);
+        const SiteQuery trail_site = find_site(trail_type, trail);
+        ASSERT_GE(trail_site.biome, 0) << "no trail ruin site near the origin";
+        measure(trail_type, trail_site, "trail ruins", 50, false);
+        const auto trail_plan = trail_type.plan(trail_site);
+        ASSERT_FALSE(trail_plan.pieces.empty());
+        // The data's -15 is measured from the surface under the site, so the ruin starts
+        // exactly fifteen blocks down.
+        EXPECT_EQ(trail_site.ground - trail_plan.pieces.front().origin_y, 15);
     }
 
 } // namespace

@@ -24,9 +24,9 @@ namespace terila::world::worldgen {
     class JigsawStructureType {
     public:
         JigsawStructureType(const JigsawSpec& spec, StructureSpread spread,
-            std::vector<int> biomes, StateTextResolver state)
+            std::vector<int> biomes, StateTextResolver state, StateRotator rotate = {})
             : spec_(spec), spread_(spread), biomes_(std::move(biomes)),
-              state_(std::move(state)) {
+              state_(std::move(state)), rotate_(std::move(rotate)) {
             max_depth_ = spec_.size > 0 ? spec_.size : kJigsawDepth;
             max_distance_ = spec_.max_distance > 0 ? spec_.max_distance : kJigsawReach;
             max_pieces_ = kJigsawPieces + max_depth_ * kJigsawPiecesPerLayer;
@@ -42,7 +42,7 @@ namespace terila::world::worldgen {
             return site_in_biomes(site, biomes_);
         }
 
-        std::vector<PlacedPiece> plan(const SiteQuery& site, const StateRotator& rotate) const {
+        StructurePlan plan(const SiteQuery& site) const {
             std::int32_t origin_y =
                 spec_.sample_start_height(site.seed, site.chunk_x, site.chunk_z);
             if (spec_.project_start_to_heightmap) {
@@ -51,9 +51,9 @@ namespace terila::world::worldgen {
                 // it" for a ruin.
                 origin_y += site.ground;
             }
-            return assemble_jigsaw(spec_.start_pool, state_, site.centre_x, origin_y,
-                site.centre_z, site_hash(site, 0x9E3779B97F4A7C15ull), max_pieces_,
-                max_depth_, max_distance_, rotate);
+            return plan_of(assemble_jigsaw(spec_.start_pool, state_, site.centre_x, origin_y,
+                site.centre_z, site_hash(site, 0x9E3779B97F4A7C15ull), max_pieces_, max_depth_,
+                max_distance_, rotate_));
         }
 
     private:
@@ -61,6 +61,7 @@ namespace terila::world::worldgen {
         StructureSpread spread_;
         std::vector<int> biomes_;
         StateTextResolver state_;
+        StateRotator rotate_;
         int max_depth_ = kJigsawDepth;
         int max_distance_ = kJigsawReach;
         int max_pieces_ = kJigsawPieces;

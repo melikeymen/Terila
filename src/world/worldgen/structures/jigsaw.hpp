@@ -7,6 +7,7 @@
 // jigsaw blocks with their final_state (usually air).
 
 #include "data/input_store.hpp"
+#include "world/worldgen/structures/catalog.hpp"
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/template.hpp"
 
@@ -18,7 +19,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -305,42 +305,8 @@ namespace terila::world::worldgen {
         return static_cast<double>(state >> 11) * (1.0 / 9007199254740992.0);
     }
 
-    // The block tags (`#minecraft:x` in a rule) as the block names they list. Loaded once;
-    // this is the same table the biome tags come from, under the block registry.
-    inline const std::unordered_map<std::string, std::vector<std::string>>& block_tags() {
-        static const std::unordered_map<std::string, std::vector<std::string>> table = [] {
-            std::unordered_map<std::string, std::vector<std::string>> loaded;
-            std::string text;
-            if (!data::input::read_text("tags/all.json", text)) {
-                return loaded;
-            }
-            try {
-                const nlohmann::json parsed = nlohmann::json::parse(text);
-                for (const nlohmann::json& registry : parsed.at("data")) {
-                    if (registry.value("registry", std::string()) != "minecraft:block") {
-                        continue;
-                    }
-                    for (const nlohmann::json& tag : registry.at("tags")) {
-                        const std::string id = tag.value("id", std::string());
-                        for (const nlohmann::json& value : tag.at("values")) {
-                            const std::string name = value.is_string()
-                                ? value.get<std::string>()
-                                : value.value("id", std::string());
-                            if (!name.empty()) {
-                                loaded[id].push_back(name);
-                            }
-                        }
-                    }
-                    break;
-                }
-            } catch (const std::exception&) {
-            }
-            return loaded;
-        }();
-        return table;
-    }
-
-    // Expands a `#tag` into the states the named blocks default to.
+    // Expands a `#tag` into the states the named blocks default to. The tag table itself is
+    // the catalog's, so a block tag and a biome tag are read by the same code.
     inline std::vector<std::int32_t> resolve_tag(const std::string& tag,
         const StateTextResolver& resolve) {
         std::vector<std::int32_t> states;

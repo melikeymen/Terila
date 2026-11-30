@@ -69,7 +69,9 @@ All notable changes to Terila, newest first. Format follows
   all of them, and every structure goes through one writer, so the beard and the cells of
   a wreck and of a village cannot drift apart. A jigsaw piece is also laid down turned to
   face the jigsaw it joins, which is how a house that does not already face a street still
-  meets it
+  meets it. Every type answers with one plan and the writer reads it whole, the placement,
+  biome and tag data is parsed once instead of per structure kind, and the old single
+  template writer and its beard that only the tests still called are gone
 
 ### Fixed
 

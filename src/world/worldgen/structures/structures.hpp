@@ -9,7 +9,6 @@
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
 #include "world/worldgen/structures/catalog.hpp"
-#include "world/worldgen/structures/jigsaw.hpp"
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/site.hpp"
 #include "world/worldgen/structures/template.hpp"
@@ -17,8 +16,6 @@
 #include "world/worldgen/structures/types/ruined_portal.hpp"
 #include "world/worldgen/structures/types/shipwreck.hpp"
 #include "world/worldgen/structures/writer.hpp"
-
-#include <nlohmann/json.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -102,7 +99,7 @@ namespace terila::world::worldgen {
             filler_ = resolve("minecraft:dirt");
 
             for (StructureKind& kind : kinds) {
-                const StructureSpread spread = spread_of(kind.set_id);
+                const StructureSpread spread = spread_of_set(kind.set_id);
                 if (spread.spacing <= 0) {
                     continue;
                 }
@@ -116,7 +113,13 @@ namespace terila::world::worldgen {
                 if (shapes.empty()) {
                     continue;
                 }
-                std::vector<int> biomes = biomes_of(kind.id, biome_id);
+                std::vector<int> biomes;
+                for (const std::string& name : biome_names_of(kind.id)) {
+                    const int id = biome_id(name);
+                    if (id >= 0) {
+                        biomes.push_back(id);
+                    }
+                }
                 switch (kind.type) {
                     case StructureKindType::RuinedPortal:
                         portals_.emplace_back(spread, std::move(shapes), std::move(biomes));
@@ -133,7 +136,7 @@ namespace terila::world::worldgen {
             // structure may sit in.
             for (const JigsawSpec& spec : include_jigsaw ? jigsaw_specs()
                                                          : std::vector<JigsawSpec>{}) {
-                const StructureSpread spread = spread_of(spec.set_id);
+                const StructureSpread spread = spread_of_set(spec.set_id);
                 if (spread.spacing <= 0) {
                     continue;
                 }
@@ -144,7 +147,7 @@ namespace terila::world::worldgen {
                         biomes.push_back(id);
                     }
                 }
-                jigsaws_.emplace_back(spec, spread, std::move(biomes), resolve);
+                jigsaws_.emplace_back(spec, spread, std::move(biomes), resolve, rotate_);
             }
             return !portals_.empty() || !wrecks_.empty() || !jigsaws_.empty();
         }
@@ -156,57 +159,38 @@ namespace terila::world::worldgen {
         template<class SurfaceFn, class BiomeFn, class Write>
         int apply(std::int32_t chunk_x, std::int32_t chunk_z, std::int32_t sea_level,
             SurfaceFn&& surface, BiomeFn&& biome_of, Write&& write) const {
+            return apply_types(portals_, chunk_x, chunk_z, sea_level, surface, biome_of, write) +
+                apply_types(wrecks_, chunk_x, chunk_z, sea_level, surface, biome_of, write) +
+                apply_types(jigsaws_, chunk_x, chunk_z, sea_level, surface, biome_of, write);
+        }
+
+    private:
+        // Every type is asked the same way: the sites of its spread grid that reach into this
+        // chunk, the sites it wants, the plan it draws and the walk into the chunk.
+        template<class Type, class SurfaceFn, class BiomeFn, class Write>
+        int apply_types(const std::vector<Type>& types, std::int32_t chunk_x,
+            std::int32_t chunk_z, std::int32_t sea_level, SurfaceFn&& surface,
+            BiomeFn&& biome_of, Write&& write) const {
             int placed = 0;
-            for (const RuinedPortalType& type : portals_) {
+            for (const Type& type : types) {
                 scan_sites(type.spread(), chunk_x, chunk_z, sea_level, surface, biome_of,
                     [&](const SiteQuery& site) {
                         if (!type.wants(site)) {
                             return;
                         }
-                        const std::vector<PieceView> pieces = type.plan(site);
-                        if (!plan_reaches_chunk(pieces, chunk_x, chunk_z)) {
+                        // A large structure reaches into the chunks around the one it starts
+                        // in, so it is only written for a chunk one of its pieces covers.
+                        const StructurePlan plan = type.plan(site);
+                        if (!plan_reaches_chunk(plan.pieces, chunk_x, chunk_z)) {
                             return;
                         }
-                        placed += write_plan(pieces, type.adaptation(), chunk_x, chunk_z,
-                            surface, filler_, rotate_, write);
-                    });
-            }
-            for (const ShipwreckType& type : wrecks_) {
-                scan_sites(type.spread(), chunk_x, chunk_z, sea_level, surface, biome_of,
-                    [&](const SiteQuery& site) {
-                        if (!type.wants(site)) {
-                            return;
-                        }
-                        const std::vector<PieceView> pieces = type.plan(site);
-                        if (!plan_reaches_chunk(pieces, chunk_x, chunk_z)) {
-                            return;
-                        }
-                        placed += write_plan(pieces, type.adaptation(), chunk_x, chunk_z,
-                            surface, filler_, rotate_, write);
-                    });
-            }
-            for (const JigsawStructureType& type : jigsaws_) {
-                scan_sites(type.spread(), chunk_x, chunk_z, sea_level, surface, biome_of,
-                    [&](const SiteQuery& site) {
-                        if (!type.wants(site)) {
-                            return;
-                        }
-                        // A site is only assembled once its biome and its neighbours are
-                        // settled, because a large structure reaches into the chunks around
-                        // the one it starts in.
-                        const std::vector<PlacedPiece> pieces = type.plan(site, rotate_);
-                        const std::vector<PieceView> views = piece_views_of(pieces);
-                        if (!plan_reaches_chunk(views, chunk_x, chunk_z)) {
-                            return;
-                        }
-                        placed += write_plan(views, type.adaptation(), chunk_x, chunk_z,
+                        placed += write_plan(plan.pieces, type.adaptation(), chunk_x, chunk_z,
                             surface, filler_, rotate_, write);
                     });
             }
             return placed;
         }
 
-    private:
         // Hands every site of the spread grid around this chunk to the structure type. A
         // template reaches at most a few chunks, so the neighbouring cells are the only ones
         // that can cover the chunk being generated.
@@ -234,62 +218,6 @@ namespace terila::world::worldgen {
                     visit(query);
                 }
             }
-        }
-
-        // The placement block of a set: salt, spacing and separation from the data.
-        static StructureSpread spread_of(const std::string& set_id) {
-            StructureSpread spread;
-            std::string text;
-            if (!data::input::read_text("worldgen/structure_sets.json", text)) {
-                return spread;
-            }
-            try {
-                const nlohmann::json parsed = nlohmann::json::parse(text);
-                for (const nlohmann::json& entry : parsed.at("data")) {
-                    if (entry.at("id").get<std::string>() != set_id) {
-                        continue;
-                    }
-                    const nlohmann::json& placement = entry.at("data").at("placement");
-                    spread.salt = placement.value("salt", 0);
-                    spread.spacing = placement.value("spacing", 0);
-                    spread.separation = placement.value("separation", 0);
-                    break;
-                }
-            }
-            catch (const std::exception&) {
-                return StructureSpread{};
-            }
-            return spread;
-        }
-
-        // The biomes a structure may sit in, from its `biomes` field in structures.json.
-        static std::vector<int> biomes_of(const std::string& structure_id,
-            const std::function<int(std::string_view)>& biome_id) {
-            std::vector<int> ids;
-            nlohmann::json structures;
-            if (!read_worldgen_doc("worldgen/structures.json", structures)) {
-                return ids;
-            }
-            try {
-                for (const nlohmann::json& entry : structures.at("data")) {
-                    if (entry.value("id", std::string()) != structure_id) {
-                        continue;
-                    }
-                    const nlohmann::json& data = entry.at("data");
-                    if (data.contains("biomes")) {
-                        for (const std::string& name : expand_biomes(data.at("biomes"))) {
-                            const int id = biome_id(name);
-                            if (id >= 0) {
-                                ids.push_back(id);
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-            catch (const std::exception&) {
-            }
-            return ids;
         }
 
         std::uint64_t seed_ = 0;

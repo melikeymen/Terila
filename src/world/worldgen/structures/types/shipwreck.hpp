@@ -37,25 +37,11 @@ namespace terila::world::worldgen {
             return site_in_biomes(site, biomes_);
         }
 
-        std::vector<PieceView> plan(const SiteQuery& site) const {
-            std::vector<PieceView> pieces;
+        StructurePlan plan(const SiteQuery& site) const {
             if (hulls_.empty()) {
-                return pieces;
+                return StructurePlan{};
             }
-            const StructureTemplate& hull = hulls_[site_hash(site, 0xC2B2AE3Dull) % hulls_.size()];
-            const int rotation = static_cast<int>(site_hash(site, 0x51ED270Bull) % 4);
-            PieceView piece;
-            piece.tmpl = &hull;
-            piece.rotation = rotation;
-            piece.origin_x = site.centre_x -
-                rotated_size_x(rotation, hull.size_x, hull.size_z) / 2;
-            piece.origin_z = site.centre_z -
-                rotated_size_z(rotation, hull.size_x, hull.size_z) / 2;
-            // The hull rests on the ground, with the lower third of its box under it, so a
-            // wreck sits in the sand instead of hovering over it.
-            piece.origin_y = site.ground - hull.size_y * 2 / 3;
-            pieces.push_back(piece);
-            return pieces;
+            return plan_of(std::vector<PieceView>{ centred_ruin(shape_for(site, hulls_), site) });
         }
 
     private:

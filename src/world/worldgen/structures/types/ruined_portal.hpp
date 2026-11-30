@@ -33,26 +33,11 @@ namespace terila::world::worldgen {
             return site_in_biomes(site, biomes_);
         }
 
-        std::vector<PieceView> plan(const SiteQuery& site) const {
-            std::vector<PieceView> pieces;
+        StructurePlan plan(const SiteQuery& site) const {
             if (shapes_.empty()) {
-                return pieces;
+                return StructurePlan{};
             }
-            const StructureTemplate& shape =
-                shapes_[site_hash(site, 0xC2B2AE3Dull) % shapes_.size()];
-            const int rotation = static_cast<int>(site_hash(site, 0x51ED270Bull) % 4);
-            PieceView piece;
-            piece.tmpl = &shape;
-            piece.rotation = rotation;
-            piece.origin_x = site.centre_x -
-                rotated_size_x(rotation, shape.size_x, shape.size_z) / 2;
-            piece.origin_z = site.centre_z -
-                rotated_size_z(rotation, shape.size_x, shape.size_z) / 2;
-            // Two thirds of the shape stand above the ground, the rest is the buried part
-            // the game's own portal placement leaves in the dirt.
-            piece.origin_y = site.ground - shape.size_y * 2 / 3;
-            pieces.push_back(piece);
-            return pieces;
+            return plan_of(std::vector<PieceView>{ centred_ruin(shape_for(site, shapes_), site) });
         }
 
     private:
