@@ -57,6 +57,10 @@ namespace terila::world::trf {
         std::expected<LoadResult, TrfError> load_chunk(std::int32_t cx, std::int32_t cz,
             std::vector<std::byte>& out);
 
+        // The index entry alone, without reading the payload: the stream asks this before it
+        // spends a worker generating a column the region already answers.
+        std::expected<LoadResult, TrfError> peek(std::int32_t cx, std::int32_t cz) const;
+
         std::expected<void, TrfError> save_chunk(std::int32_t cx, std::int32_t cz,
             std::span<const std::byte> payload, std::uint8_t flags);
 

@@ -515,6 +515,30 @@ namespace terila::world::trf {
         return result;
     }
 
+    std::expected<LoadResult, TrfError> TrfRegion::peek(std::int32_t cx, std::int32_t cz) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto chosen = winner(chunk_id(cx, cz));
+
+        LoadResult result;
+        if (!chosen) {
+            return result;
+        }
+        result.generation = chosen->slot_generation;
+        if (chosen->deleted()) {
+            result.tombstone = true;
+            return result;
+        }
+        if (chosen->damaged() || !chosen->addresses_record()) {
+            return result;
+        }
+        result.present = true;
+        result.compression = chosen->compression;
+        result.edited = chosen->edited();
+        result.wire_ready = chosen->wire_ready();
+        result.light_full = chosen->light_full();
+        return result;
+    }
+
     std::expected<void, TrfError> TrfRegion::ensure_capacity(std::uint64_t needed_end) {
         if (needed_end + footer_size <= file_size_) {
             return {};

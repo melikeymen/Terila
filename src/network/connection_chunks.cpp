@@ -185,6 +185,7 @@ namespace terila::network {
                 // difference is what made a revisit cost as much as the first visit.
                 if (!loaded->edited && loaded->light_full &&
                     !world_.chunk_modified(cx, cz, dimension_)) {
+                    LOG_TRACE(Chunk, "chunk ({}, {}) streamed from the region", cx, cz);
                     return std::vector<std::uint8_t>(
                         reinterpret_cast<const std::uint8_t*>(stored.data()),
                         reinterpret_cast<const std::uint8_t*>(stored.data()) + stored.size());
@@ -250,6 +251,29 @@ namespace terila::network {
         // The cache takes its own copy: the payload returned here is the one being sent.
         cache.put(std::move(chunk), out);
         return out;
+    }
+
+    // True when streaming this column costs a read instead of a generation. Handing every
+    // coordinate to the worker pool before deciding was what kept a revisit as expensive as
+    // the first visit: the region was already holding the answer.
+    bool Connection::chunk_ready_without_generation(std::int32_t cx, std::int32_t cz) {
+        for (const auto& save : pending_saves_) {
+            if (save.x == cx && save.z == cz && save.dimension == dimension_) {
+                return true;
+            }
+        }
+        if (terila::world::WorldContext::shared().chunks(dimension_).find(cx, cz) != nullptr) {
+            return true;
+        }
+        if (store_ == nullptr) {
+            return false;
+        }
+        const auto peeked = store_->peek_chunk(cx, cz);
+        if (!peeked || !peeked->present || peeked->tombstone || peeked->edited ||
+            !peeked->light_full) {
+            return false;
+        }
+        return !world_.chunk_modified(cx, cz, dimension_);
     }
 
     // A freshly generated chunk is deterministic, so it is safe to write it back after
@@ -494,13 +518,23 @@ namespace terila::network {
 
             auto& jobs = terila::world::ChunkJobs::shared();
             const auto wake = chunk_completion();
-            std::vector<std::future<terila::world::PreparedChunk>> prepared;
-            prepared.reserve(batch.size());
-            for (const auto& pos : batch) {
-                prepared.push_back(jobs.prepare(dimension_, pos.x, pos.z, wake,
+            // A column the region or the cache already answers is not handed to a worker at
+            // all: its frame is read rather than generated.
+            std::vector<std::future<terila::world::PreparedChunk>> prepared(batch.size());
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                if (chunk_ready_without_generation(batch[i].x, batch[i].z)) {
+                    continue;
+                }
+                prepared[i] = jobs.prepare(dimension_, batch[i].x, batch[i].z, wake,
                     [alive = chunk_work_alive_] {
                         return !alive->load(std::memory_order_relaxed);
-                    }));
+                    });
+            }
+            int direct = 0;
+            for (const auto& job : prepared) {
+                if (!job.valid()) {
+                    ++direct;
+                }
             }
 
             std::vector<std::uint8_t> out;
@@ -515,15 +549,20 @@ namespace terila::network {
             std::vector<std::uint8_t> group;
             int count = 0;
             for (std::size_t i = 0; i < batch.size(); ++i) {
-                while (prepared[i].wait_for(std::chrono::seconds(0)) !=
-                    std::future_status::ready) {
-                    co_await terila::async::Yield{};
+                std::vector<std::uint8_t> payload;
+                if (prepared[i].valid()) {
+                    while (prepared[i].wait_for(std::chrono::seconds(0)) !=
+                        std::future_status::ready) {
+                        co_await terila::async::Yield{};
+                    }
+                    if (epoch != chunk_epoch_) {
+                        co_return;
+                    }
+                    payload = chunk_at(batch[i].x, batch[i].z, prepared[i].get());
                 }
-                if (epoch != chunk_epoch_) {
-                    co_return;
+                else {
+                    payload = chunk_at(batch[i].x, batch[i].z);
                 }
-
-                auto payload = chunk_at(batch[i].x, batch[i].z, prepared[i].get());
                 if (payload.empty()) {
                     // A frame with no chunk body is not decodable on the client; leaving the
                     // column out is a hole it can refill, a truncated packet is a disconnect.
@@ -557,8 +596,8 @@ namespace terila::network {
             }
             send(std::move(finished));
 
-            LOG_DEBUG(Chunk, "chunk batch sent: {} chunks, {} waiting", count,
-                pending_chunks_.size());
+            LOG_DEBUG(Chunk, "chunk batch sent: {} chunks ({} without generating), {} waiting",
+                count, direct, pending_chunks_.size());
             co_await terila::async::Yield{};
         }
     }
