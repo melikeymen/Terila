@@ -34,6 +34,11 @@ namespace terila::world::worldgen {
 
         const StructureSpread& spread() const { return spread_; }
 
+        // How far from the site a piece of this assembly can put a block: the reach every piece
+        // centre stays inside, plus the widest template a pool of this build carries. The runner
+        // skips the sites farther than this before it asks the terrain for their ground.
+        std::int32_t reach_chunks() const { return (max_distance_ + 64) / 16 + 1; }
+
         TerrainAdaptation adaptation() const {
             return terrain_adaptation_from(spec_.terrain_adaptation);
         }

@@ -27,8 +27,11 @@
 
 #include <cstdlib>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
+
+#include "world/worldgen/density/climate.hpp"
 
 using namespace terila::world;
 
@@ -1445,6 +1448,53 @@ TEST(PopulationTest, RealTerrainIsSpawnedInItsOwnLight) {
     EXPECT_GT(check_mobs(false), day_monsters)
         << "a dark surface is where the monsters come from";
     EXPECT_GT(mobs.mobs().size(), before);
+}
+
+// The tree the nearest-biome search walks must answer exactly what a scan of the whole
+// table answers, ties going to the entry the table lists first.
+TEST(BiomeParametersTest, NearestTreeAnswersWhatTheWholeTableScanAnswers) {
+    nlohmann::json root;
+    auto& biomes = root["data"]["minecraft/overworld"]["values"]["biomes"];
+    std::mt19937 rng(20261201u);
+    std::uniform_real_distribution<double> bound(-1.0, 1.0);
+    for (int entry = 0; entry < 64; ++entry) {
+        nlohmann::json parameters = nlohmann::json::object();
+        for (const char* axis : { "temperature", "humidity", "continentalness", "erosion",
+                 "depth", "weirdness" }) {
+            const double low = bound(rng);
+            const double high = entry % 7 == 0 ? low : std::min(1.0, low + std::abs(bound(rng)));
+            parameters[axis] = nlohmann::json::array({ low, high });
+        }
+        // Some entries spell a surface biome's depth as one value, the shape the real table
+        // writes, and some carry the offset the game charges.
+        if (entry % 7 == 0) {
+            parameters["depth"] = 0.0;
+        }
+        parameters["offset"] = entry % 3 == 0 ? 0.05 : 0.0;
+        nlohmann::json value = nlohmann::json::object();
+        value["biome"] = "minecraft:biome_" + std::to_string(entry);
+        value["parameters"] = parameters;
+        biomes.push_back(std::move(value));
+    }
+
+    worldgen::BiomeParameters table;
+    ASSERT_TRUE(table.load(root, "minecraft/overworld"));
+
+    std::uniform_real_distribution<double> climate(-1.2, 1.2);
+    for (int probe = 0; probe < 20000; ++probe) {
+        std::array<double, 6> point{};
+        for (double& value : point) {
+            value = climate(rng);
+        }
+        if (probe % 4 == 0) {
+            point[4] = 0.0;
+        }
+        const std::string* from_tree = table.nearest(point);
+        const std::string* from_scan = table.nearest_by_scan(point);
+        ASSERT_NE(from_tree, nullptr) << "probe " << probe;
+        ASSERT_NE(from_scan, nullptr) << "probe " << probe;
+        ASSERT_EQ(*from_tree, *from_scan) << "probe " << probe;
+    }
 }
 
 TEST(TerrainGeneratorGpuTest, AutoBackendKeepsTheSameChunk) {
