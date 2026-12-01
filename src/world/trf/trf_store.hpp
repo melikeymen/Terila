@@ -43,6 +43,11 @@ namespace terila::world::trf {
         std::expected<LoadResult, TrfError> load_chunk(std::int32_t cx, std::int32_t cz,
             std::vector<std::byte>& out);
 
+        // The index entry of a column, opening its region if it is already on disk. A region
+        // that does not exist yet answers "absent" rather than being created, so asking is
+        // free for the columns that were never written.
+        std::expected<LoadResult, TrfError> peek_chunk(std::int32_t cx, std::int32_t cz);
+
         std::expected<void, TrfError> save_chunk(std::int32_t cx, std::int32_t cz,
             std::span<const std::byte> payload, std::uint8_t flags);
 
@@ -53,7 +58,8 @@ namespace terila::world::trf {
         const std::filesystem::path& region_directory() const noexcept { return directory_; }
 
     private:
-        std::expected<std::shared_ptr<TrfRegion>, TrfError> region_for(std::int32_t cx, std::int32_t cz);
+        std::expected<std::shared_ptr<TrfRegion>, TrfError> region_for(std::int32_t cx,
+            std::int32_t cz, bool create = true);
         std::filesystem::path region_path(std::int32_t rx, std::int32_t rz) const;
 
         struct CachedRegion {

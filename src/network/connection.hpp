@@ -349,6 +349,9 @@ namespace terila::network {
         // The same chunk, reusing a column the worker pool already generated.
         std::vector<std::uint8_t> chunk_at(std::int32_t cx, std::int32_t cz,
             std::optional<terila::world::PreparedChunk> prepared);
+        // True when the cache, the save queue or a pristine region entry can answer this
+        // column, so streaming it costs a read instead of a generation.
+        bool chunk_ready_without_generation(std::int32_t cx, std::int32_t cz);
         // The baseline is passed in because the caller may already hold the generated
         // chunk, and generating it twice per load is the expensive part.
         void apply_loaded_chunk(const terila::world::Chunk& chunk,

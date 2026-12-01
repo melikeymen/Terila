@@ -174,7 +174,7 @@ namespace terila::world::trf {
     }
 
     std::expected<std::shared_ptr<TrfRegion>, TrfError> ChunkStore::region_for(
-        std::int32_t cx, std::int32_t cz) {
+        std::int32_t cx, std::int32_t cz, bool create) {
 
         const std::int32_t rx = region_coordinate(cx);
         const std::int32_t rz = region_coordinate(cz);
@@ -193,7 +193,7 @@ namespace terila::world::trf {
 
         // Cache miss
         RegionOptions options;
-        options.create_if_missing = true;
+        options.create_if_missing = create;
         options.region_x = rx;
         options.region_z = rz;
         options.seed = identity_.seed;
@@ -239,6 +239,19 @@ namespace terila::world::trf {
             return std::unexpected(region.error());
         }
         return (*region)->load_chunk(cx, cz, out);
+    }
+
+    std::expected<LoadResult, TrfError> ChunkStore::peek_chunk(std::int32_t cx,
+        std::int32_t cz) {
+
+        auto region = region_for(cx, cz, false);
+        if (!region) {
+            if (region.error().code == TrfErrorCode::NotFound) {
+                return LoadResult{};
+            }
+            return std::unexpected(region.error());
+        }
+        return (*region)->peek(cx, cz);
     }
 
     std::expected<void, TrfError> ChunkStore::save_chunk(std::int32_t cx, std::int32_t cz,

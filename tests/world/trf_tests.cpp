@@ -806,3 +806,38 @@ TEST(TrfCompressionTest, MalformedBlocksAreRejectedWithoutOverrun) {
     const std::vector<std::byte> short_block = { std::byte{ 0x10 }, std::byte{ 0x41 } };
     EXPECT_FALSE(trf::lz4_decompress(short_block, out).has_value());
 }
+
+// The stream asks the index before it hands a column to a worker, so a peek has to answer
+// what a load would without reading the payload.
+TEST(TrfStoreTest, PeekReportsTheSlotsFlagsWithoutReadingIt) {
+    TempDir dir;
+    const auto world = dir.path() / "world";
+    const auto identity = trf::load_or_create_world(world, 7u);
+    ASSERT_TRUE(identity.has_value());
+    const auto region_dir = trf::default_region_directory(world);
+    std::error_code ec;
+    fs::create_directories(region_dir, ec);
+
+    trf::ChunkStore store(region_dir, *identity);
+    const auto payload = payload_bytes(4096, 3);
+    ASSERT_TRUE(store.save_chunk(3, -7, as_span(payload),
+        trf::chunk_flags(false, true, true)).has_value());
+
+    const auto pristine = store.peek_chunk(3, -7);
+    ASSERT_TRUE(pristine.has_value());
+    EXPECT_TRUE(pristine->present);
+    EXPECT_FALSE(pristine->edited);
+    EXPECT_TRUE(pristine->light_full);
+    EXPECT_FALSE(pristine->tombstone);
+
+    ASSERT_TRUE(store.save_chunk(3, -7, as_span(payload),
+        trf::chunk_flags(true, true, true)).has_value());
+    const auto edited = store.peek_chunk(3, -7);
+    ASSERT_TRUE(edited.has_value());
+    EXPECT_TRUE(edited->present);
+    EXPECT_TRUE(edited->edited);
+
+    const auto absent = store.peek_chunk(400, 400);
+    ASSERT_TRUE(absent.has_value());
+    EXPECT_FALSE(absent->present);
+}
