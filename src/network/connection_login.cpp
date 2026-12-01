@@ -4,6 +4,7 @@
 
 #include "protocol/command_tree.hpp"
 
+#include "protocol/item.hpp"
 #include "protocol/login.hpp"
 #include "protocol/packet.hpp"
 #include "protocol/packet_ids.hpp"
@@ -186,6 +187,10 @@ namespace terila::network {
                 return;
             }
 
+            // The file this player left behind decides where the session starts; a player
+            // without one joins at the world spawn.
+            load_player_data();
+
             std::vector<std::uint8_t> out;
 
             if (!terila::protocol::write_login_play(out, entity_id_, hardcore_,
@@ -211,13 +216,17 @@ namespace terila::network {
 
             // Vanilla sends the teleport before the game event, then the cache
             // center, then the chunks wrapped in a batch.
-            const double spawn_x = spawn_x_ + 0.5;
-            const double spawn_z = spawn_z_ + 0.5;
-            const double spawn_y = spawn_exact_
-                ? spawn_y_
-                : static_cast<double>(terrain_->surface_height(spawn_x_, spawn_z_) + 1);
+            const double spawn_x = resumed_ ? player_x_ : spawn_x_ + 0.5;
+            const double spawn_z = resumed_ ? player_z_ : spawn_z_ + 0.5;
+            const double spawn_y = resumed_
+                ? player_y_
+                : (spawn_exact_
+                    ? spawn_y_
+                    : static_cast<double>(terrain_->surface_height(spawn_x_, spawn_z_) + 1));
+            const float join_yaw = resumed_ ? yaw_ : 0.0f;
+            const float join_pitch = resumed_ ? pitch_ : 0.0f;
             if (!terila::protocol::write_player_position(out, next_teleport_id_++,
-                spawn_x, spawn_y, spawn_z, 0.0, 0.0, 0.0, 0.0f, 0.0f)) {
+                spawn_x, spawn_y, spawn_z, 0.0, 0.0, 0.0, join_yaw, join_pitch)) {
                 LOG_ERROR(Network, "player_position failed");
                 close();
                 return;
@@ -242,6 +251,21 @@ namespace terila::network {
             // Permissions, the starting gamemode and matching abilities (flight for
             // creative and spectator) before the first chunk arrives.
             send_gamemode_state();
+
+            // What the file carried into the window, one slot at a time, so the server stays
+            // the authority on every stack the client is shown.
+            if (resumed_) {
+                std::vector<std::uint8_t> held;
+                if (terila::protocol::write_set_held_slot(held, carried_slot_)) {
+                    send(held);
+                }
+                for (std::int32_t index = 0; index < kInventorySlots; ++index) {
+                    if (inventory_[static_cast<std::size_t>(index)].count > 0) {
+                        send_inventory_slot(kFirstInventorySlot + index);
+                    }
+                }
+                refresh_held_item();
+            }
 
             // Without the tree the client shows no command list at all: a bare "/" lists
             // nothing and every word the player types is flagged as unknown. The tree is
@@ -381,7 +405,7 @@ namespace terila::network {
                 });
                 hub_->set_saver(entity_id_, [weak_self]() {
                     if (const auto connection = weak_self.lock()) {
-                        return connection->save_world();
+                        return connection->save_player() && connection->save_world();
                     }
                     return false;
                 });

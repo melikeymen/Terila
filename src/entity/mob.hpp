@@ -389,6 +389,16 @@ namespace terila::entity {
             if (mobs_.size() != before_removal) {
                 rebuild_id_index();
             }
+
+            // The children of this tick arrive once the walk is over, so no mob is read from
+            // storage another mob's birth moved.
+            if (!pending_births_.empty()) {
+                std::vector<PendingBirth> births = std::move(pending_births_);
+                pending_births_.clear();
+                for (const auto& birth : births) {
+                    spawn(birth.type_name, birth.x, birth.z, true);
+                }
+            }
         }
 
         // The three ways a mob leaves the world without dying: peace, distance, and standing
@@ -1251,11 +1261,13 @@ namespace terila::entity {
                     break;
                 }
             }
-            const double x = (parent.x + partner.x) * 0.5;
-            const double z = (parent.z + partner.z) * 0.5;
-            if (spawn(parent.type_name, x, z, true)) {
-                LOG_DEBUG(Entity, "{} bred at ({:.1f}, {:.1f})", parent.type_name, x, z);
-            }
+            // The child is queued rather than born here: this runs inside the walk over the
+            // mob list, and spawning now would grow the storage the walk is reading.
+            pending_births_.push_back(PendingBirth{ parent.type_name,
+                (parent.x + partner.x) * 0.5, (parent.z + partner.z) * 0.5 });
+            const auto& birth = pending_births_.back();
+            LOG_DEBUG(Entity, "{} bred at ({:.1f}, {:.1f})", birth.type_name, birth.x,
+                birth.z);
         }
 
         Mob* by_id(std::int32_t id) {
@@ -1278,7 +1290,15 @@ namespace terila::entity {
             return rng_state_ >> 8;
         }
 
+        // A child a breeding pair produced this tick, kept until the walk over the mobs ends.
+        struct PendingBirth {
+            std::string type_name;
+            double x = 0.0;
+            double z = 0.0;
+        };
+
         std::vector<Mob> mobs_;
+        std::vector<PendingBirth> pending_births_;
         std::unordered_map<std::int32_t, std::size_t> id_index_;
         std::vector<MobHit> hits_;
         GroundResolver ground_resolver_;

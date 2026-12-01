@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -80,12 +81,14 @@ namespace terila::network {
             std::int32_t entity_id, int gamemode,
             std::shared_ptr<terila::entity::Difficulty> world_difficulty,
             std::shared_ptr<int> default_gamemode, bool hardcore,
-            std::shared_ptr<terila::world::WorldClock> clock, int sea_level)
+            std::shared_ptr<terila::world::WorldClock> clock, int sea_level,
+            std::filesystem::path players_root)
             : socket_(std::move(socket)), keep_alive_timer_(socket_.get_executor()),
               login_timer_(socket_.get_executor()), data_(data),
               mobs_(mobs), world_(world), falling_(falling), fluids_(fluids),
               redstone_(redstone), item_block_state_(item_block_state),
-              hub_(std::move(hub)), stores_(stores), store_(stores[0]), drops_(drops),
+              hub_(std::move(hub)), stores_(stores), store_(stores[0]),
+              players_root_(std::move(players_root)), drops_(drops),
               bottles_(bottles),
               block_state_item_(block_state_item), item_entity_type_(item_entity_type),
               boats_(boats), boat_items_(boat_items),
@@ -110,6 +113,8 @@ namespace terila::network {
                 spawn_y_ = world_spawn_->y;
                 spawn_exact_ = world_spawn_->exact;
                 if (world_spawn_->exact) {
+                    spawn_yaw_ = world_spawn_->yaw;
+                    spawn_pitch_ = world_spawn_->pitch;
                     yaw_ = world_spawn_->yaw;
                     pitch_ = world_spawn_->pitch;
                 }
@@ -180,6 +185,15 @@ namespace terila::network {
         // The region metadata is one file per store, so a save flushes each of them once
         // after every connection wrote its own columns.
         bool flush_stores();
+
+        // The player's own file: what he carried and where he stood, which a relog reads
+        // back before the join packet names a position. False when there was nothing to
+        // read or write.
+        bool load_player_data();
+        bool save_player() const;
+        std::filesystem::path player_file() const;
+        // True once a saved profile put this session back where it left off.
+        bool resumed() const noexcept { return resumed_; }
 
         bool joined() const { return joined_; }
 
@@ -576,6 +590,10 @@ namespace terila::network {
         // True once a command named the exact point; until then the surface above the
         // column is the spawn.
         bool spawn_exact_ = false;
+        // The view a respawn at that point is given, kept apart from the player's own
+        // rotation so a relog can put both back.
+        float spawn_yaw_ = 0.0f;
+        float spawn_pitch_ = 0.0f;
         std::shared_ptr<terila::world::SpawnPoint> world_spawn_;
         std::shared_ptr<terila::world::Weather> weather_;
         // Points at the shared generator of the dimension this player is standing in.
@@ -621,6 +639,9 @@ namespace terila::network {
         std::array<terila::world::trf::ChunkStore*, terila::world::kDimensionCount> stores_{};
         // The store of the dimension this player currently stands in.
         terila::world::trf::ChunkStore* store_ = nullptr;
+        // Where this world keeps its player files; empty when persistence is off.
+        std::filesystem::path players_root_;
+        bool resumed_ = false;
         terila::entity::ItemDropManager* drops_ = nullptr;
         const std::unordered_map<std::int32_t, std::int32_t>& block_state_item_;
         std::int32_t item_entity_type_ = 0;
