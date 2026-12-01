@@ -422,6 +422,8 @@ namespace terila::network {
         spawn_z_ = static_cast<std::int32_t>(std::floor(z));
         spawn_y_ = y;
         spawn_exact_ = true;
+        spawn_yaw_ = yaw;
+        spawn_pitch_ = pitch;
         yaw_ = yaw;
         pitch_ = pitch;
         return true;

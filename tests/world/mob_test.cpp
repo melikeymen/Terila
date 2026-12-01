@@ -326,6 +326,29 @@ TEST(MobTest, AFedMobFallsInLoveAndTwoOfThemMakeABaby) {
     }
 }
 
+// A birth is decided while the mob list is being walked, so the child has to arrive after
+// that walk: spawning during it would move the storage the walk is reading.
+TEST(MobTest, ABirthLeavesItsParentsWhereTheyWere) {
+    entity::MobManager mobs;
+    make_manager(mobs);
+    ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
+    ASSERT_TRUE(mobs.spawn("minecraft:cow", 1.0, 0.0));
+    const std::int32_t first = mobs.mobs()[0].id;
+    const std::int32_t second = mobs.mobs()[1].id;
+    ASSERT_TRUE(mobs.feed(first, "minecraft:wheat"));
+    ASSERT_TRUE(mobs.feed(second, "minecraft:wheat"));
+
+    mobs.tick({});
+
+    ASSERT_EQ(mobs.mobs().size(), 3u);
+    EXPECT_EQ(mobs.mobs()[0].id, first);
+    EXPECT_EQ(mobs.mobs()[1].id, second);
+    EXPECT_FALSE(mobs.mobs()[0].in_love());
+    EXPECT_FALSE(mobs.mobs()[1].in_love());
+    EXPECT_TRUE(mobs.mobs()[2].baby);
+    EXPECT_EQ(mobs.mobs()[2].type_name, "minecraft:cow");
+}
+
 TEST(MobTest, ABabyGrowsUpAndFollowsAnAdult) {
     entity::MobManager mobs;
     make_manager(mobs);

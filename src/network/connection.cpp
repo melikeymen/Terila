@@ -261,6 +261,12 @@ namespace terila::network {
         }
         riding_boat_ = 0;
 
+        // The file is what a relog reads, so it is written while these fields still hold
+        // the state this session ended with.
+        if (joined_) {
+            save_player();
+        }
+
         if (hub_ && joined_) {
             hub_->leave(entity_id_);
         }
