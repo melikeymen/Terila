@@ -524,6 +524,13 @@ namespace terila::network {
                 }
 
                 auto payload = chunk_at(batch[i].x, batch[i].z, prepared[i].get());
+                if (payload.empty()) {
+                    // A frame with no chunk body is not decodable on the client; leaving the
+                    // column out is a hole it can refill, a truncated packet is a disconnect.
+                    LOG_ERROR(Chunk, "chunk ({}, {}) encoded to no bytes, not sent",
+                        batch[i].x, batch[i].z);
+                    continue;
+                }
                 if (!terila::protocol::write_chunk_data(group, payload)) {
                     co_return;
                 }

@@ -557,11 +557,25 @@ namespace terila::world::worldgen {
             // decoration steps: a vein sees the caves around it, and a block read of this chunk
             // later answers the vein through the same overlay.
             if (kind_ == DimensionKind::Overworld) {
+                std::size_t biome_calls = 0;
+                double biome_ms = 0.0;
                 ores_.decorate(cx, cz, blocks, sea_level_,
-                    [this](std::int32_t x, int y, std::int32_t z) {
+                    [this, &biome_calls, &biome_ms, timed](std::int32_t x, int y,
+                        std::int32_t z) {
+                        const auto started = std::chrono::steady_clock::now();
+                        ++biome_calls;
                         const std::string* name = biome_name_at(x, y, z);
-                        return name == nullptr ? -1 : ores_.biome_id(*name);
+                        const int result = name == nullptr ? -1 : ores_.biome_id(*name);
+                        if (timed) {
+                            biome_ms += std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - started).count();
+                        }
+                        return result;
                     });
+                if (timed) {
+                    LOG_INFO(Chunk, "worldgen ores: {} biome lookups, {:.1f} ms in them",
+                        biome_calls, biome_ms);
+                }
             }
 
             // Trees and cacti first, so a canopy that leans into a neighbouring column keeps
@@ -1543,7 +1557,39 @@ namespace terila::world::worldgen {
             return col.precipitation && temperature < 0.15f;
         }
 
+        // The climate of one column costs five graph evaluations, and the ore pass names the
+        // biome of thousands of blocks that share the 256 columns of the chunk. The table is
+        // direct mapped and carries the world it was filled from, so two generators on one
+        // thread never answer each other's columns.
+        struct ClimateCache {
+            static constexpr int kSlots = 1024;
+
+            struct Slot {
+                std::uint64_t key = ~0ull;
+                ClimateSample sample;
+            };
+
+            Slot slots[kSlots]{};
+        };
+
+        static ClimateCache& thread_climates() {
+            static thread_local ClimateCache cache;
+            return cache;
+        }
+
         ClimateSample climate_sample(std::int32_t x, std::int32_t z) const {
+            const std::uint64_t key = static_cast<std::uint64_t>(world_id_) *
+                    0x9E3779B97F4A7C15ull ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) ^
+                static_cast<std::uint32_t>(z);
+            ClimateCache& cache = thread_climates();
+            ClimateCache::Slot& slot = cache.slots[
+                static_cast<std::size_t>(terrain::detail::hash64(key)) &
+                (ClimateCache::kSlots - 1)];
+            if (slot.key == key) {
+                return slot.sample;
+            }
+
             ClimateSample result;
             EvalContext& context = thread_context();
             context.reset(cache_slots_);
@@ -1557,6 +1603,8 @@ namespace terila::world::worldgen {
             result.continents = value("continents");
             result.erosion = value("erosion");
             result.weirdness = value("ridges");
+            slot.key = key;
+            slot.sample = result;
             return result;
         }
 
@@ -1605,7 +1653,9 @@ namespace terila::world::worldgen {
         }
 
         // The climate point of one block: the column's climate plus the depth the density
-        // function reports at that height.
+        // function reports at that height. The depth walk is the expensive half, and the ore
+        // pass asks for it at a distinct coordinate every time, so there is nothing to keep
+        // here: the climate of the column is the part that repeats.
         std::array<double, 6> climate_point_at(std::int32_t x, int y, std::int32_t z,
             const ClimateSample& climate) const {
             double depth = 0.0;
