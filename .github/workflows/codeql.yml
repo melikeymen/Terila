@@ -1,0 +1,69 @@
+# Code scanning with CodeQL, as the advanced setup: the configuration lives in the
+# repository, so every branch and every pull request is analysed by the same one.
+#
+# GitHub runs one configuration per language, so the repository's default setup has to be
+# turned off for C/C++ before this workflow can publish results.
+name: CodeQL
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze C++
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          # The scanner only sees what the compiler sees, so the project is built below with
+          # its own commands instead of the extractor guessing a build system.
+          build-mode: manual
+
+      - name: Cache FetchContent
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-codeql-deps-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-codeql-deps-
+
+      # The same configure the build & test workflow runs, with the compiler and the build
+      # type made explicit: the analysis should look at the configuration the tests use.
+      - name: Configure CMake
+        run: >
+          cmake -B build
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_BUILD_TYPE=Release
+          -S ${{ github.workspace }}
+
+      # The server target carries the code that ships; the test targets only repeat it. Two
+      # jobs at a time, because the asio and simdjson headers make a translation unit heavy
+      # enough that a full-width build gets OOM-killed on the runner.
+      - name: Build
+        run: cmake --build build --config Release --target terila --parallel 2
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:c-cpp"
