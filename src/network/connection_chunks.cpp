@@ -180,6 +180,16 @@ namespace terila::network {
                 }
             }
             else if (loaded->present) {
+                // A column saved before any edit is exactly what the generator produces, so its
+                // bytes go out as they are. Regenerating the baseline only to find no
+                // difference is what made a revisit cost as much as the first visit.
+                if (!loaded->edited && loaded->light_full &&
+                    !world_.chunk_modified(cx, cz, dimension_)) {
+                    return std::vector<std::uint8_t>(
+                        reinterpret_cast<const std::uint8_t*>(stored.data()),
+                        reinterpret_cast<const std::uint8_t*>(stored.data()) + stored.size());
+                }
+
                 auto decoded = terila::world::decode::decode(
                     reinterpret_cast<const std::uint8_t*>(stored.data()),
                     stored.size(), terrain_->section_count());
@@ -234,6 +244,10 @@ namespace terila::network {
 
         auto out = taken.encoded.empty() ? terila::world::encode::encode(chunk)
                                          : std::move(taken.encoded);
+        // A pristine column never changes, so writing it once is what turns the next join
+        // into a region read instead of another generation.
+        queue_persist(cx, cz, out, false);
+        // The cache takes its own copy: the payload returned here is the one being sent.
         cache.put(std::move(chunk), out);
         return out;
     }

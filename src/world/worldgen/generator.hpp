@@ -216,7 +216,12 @@ namespace terila::world::worldgen {
         // its own walk. So a caller that asks for heights only - the spawn search asks nine
         // hundred columns - pays one walk instead of five.
         int surface_height(std::int32_t x, std::int32_t z) const {
-            return density_top(x, z);
+            // The structure pass asks for the ground of every piece that reaches into this
+            // chunk, and the pieces repeat those coordinates for each column they cover. The
+            // column cache already carries the height the fill walked, so the field is walked
+            // once per column instead of once per question.
+            ColumnCache& cache = thread_cache();
+            return cached_column(x, z, cache).height;
         }
 
         int biome_at(std::int32_t x, std::int32_t z) const {
@@ -318,6 +323,9 @@ namespace terila::world::worldgen {
         }
 
         Chunk generate(std::int32_t cx, std::int32_t cz) const {
+            // The margin passes below read columns just outside this chunk; while a chunk is
+            // in flight those columns are worth a whole grid, and a lone block read is not.
+            const GenerationScope generating(cx, cz);
             Chunk chunk;
             chunk.x = cx;
             chunk.z = cz;
@@ -543,6 +551,8 @@ namespace terila::world::worldgen {
                     });
             }
 
+            mark("structures");
+
             // The veins come after the carvers and before the plants, where the game runs its
             // decoration steps: a vein sees the caves around it, and a block read of this chunk
             // later answers the vein through the same overlay.
@@ -558,6 +568,8 @@ namespace terila::world::worldgen {
             // its leaves; the ground cover below only fills what is still air. Placing the
             // cover first would leave a grass tuft inside another column's canopy, which a
             // single block read of that column (it asks the tree first) would deny.
+            mark("ores");
+
             int tree_columns = 0;
             for (std::int32_t tz = wz0 - 2; tz <= wz0 + 17; ++tz) {
                 for (std::int32_t tx = wx0 - 2; tx <= wx0 + 17; ++tx) {
@@ -598,6 +610,7 @@ namespace terila::world::worldgen {
                 }
             }
 
+            mark("trees");
             // Ground cover, one block above the surface, and only on a column no tree or cactus
             // owns. It needs no margin: unlike a canopy it never reaches a neighbour. The
             // surface comes from the same place a single block read takes it, so the two land
@@ -764,6 +777,40 @@ namespace terila::world::worldgen {
             double continents = 0.0;
             double erosion = 0.0;
             double weirdness = 0.0;
+        };
+
+        // The chunk in flight on this thread. A block read that happens outside a generation,
+        // or a structure probing a piece dozens of chunks away, walks the field for its one
+        // column instead of paying for a grid it will never look at again.
+        struct GenerationState {
+            int depth = 0;
+            std::int32_t cx = 0;
+            std::int32_t cz = 0;
+        };
+
+        static GenerationState& generation_state() {
+            static thread_local GenerationState state;
+            return state;
+        }
+
+        // True for the chunk being generated and its eight neighbours, which is the ring the
+        // tree margin, the sky tops and the light halo read.
+        static bool generating_near(std::int32_t cx, std::int32_t cz) {
+            const GenerationState& state = generation_state();
+            return state.depth > 0 && std::abs(cx - state.cx) <= 1 &&
+                std::abs(cz - state.cz) <= 1;
+        }
+
+        struct GenerationScope {
+            GenerationScope(std::int32_t cx, std::int32_t cz) {
+                GenerationState& state = generation_state();
+                state.depth += 1;
+                state.cx = cx;
+                state.cz = cz;
+            }
+            ~GenerationScope() { generation_state().depth -= 1; }
+            GenerationScope(const GenerationScope&) = delete;
+            GenerationScope& operator=(const GenerationScope&) = delete;
         };
 
         // One evaluation scratch per thread, tagged with this generator's id so two worlds
@@ -982,6 +1029,48 @@ namespace terila::world::worldgen {
             return nullptr;
         }
 
+        // The field of a chunk that is not the one in flight. The tree margin, the sky tops and
+        // the light halo all read a ring of neighbouring columns, and walking the density field
+        // again for each of them is what made the plant pass the most expensive stage of a
+        // chunk. A grid is the same interpolation the fill would have used, so a column read
+        // through it agrees with the block the neighbour chunk paints.
+        struct FieldCache {
+            static constexpr int kSlots = 16;
+
+            struct Slot {
+                std::uint64_t world = 0;
+                std::int32_t cx = 0;
+                std::int32_t cz = 0;
+                bool valid = false;
+                DensityGrid grid;
+            };
+
+            Slot slots[kSlots]{};
+            int next = 0;
+        };
+
+        static FieldCache& thread_fields() {
+            static thread_local FieldCache cache;
+            return cache;
+        }
+
+        const DensityGrid* neighbour_grid(std::int32_t cx, std::int32_t cz) const {
+            FieldCache& cache = thread_fields();
+            for (const auto& slot : cache.slots) {
+                if (slot.valid && slot.world == world_id_ && slot.cx == cx && slot.cz == cz) {
+                    return &slot.grid;
+                }
+            }
+            FieldCache::Slot& slot = cache.slots[cache.next];
+            cache.next = (cache.next + 1) % FieldCache::kSlots;
+            slot.world = world_id_;
+            slot.cx = cx;
+            slot.cz = cz;
+            slot.valid = true;
+            build_grid(slot.grid, cx * 16, cz * 16);
+            return &slot.grid;
+        }
+
         // The density of one block. A chunk that is being generated answers from its own grid,
         // the way the fill sees it; anywhere else the eight corners of this block's cell are
         // sampled and blended with the same arithmetic, so the two can never disagree.
@@ -1078,23 +1167,17 @@ namespace terila::world::worldgen {
         // the noise per block would cost a graph evaluation for every eight blocks of height.
         int density_top(std::int32_t x, std::int32_t z) const {
             // A chunk that was generated on this thread keeps its interpolated field around, so
-            // its columns are answered from it, the same values the fill painted. Anywhere else
-            // the field is sampled once per eight blocks of height, which is a single graph
-            // evaluation per step instead of the eight corners a cell would cost.
-            if (const DensityGrid* grid = cached_grid(x, z)) {
-                for (int y = world_top_ - 1; y >= min_y_; y -= 8) {
-                    if (grid->at(x, y, z) > 0.0) {
-                        for (int cell = std::min(y + 7, world_top_ - 1); cell > y; --cell) {
-                            if (grid->at(x, cell, z) > 0.0) {
-                                return cell;
-                            }
-                        }
-                        return y;
-                    }
-                }
-                return min_y_;
+            // its columns are answered from it, the same values the fill painted. The margin
+            // passes ask for columns of the neighbouring chunks, so those keep a grid of their
+            // own while a chunk is in flight: one 625 sample walk per neighbour instead of one
+            // per column. Anywhere else the field is sampled once per eight blocks of height,
+            // which is a single graph evaluation per step instead of the eight corners a cell
+            // would cost.
+            const DensityGrid* field = cached_grid(x, z);
+            if (field == nullptr && generating_near(x >> 4, z >> 4)) {
+                field = neighbour_grid(x >> 4, z >> 4);
             }
-            EvalContext& context = thread_context();
+                        EvalContext& context = thread_context();
             context.reset(cache_slots_);
             int start = world_top_ - 1;
             const DfPtr bounds = settings_.root("preliminary_surface_level");
@@ -1102,19 +1185,23 @@ namespace terila::world::worldgen {
                 // The router carries a cheap top surface estimate: the same field without the
                 // jaggedness, walked by the graph itself. Only the field just above it has to be
                 // walked here, and a column that turns out solid that high still falls back to
-                // the full walk.
+                // the full walk. A grid answers the same walk, so both paths start here.
                 const double level = settings_.density().sample(bounds, x, 0.0, z, context);
                 const int ceiling = static_cast<int>(std::floor(level)) + 32;
                 if (ceiling < start) {
                     start = std::max(ceiling, min_y_);
                 }
             }
+            const auto solid_at = [&](int y) {
+                return field != nullptr ? field->at(x, y, z) > 0.0
+                                        : sample_density(x, y, z, context) > 0.0;
+            };
             for (int pass = 0; pass < 2; ++pass) {
                 const int from = pass == 0 ? start : world_top_ - 1;
                 for (int y = from; y >= min_y_; y -= 8) {
-                    if (sample_density(x, y, z, context) > 0.0) {
+                    if (solid_at(y)) {
                         for (int cell = std::min(y + 7, world_top_ - 1); cell > y; --cell) {
-                            if (sample_density(x, cell, z, context) > 0.0) {
+                            if (solid_at(cell)) {
                                 return cell;
                             }
                         }
