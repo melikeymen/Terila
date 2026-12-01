@@ -92,6 +92,7 @@ namespace terila::world::worldgen {
                     }
                 }
             }
+            build_index();
             return true;
         }
 
@@ -120,24 +121,39 @@ namespace terila::world::worldgen {
         // depth and weirdness. The table writes a surface biome's depth as a single value of
         // zero, so a query never lands inside that box and the game answers by distance rather
         // than by containment. This is the search a biome of the finished world is named by.
+        // A tie goes to the entry the table lists first, which is what a scan of the table
+        // would answer.
         const std::string* nearest(const std::array<double, 6>& climate) const {
             if (points_.empty()) {
                 return nullptr;
             }
-            std::array<std::int64_t, 6> target{};
+            std::array<std::int64_t, kAxes> target{};
             for (std::size_t axis = 0; axis < 6; ++axis) {
                 target[axis] = quantize(climate[axis]);
             }
+            target[kOffsetAxis] = 0;
+            std::int64_t best_fitness = 0;
+            std::uint32_t best_index = 0;
+            bool found = false;
+            search(0, target, best_fitness, best_index, found);
+            return found ? &points_[best_index].biome : nullptr;
+        }
+
+        // The same search as a scan of the whole table, kept so a test can prove the tree
+        // answers what the scan answers.
+        const std::string* nearest_by_scan(const std::array<double, 6>& climate) const {
+            if (points_.empty()) {
+                return nullptr;
+            }
+            std::array<std::int64_t, kAxes> target{};
+            for (std::size_t axis = 0; axis < 6; ++axis) {
+                target[axis] = quantize(climate[axis]);
+            }
+            target[kOffsetAxis] = 0;
             const BiomePoint* best = nullptr;
             std::int64_t best_fitness = 0;
             for (const BiomePoint& point : points_) {
-                std::int64_t fitness = point.offset * point.offset;
-                for (std::size_t axis = 0; axis < 6 && (best == nullptr || fitness < best_fitness);
-                    ++axis) {
-                    const std::int64_t distance = axis_distance(point.quantized[axis],
-                        target[axis]);
-                    fitness += distance * distance;
-                }
+                const std::int64_t fitness = fitness_of(point, target);
                 if (best == nullptr || fitness < best_fitness) {
                     best = &point;
                     best_fitness = fitness;
@@ -199,6 +215,162 @@ namespace terila::world::worldgen {
             return range;
         }
 
+        // The nearest search walks a tree over the table's boxes instead of the table itself:
+        // every node keeps the smallest box that covers its entries, so a node whose box is
+        // farther from the query than the best entry so far cannot hold the answer and is
+        // skipped. The offset the game charges against a point is the seventh axis, measured
+        // from zero like every other distance.
+        static constexpr std::size_t kAxes = 7;
+        static constexpr std::size_t kOffsetAxis = 6;
+        static constexpr std::uint32_t kLeafSize = 8;
+
+        struct KdNode {
+            std::array<std::int64_t, kAxes> low{};
+            std::array<std::int64_t, kAxes> high{};
+            std::uint32_t begin = 0;
+            std::uint32_t end = 0;
+            std::int32_t left = -1;
+            std::int32_t right = -1;
+        };
+
+        static std::int64_t fitness_of(const BiomePoint& point,
+            const std::array<std::int64_t, kAxes>& target) noexcept {
+            std::int64_t fitness = point.offset * point.offset;
+            for (std::size_t axis = 0; axis < 6; ++axis) {
+                const std::int64_t distance = axis_distance(point.quantized[axis], target[axis]);
+                fitness += distance * distance;
+            }
+            return fitness;
+        }
+
+        std::int64_t axis_low(std::uint32_t index, std::size_t axis) const noexcept {
+            return axis == kOffsetAxis ? points_[index].offset
+                : points_[index].quantized[axis].first;
+        }
+
+        std::int64_t axis_high(std::uint32_t index, std::size_t axis) const noexcept {
+            return axis == kOffsetAxis ? points_[index].offset
+                : points_[index].quantized[axis].second;
+        }
+
+        std::int64_t axis_center(std::uint32_t index, std::size_t axis) const noexcept {
+            return (axis_low(index, axis) + axis_high(index, axis)) / 2;
+        }
+
+        void build_index() {
+            nodes_.clear();
+            order_.resize(points_.size());
+            for (std::size_t index = 0; index < order_.size(); ++index) {
+                order_[index] = static_cast<std::uint32_t>(index);
+            }
+            if (order_.empty()) {
+                return;
+            }
+            nodes_.reserve(order_.size() / kLeafSize * 2 + 2);
+            build_node(0, static_cast<std::uint32_t>(order_.size()));
+        }
+
+        // Splits the slice at the median of the axis with the widest spread and answers the
+        // node it wrote, whose box covers the whole slice.
+        std::int32_t build_node(std::uint32_t begin, std::uint32_t end) {
+            std::array<std::int64_t, kAxes> low{};
+            std::array<std::int64_t, kAxes> high{};
+            for (std::size_t axis = 0; axis < kAxes; ++axis) {
+                low[axis] = axis_low(order_[begin], axis);
+                high[axis] = axis_high(order_[begin], axis);
+                for (std::uint32_t slot = begin + 1; slot < end; ++slot) {
+                    low[axis] = std::min(low[axis], axis_low(order_[slot], axis));
+                    high[axis] = std::max(high[axis], axis_high(order_[slot], axis));
+                }
+            }
+
+            const std::int32_t node = static_cast<std::int32_t>(nodes_.size());
+            nodes_.push_back(KdNode{});
+            if (end - begin <= kLeafSize) {
+                KdNode& leaf = nodes_[node];
+                leaf.low = low;
+                leaf.high = high;
+                leaf.begin = begin;
+                leaf.end = end;
+                return node;
+            }
+
+            std::size_t split = 0;
+            for (std::size_t axis = 1; axis < kAxes; ++axis) {
+                if (high[axis] - low[axis] > high[split] - low[split]) {
+                    split = axis;
+                }
+            }
+            const std::uint32_t middle = begin + (end - begin) / 2;
+            std::nth_element(order_.begin() + begin, order_.begin() + middle,
+                order_.begin() + end, [this, split](std::uint32_t first, std::uint32_t second) {
+                    return axis_center(first, split) < axis_center(second, split);
+                });
+
+            const std::int32_t left = build_node(begin, middle);
+            const std::int32_t right = build_node(middle, end);
+            KdNode& self = nodes_[node];
+            self.low = low;
+            self.high = high;
+            self.left = left;
+            self.right = right;
+            return node;
+        }
+
+        // The smallest distance any entry of the node's box can have to the query.
+        std::int64_t lower_bound_of(const KdNode& node,
+            const std::array<std::int64_t, kAxes>& target) const noexcept {
+            std::int64_t total = 0;
+            for (std::size_t axis = 0; axis < kAxes; ++axis) {
+                std::int64_t distance = 0;
+                if (target[axis] < node.low[axis]) {
+                    distance = node.low[axis] - target[axis];
+                }
+                else if (target[axis] > node.high[axis]) {
+                    distance = target[axis] - node.high[axis];
+                }
+                total += distance * distance;
+            }
+            return total;
+        }
+
+        void search(std::int32_t node, const std::array<std::int64_t, kAxes>& target,
+            std::int64_t& best_fitness, std::uint32_t& best_index, bool& found) const {
+            const KdNode& self = nodes_[static_cast<std::size_t>(node)];
+            // An equal lower bound is still searched: an entry of this box can tie the best
+            // distance with an index the table lists earlier, and only the entries can tell.
+            if (found && lower_bound_of(self, target) > best_fitness) {
+                return;
+            }
+            if (self.left < 0) {
+                for (std::uint32_t slot = self.begin; slot < self.end; ++slot) {
+                    const std::uint32_t index = order_[slot];
+                    const std::int64_t fitness = fitness_of(points_[index], target);
+                    if (!found || fitness < best_fitness ||
+                        (fitness == best_fitness && index < best_index)) {
+                        best_fitness = fitness;
+                        best_index = index;
+                        found = true;
+                    }
+                }
+                return;
+            }
+            const std::int32_t left = self.left;
+            const std::int32_t right = self.right;
+            const std::int64_t left_bound = lower_bound_of(nodes_[static_cast<std::size_t>(left)],
+                target);
+            const std::int64_t right_bound = lower_bound_of(nodes_[static_cast<std::size_t>(right)],
+                target);
+            if (left_bound <= right_bound) {
+                search(left, target, best_fitness, best_index, found);
+                search(right, target, best_fitness, best_index, found);
+            }
+            else {
+                search(right, target, best_fitness, best_index, found);
+                search(left, target, best_fitness, best_index, found);
+            }
+        }
+
         int bucket_of(double value) const {
             const double normalized = (value - bucket_min_) / bucket_span_;
             const int index = static_cast<int>(std::floor(normalized *
@@ -208,6 +380,8 @@ namespace terila::world::worldgen {
 
         std::vector<BiomePoint> points_;
         std::vector<std::vector<std::uint32_t>> buckets_;
+        std::vector<KdNode> nodes_;
+        std::vector<std::uint32_t> order_;
         // The width covers the whole climate range with a margin: a box that spills past the
         // edge is still found by the clamped bucket.
         int buckets_per_axis_ = 24;

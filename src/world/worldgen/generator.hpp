@@ -377,8 +377,12 @@ namespace terila::world::worldgen {
                     return;
                 }
                 const auto now = std::chrono::steady_clock::now();
-                LOG_INFO(Chunk, "worldgen {}: {:.1f} ms", stage,
-                    std::chrono::duration<double, std::milli>(now - stamp).count());
+                LOG_INFO(Chunk, "worldgen {}: {:.1f} ms ({} samples, {} tops)", stage,
+                    std::chrono::duration<double, std::milli>(now - stamp).count(),
+                    static_cast<unsigned long long>(probe_samples()),
+                    static_cast<unsigned long long>(probe_tops()));
+                probe_samples() = 0;
+                probe_tops() = 0;
                 stamp = now;
             };
 
@@ -557,24 +561,53 @@ namespace terila::world::worldgen {
             // decoration steps: a vein sees the caves around it, and a block read of this chunk
             // later answers the vein through the same overlay.
             if (kind_ == DimensionKind::Overworld) {
+                // The game resolves a biome at quart resolution: the block a feature tests and
+                // the twelve around it in its 4x4x4 cell share one answer. The ore pass asks
+                // about a few thousand blocks of one chunk, so the cell's answer is kept and
+                // the depth walk behind it is paid once per cell instead of once per block.
+                BiomeCellCache& cells = thread_biome_cells();
                 std::size_t biome_calls = 0;
+                std::size_t cell_calls = 0;
                 double biome_ms = 0.0;
                 ores_.decorate(cx, cz, blocks, sea_level_,
-                    [this, &biome_calls, &biome_ms, timed](std::int32_t x, int y,
-                        std::int32_t z) {
-                        const auto started = std::chrono::steady_clock::now();
+                    [this, &cells, &biome_calls, &cell_calls, &biome_ms, timed](
+                        std::int32_t x, int y, std::int32_t z) {
+                        const std::int32_t cell_x = x >> 2;
+                        const std::int32_t cell_y = y >> 2;
+                        const std::int32_t cell_z = z >> 2;
+                        const std::uint64_t key = terrain::detail::hash64(world_id_ ^
+                            (static_cast<std::uint64_t>(
+                                static_cast<std::uint32_t>(cell_x)) << 44) ^
+                            (static_cast<std::uint64_t>(
+                                static_cast<std::uint32_t>(cell_z)) << 20) ^
+                            static_cast<std::uint64_t>(static_cast<std::uint32_t>(cell_y)));
+                        BiomeCellCache::Slot& slot = cells.slots[
+                            static_cast<std::size_t>(key) & (BiomeCellCache::kSlots - 1)];
                         ++biome_calls;
-                        const std::string* name = biome_name_at(x, y, z);
+                        if (slot.key == key) {
+                            return slot.biome;
+                        }
+                        const auto started = std::chrono::steady_clock::now();
+                        ++cell_calls;
+                        const ClimateSample climate = climate_sample(cell_x * 4, cell_z * 4);
+                        // A point of the deep rock falls outside every box of the table, whose
+                        // depth is the single value of a surface biome, so the gate reads the
+                        // entry the game's distance search names rather than a container.
+                        const std::string* name = settings_.climate().nearest(
+                            climate_point_at(cell_x * 4, cell_y * 4, cell_z * 4, climate));
                         const int result = name == nullptr ? -1 : ores_.biome_id(*name);
                         if (timed) {
+                            const auto done = std::chrono::steady_clock::now();
                             biome_ms += std::chrono::duration<double, std::milli>(
-                                std::chrono::steady_clock::now() - started).count();
+                                done - started).count();
                         }
+                        slot.key = key;
+                        slot.biome = result;
                         return result;
                     });
                 if (timed) {
-                    LOG_INFO(Chunk, "worldgen ores: {} biome lookups, {:.1f} ms in them",
-                        biome_calls, biome_ms);
+                    LOG_INFO(Chunk, "worldgen ores: {} biome lookups ({} cells), "
+                        "{:.1f} ms in them", biome_calls, cell_calls, biome_ms);
                 }
             }
 
@@ -840,7 +873,21 @@ namespace terila::world::worldgen {
             return ++counter;
         }
 
+        // How many graph evaluations and column tops this thread walked since the last stage
+        // mark. The stage log under TERILA_WORLDGEN_TIME reports both, so a stage that costs
+        // more than its work does can be told apart from one that simply asks for more.
+        static std::uint64_t& probe_samples() {
+            static thread_local std::uint64_t count = 0;
+            return count;
+        }
+
+        static std::uint64_t& probe_tops() {
+            static thread_local std::uint64_t count = 0;
+            return count;
+        }
+
         double sample_density(double x, double y, double z, EvalContext& context) const {
+            ++probe_samples();
             return settings_.density().sample(settings_.final_density(), x, y, z, context);
         }
 
@@ -1092,6 +1139,13 @@ namespace terila::world::worldgen {
             if (const DensityGrid* grid = cached_grid(x, z)) {
                 return grid->at(x, y, z);
             }
+            // A margin read of the chunk in flight - the light halo, the plant margin - has a
+            // neighbour grid of its own, and that grid blends the same eight corners this path
+            // would sample. Asking it keeps the halo from paying a graph evaluation for every
+            // corner of every block it walks.
+            if (generating_near(x >> 4, z >> 4)) {
+                return neighbour_grid(x >> 4, z >> 4)->at(x, y, z);
+            }
             const std::int32_t x0 = (x >> 2) << 2;
             const std::int32_t z0 = (z >> 2) << 2;
             const std::int32_t y0 = min_y_ + (((y - min_y_) >> 3) << 3);
@@ -1191,7 +1245,8 @@ namespace terila::world::worldgen {
             if (field == nullptr && generating_near(x >> 4, z >> 4)) {
                 field = neighbour_grid(x >> 4, z >> 4);
             }
-                        EvalContext& context = thread_context();
+            ++probe_tops();
+            EvalContext& context = thread_context();
             context.reset(cache_slots_);
             int start = world_top_ - 1;
             const DfPtr bounds = settings_.root("preliminary_surface_level");
@@ -1577,6 +1632,25 @@ namespace terila::world::worldgen {
             return cache;
         }
 
+        // The biome of one 4x4x4 cell, which is the resolution the game itself resolves
+        // biomes at. The ore pass tests a few thousand blocks of a chunk and most of them
+        // share a cell, so the depth walk behind a biome is paid once per cell.
+        struct BiomeCellCache {
+            static constexpr int kSlots = 2048;
+
+            struct Slot {
+                std::uint64_t key = ~0ull;
+                int biome = -1;
+            };
+
+            Slot slots[kSlots]{};
+        };
+
+        static BiomeCellCache& thread_biome_cells() {
+            static thread_local BiomeCellCache cache;
+            return cache;
+        }
+
         ClimateSample climate_sample(std::int32_t x, std::int32_t z) const {
             const std::uint64_t key = static_cast<std::uint64_t>(world_id_) *
                     0x9E3779B97F4A7C15ull ^
@@ -1635,10 +1709,10 @@ namespace terila::world::worldgen {
             return std::max(0, index);
         }
 
-        // The biome the climate point of this block names, before this checkout folds the name
-        // into its smaller table. The decoration pass asks this one: an ore vein is gated on the
-        // biome the game's own generation settings list it under, and underground that biome is
-        // not the one the surface column shows.
+        // The biome whose box holds the climate point of this block, before this checkout folds
+        // the name into its smaller table. Only a point inside one of the table's boxes is named
+        // here; the deep rock lies outside every box, because the table writes a surface biome's
+        // depth as one value, so a caller that needs a name down there asks `nearest`.
         const std::string* climate_name_at(std::int32_t x, int y, std::int32_t z,
             const ClimateSample& climate,
             std::array<double, 6>* point_out = nullptr) const {
@@ -1653,9 +1727,9 @@ namespace terila::world::worldgen {
         }
 
         // The climate point of one block: the column's climate plus the depth the density
-        // function reports at that height. The depth walk is the expensive half, and the ore
-        // pass asks for it at a distinct coordinate every time, so there is nothing to keep
-        // here: the climate of the column is the part that repeats.
+        // function reports at that height. The depth walk is the expensive half and every
+        // coordinate pays its own, so nothing is kept here: the ore pass keeps the whole answer
+        // of the 4x4x4 cell instead, and the climate of the column is the part that repeats.
         std::array<double, 6> climate_point_at(std::int32_t x, int y, std::int32_t z,
             const ClimateSample& climate) const {
             double depth = 0.0;

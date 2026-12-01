@@ -8,6 +8,7 @@
 
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
+#include "world/terrain_noise.hpp"
 #include "world/worldgen/structures/catalog.hpp"
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/site.hpp"
@@ -18,7 +19,9 @@
 #include "world/worldgen/structures/writer.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -173,14 +176,22 @@ namespace terila::world::worldgen {
             BiomeFn&& biome_of, Write&& write) const {
             int placed = 0;
             for (const Type& type : types) {
-                scan_sites(type.spread(), chunk_x, chunk_z, sea_level, surface, biome_of,
-                    [&](const SiteQuery& site) {
+                // A site only reaches the chunks its own pieces can put a block in, and most of
+                // the sites of the grid around a chunk are far outside that. Asking their
+                // ground and biome walks a density column each, so the reach is checked first.
+                const std::int32_t reach = type.reach_chunks();
+                scan_sites(type.spread(), chunk_x, chunk_z,
+                    [chunk_x, chunk_z, reach](std::int32_t site_x, std::int32_t site_z) {
+                        return std::abs(site_x - chunk_x) <= reach &&
+                            std::abs(site_z - chunk_z) <= reach;
+                    },
+                    sea_level, surface, biome_of, [&](const SiteQuery& site) {
                         if (!type.wants(site)) {
                             return;
                         }
                         // A large structure reaches into the chunks around the one it starts
                         // in, so it is only written for a chunk one of its pieces covers.
-                        const StructurePlan plan = type.plan(site);
+                        const StructurePlan& plan = cached_plan(type, site);
                         if (!plan_reaches_chunk(plan.pieces, chunk_x, chunk_z)) {
                             return;
                         }
@@ -194,16 +205,16 @@ namespace terila::world::worldgen {
         // Hands every site of the spread grid around this chunk to the structure type. A
         // template reaches at most a few chunks, so the neighbouring cells are the only ones
         // that can cover the chunk being generated.
-        template<class SurfaceFn, class BiomeFn, class Visit>
+        template<class ReachFn, class SurfaceFn, class BiomeFn, class Visit>
         void scan_sites(const StructureSpread& spread, std::int32_t chunk_x,
-            std::int32_t chunk_z, std::int32_t sea_level, SurfaceFn&& surface,
-            BiomeFn&& biome_of, Visit&& visit) const {
+            std::int32_t chunk_z, ReachFn&& in_reach, std::int32_t sea_level,
+            SurfaceFn&& surface, BiomeFn&& biome_of, Visit&& visit) const {
             const std::int32_t base_x = spread_cell(chunk_x, spread.spacing);
             const std::int32_t base_z = spread_cell(chunk_z, spread.spacing);
             for (std::int32_t gz = base_z - 2; gz <= base_z + 2; ++gz) {
                 for (std::int32_t gx = base_x - 2; gx <= base_x + 2; ++gx) {
                     const StructureSite site = spread_site(seed_, spread, gx, gz);
-                    if (!site.valid) {
+                    if (!site.valid || !in_reach(site.chunk_x, site.chunk_z)) {
                         continue;
                     }
                     SiteQuery query;
@@ -218,6 +229,58 @@ namespace terila::world::worldgen {
                     visit(query);
                 }
             }
+        }
+
+        // A plan is the same for every chunk its pieces reach, and assembling one walks the
+        // pools of the structure again; a village asks for its plan from the twenty odd chunks
+        // its pieces can touch. The cache is per thread and holds the plan itself, because the
+        // pieces of a plan point into the assembly it carries.
+        struct PlanCache {
+            // The working set is one plan per site of the four grid cells a chunk can see, per
+            // structure set: a few dozen entries, so eight times that is plenty.
+            static constexpr std::size_t kSlots = 256;
+
+            struct Slot {
+                const void* owner = nullptr;
+                const void* type = nullptr;
+                std::uint64_t seed = 0;
+                std::int32_t chunk_x = 0;
+                std::int32_t chunk_z = 0;
+                bool valid = false;
+                std::shared_ptr<const StructurePlan> plan;
+            };
+
+            Slot slots[kSlots]{};
+        };
+
+        static PlanCache& thread_plans() {
+            static thread_local PlanCache cache;
+            return cache;
+        }
+
+        template<class Type>
+        const StructurePlan& cached_plan(const Type& type, const SiteQuery& site) const {
+            const std::uint64_t key = terrain::detail::hash64(
+                static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&type)) ^
+                seed_ * 0x9E3779B97F4A7C15ull ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_x)) << 32) ^
+                static_cast<std::uint32_t>(site.chunk_z));
+            PlanCache& cache = thread_plans();
+            PlanCache::Slot& slot =
+                cache.slots[static_cast<std::size_t>(key) & (PlanCache::kSlots - 1)];
+            if (slot.valid && slot.owner == this && slot.type == &type &&
+                slot.seed == seed_ && slot.chunk_x == site.chunk_x &&
+                slot.chunk_z == site.chunk_z) {
+                return *slot.plan;
+            }
+            slot.owner = this;
+            slot.type = &type;
+            slot.seed = seed_;
+            slot.chunk_x = site.chunk_x;
+            slot.chunk_z = site.chunk_z;
+            slot.valid = true;
+            slot.plan = std::make_shared<const StructurePlan>(type.plan(site));
+            return *slot.plan;
         }
 
         std::uint64_t seed_ = 0;
