@@ -14,6 +14,9 @@ namespace terila::log {
         Error = 4,
         Critical = 5,
         Fatal = 6,
+        // Above every level, so a caller that wants no output at all says so with one value
+        // instead of juggling the scope mask; the test harness runs this way.
+        Off = 255,
     };
 
     enum class Scope : std::uint8_t {
@@ -80,6 +83,7 @@ namespace terila::log {
         case Level::Error:    return "ERROR";
         case Level::Critical: return "CRITICAL";
         case Level::Fatal:    return "FATAL";
+        case Level::Off:      return "OFF";
         }
         return "UNKNOWN";
     }
