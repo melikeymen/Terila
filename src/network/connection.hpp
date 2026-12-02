@@ -15,6 +15,7 @@
 #include "network/player_session.hpp"
 #include "protocol/block.hpp"
 #include "protocol/player_state.hpp"
+#include "world/advancements.hpp"
 #include "world/block_world.hpp"
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
@@ -192,6 +193,14 @@ namespace terila::network {
         // read or write.
         bool load_player_data();
         bool save_player() const;
+
+        // The advancement tree as this player sees it: every shown advancement, then the
+        // criteria he has already met. A login resets the client's copy, a change does not.
+        bool send_advancements(bool reset);
+        // A criterion an action just finished, sent as a one-advancement update.
+        void check_inventory_advancements();
+        // The tab the client says it opened, which is the only thing the seen packet carries.
+        void handle_seen_advancements(const std::vector<std::uint8_t>& payload);
         std::filesystem::path player_file() const;
         // The session as the player file keeps it, and the way a file is put back. The save and
         // the relog both go through these two, so the mapping a test checks is the one that
@@ -744,6 +753,8 @@ namespace terila::network {
         std::int32_t fire_state_ = -1;
         bool portal_ids_ready_ = false;
         std::unordered_map<std::int32_t, std::int32_t> creative_slots_;
+        terila::world::advancements::Progress advancement_progress_;
+        bool advancement_screen_seen_ = false;
     };
 
 } // namespace terila::network

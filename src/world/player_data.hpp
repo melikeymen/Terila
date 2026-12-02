@@ -34,6 +34,14 @@ namespace terila::world::players {
         item::Components components;
     };
 
+    // One finished criterion: the advancement it belongs to, the criterion's own name and
+    // the moment it was met, which is what the client prints beside a finished goal.
+    struct CriterionDone {
+        std::string advancement;
+        std::string criterion;
+        std::int64_t millis = 0;
+    };
+
     struct Profile {
         bool valid = false;
         // The dimension is the index of `DimensionKind`, so a file names one without the
@@ -58,6 +66,7 @@ namespace terila::world::players {
         float spawn_pitch = 0.0f;
         std::int32_t carried_slot = 0;
         std::array<Stack, kProfileSlots> slots{};
+        std::vector<CriterionDone> advancement_criteria;
     };
 
     namespace detail {
@@ -311,6 +320,24 @@ namespace terila::world::players {
                 profile.slots[static_cast<std::size_t>(slot)] = std::move(stack);
             }
         }
+
+        if (const auto* advancements = detail::member(*root, "Advancements");
+            advancements != nullptr && advancements->get_if<nbt::NbtList>() != nullptr) {
+            for (const auto& entry : *advancements->get_if<nbt::NbtList>()) {
+                const auto* record_map = entry.get_if<nbt::NbtCompound>();
+                if (record_map == nullptr) {
+                    continue;
+                }
+                CriterionDone record;
+                record.advancement = detail::text_of(detail::member(*record_map, "Advancement"));
+                record.criterion = detail::text_of(detail::member(*record_map, "Criterion"));
+                record.millis = detail::integer_of(detail::member(*record_map, "Time"), 0);
+                if (record.advancement.empty() || record.criterion.empty()) {
+                    continue;
+                }
+                profile.advancement_criteria.push_back(std::move(record));
+            }
+        }
         return profile;
     }
 
@@ -354,6 +381,16 @@ namespace terila::world::players {
             inventory.push_back(nbt::NbtValue(std::move(entry)));
         }
         root["Inventory"] = nbt::NbtValue(std::move(inventory));
+
+        nbt::NbtList criteria;
+        for (const auto& record : profile.advancement_criteria) {
+            nbt::NbtCompound entry;
+            entry["Advancement"] = nbt::NbtValue(record.advancement);
+            entry["Criterion"] = nbt::NbtValue(record.criterion);
+            entry["Time"] = nbt::NbtValue(record.millis);
+            criteria.push_back(nbt::NbtValue(std::move(entry)));
+        }
+        root["Advancements"] = nbt::NbtValue(std::move(criteria));
 
         const auto bytes = nbt::encode_nbt(nbt::NbtValue(std::move(root)));
         if (bytes.empty()) {

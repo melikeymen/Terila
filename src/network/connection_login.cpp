@@ -289,6 +289,11 @@ namespace terila::network {
                 }
             }
 
+            // The tree goes out before the player can look at it, and the inventory he joined
+            // with is checked once so a resumed player is credited for what he carries.
+            send_advancements(true);
+            check_inventory_advancements();
+
             state_ = State::Play;
             joined_ = true;
             {

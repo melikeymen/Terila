@@ -147,6 +147,10 @@ namespace terila::network {
             handle_container_click(payload);
             return;
         }
+        if (id == ids.play_seen_advancements) {
+            handle_seen_advancements(payload);
+            return;
+        }
         if (id == ids.play_container_close_serverbound) {
             const auto window = terila::protocol::read_varint(payload.data(), payload.size());
             if (window.has_value()) {

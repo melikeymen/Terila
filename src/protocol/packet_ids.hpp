@@ -91,6 +91,9 @@ namespace terila::protocol {
         std::int32_t play_commands = -1;
         std::int32_t play_command_suggestion = -1;
         std::int32_t play_command_suggestions = -1;
+        // Advancements: the tree on the way out, the tab the client opened on the way in.
+        std::int32_t play_update_advancements = -1;
+        std::int32_t play_seen_advancements = -1;
         std::int32_t play_set_held_slot = -1;
         std::int32_t play_set_entity_data = -1;
         std::int32_t play_take_item_entity = -1;

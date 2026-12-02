@@ -347,6 +347,21 @@ int main() {
     terila::data::load_entity_type_ids(data.entity_type_ids, "entities/minecraft.json");
     terila::data::load_entity_categories(data.entity_categories, "entities/minecraft.json");
     terila::data::load_item_ids(data.item_ids, "items/minecraft.json");
+    // The advancement tree is read after the item ids, because an icon is carried as an id
+    // and the pack names it.
+    {
+        std::string advancement_text;
+        std::string item_tags_text;
+        if (terila::data::input::read_text("advancements/minecraft.json", advancement_text) &&
+            terila::data::input::read_text("tags/items.json", item_tags_text)) {
+            data.advancements = std::make_shared<const terila::world::advancements::Tree>(
+                terila::world::advancements::Tree::load(advancement_text, item_tags_text,
+                    data.item_ids));
+        }
+        else {
+            LOG_WARN(Registry, "advancement data is missing; no tree is sent to a client");
+        }
+    }
     terila::data::load_data_component_ids(data.component_ids,
         "registries/dump/minecraft/data_component_type.json");
     terila::data::load_command_argument_types(data.command_argument_types,
