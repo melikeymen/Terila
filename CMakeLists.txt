@@ -430,7 +430,7 @@ add_executable(protocol_tests
     "tests/protocol/snbt_test.cpp"
     "tests/protocol/item_parser_test.cpp"
     "tests/protocol/input_store_test.cpp"
-    "src/item/components.cpp"
+    "tests/protocol/weather_sync_test.cpp"
     "src/item/item_parser.cpp"
     "src/commands/registry.cpp"
     "src/commands/commands/time.cpp"
@@ -440,17 +440,6 @@ add_executable(protocol_tests
     "src/commands/commands/teleport.cpp"
     "src/commands/commands/summon.cpp"
     "src/commands/commands/msg.cpp"
-    "src/commands/commands/kill.cpp"
-    "src/commands/commands/say.cpp"
-    "src/commands/commands/server_query.cpp"
-    "src/commands/commands/edit.cpp"
-    "src/commands/commands/world_state.cpp"
-    "src/commands/commands/damage.cpp"
-    "src/commands/commands/clone.cpp"
-    "src/commands/commands/spawn_commands.cpp"
-    "src/commands/commands/clear.cpp"
-    "src/commands/commands/server_control.cpp"
-    "src/commands/commands/weather.cpp"
     "src/commands/commands/kill.cpp"
     "src/commands/commands/say.cpp"
     "src/commands/commands/server_query.cpp"
@@ -509,6 +498,8 @@ add_executable(chunk_tests
     "tests/world/chunk_decoder_test.cpp"
     "tests/world/terrain_generator_test.cpp"
     "tests/world/player_data_test.cpp"
+    "tests/world/day_cycle_test.cpp"
+    "tests/world/java_random_test.cpp"
     "tests/world/chunk_encoder_test.cpp"
     "tests/world/light_engine_test.cpp"
     "tests/world/mob_test.cpp"
@@ -686,16 +677,150 @@ if(TERILA_BUILD_FUZZERS)
         "src/world/trf/trf_file.cpp"
         "src/world/trf/trf_header.cpp"
         "src/world/trf/trf_slot.cpp"
+        "src/world/trf/trf_lz4.cpp"
     )
     target_link_libraries(fuzz_trf_decode PRIVATE OpenSSL::Crypto)
 
     terila_add_fuzzer(fuzz_protocol "tests/fuzz/fuzz_protocol.cpp")
     terila_add_fuzzer(fuzz_chunk "tests/fuzz/fuzz_chunk.cpp")
+
+    # Every parser in one binary: the per-parser targets keep their corpora apart, and this
+    # one runs all of them over the same input for a single watch over the whole surface.
+    terila_add_fuzzer(all_fuzz
+        "tests/fuzz/fuzz_all.cpp"
+        "src/world/trf/trf_crc32c.cpp"
+        "src/world/trf/trf_sha256.cpp"
+        "src/world/trf/trf_file.cpp"
+        "src/world/trf/trf_header.cpp"
+        "src/world/trf/trf_slot.cpp"
+        "src/world/trf/trf_lz4.cpp"
+    )
+    target_link_libraries(all_fuzz PRIVATE OpenSSL::Crypto)
+
+    # Build every fuzzer at once when the compile is the only thing being checked.
+    add_custom_target(all_fuzz_targets
+        COMMENT "Building every libFuzzer target"
+        DEPENDS fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz)
 endif()
+
+# One binary over every suite: a single run covers the protocol, the world, NBT, the plugin
+# gate and the storage format, so a change that spans them cannot pass five separate programs
+# by accident. The per-suite targets stay, because a focused run still rebuilds far less.
+add_executable(all_tests
+    "tests/protocol/inbound_play_test.cpp"
+    "tests/protocol/version_test.cpp"
+    "tests/protocol/varint_test.cpp"
+    "tests/protocol/string_test.cpp"
+    "tests/protocol/packet_test.cpp"
+    "tests/protocol/handshake_test.cpp"
+    "tests/protocol/primitives_test.cpp"
+    "tests/protocol/status_test.cpp"
+    "tests/protocol/login_test.cpp"
+    "tests/protocol/uuid_test.cpp"
+    "tests/protocol/components_test.cpp"
+    "tests/protocol/chat_test.cpp"
+    "tests/protocol/entity_test.cpp"
+    "tests/protocol/player_state_test.cpp"
+    "tests/protocol/experience_test.cpp"
+    "tests/protocol/block_test.cpp"
+    "tests/protocol/player_info_test.cpp"
+    "tests/protocol/nbt_reader_test.cpp"
+    "tests/protocol/player_hub_test.cpp"
+    "tests/protocol/command_tree_test.cpp"
+    "tests/protocol/snbt_test.cpp"
+    "tests/protocol/item_parser_test.cpp"
+    "tests/protocol/input_store_test.cpp"
+    "tests/protocol/weather_sync_test.cpp"
+    "tests/async/task_test.cpp"
+    "tests/commands/selector_test.cpp"
+    "tests/commands/dispatch_test.cpp"
+    "tests/nbt/nbt_tests.cpp"
+    "tests/plugin/plugin_host_test.cpp"
+    "tests/world/block_break_test.cpp"
+    "tests/world/boat_test.cpp"
+    "tests/world/chunk_cache_test.cpp"
+    "tests/world/chunk_decoder_test.cpp"
+    "tests/world/chunk_encoder_test.cpp"
+    "tests/world/day_cycle_test.cpp"
+    "tests/world/dimension_generator_test.cpp"
+    "tests/world/experience_bottle_test.cpp"
+    "tests/world/falling_blocks_test.cpp"
+    "tests/world/fluid_flow_test.cpp"
+    "tests/world/fuzz_smoke_test.cpp"
+    "tests/world/java_random_test.cpp"
+    "tests/world/light_engine_test.cpp"
+    "tests/world/mob_test.cpp"
+    "tests/world/nether_portal_test.cpp"
+    "tests/world/player_data_test.cpp"
+    "tests/world/redstone_test.cpp"
+    "tests/world/relight_test.cpp"
+    "tests/world/structure_template_test.cpp"
+    "tests/world/terrain_generator_test.cpp"
+    "tests/world/trf_tests.cpp"
+    "tests/config/runtime_config_test.cpp"
+    "tests/fuzz/regression_tests.cpp"
+    "src/item/components.cpp"
+    "src/item/item_parser.cpp"
+    "src/commands/registry.cpp"
+    "src/commands/commands/time.cpp"
+    "src/commands/commands/give.cpp"
+    "src/commands/commands/execute.cpp"
+    "src/commands/commands/gamemode.cpp"
+    "src/commands/commands/teleport.cpp"
+    "src/commands/commands/summon.cpp"
+    "src/commands/commands/msg.cpp"
+    "src/commands/commands/kill.cpp"
+    "src/commands/commands/say.cpp"
+    "src/commands/commands/server_query.cpp"
+    "src/commands/commands/edit.cpp"
+    "src/commands/commands/world_state.cpp"
+    "src/commands/commands/damage.cpp"
+    "src/commands/commands/clone.cpp"
+    "src/commands/commands/spawn_commands.cpp"
+    "src/commands/commands/clear.cpp"
+    "src/commands/commands/server_control.cpp"
+    "src/commands/commands/weather.cpp"
+    "src/commands/commands/experience.cpp"
+    "src/data/input_store.cpp"
+    "src/config/runtime_config.cpp"
+    "src/world/chunk_jobs.cpp"
+    "src/world/worldgen/gpu/density_device.cpp"
+    "src/world/trf/trf_crc32c.cpp"
+    "src/world/trf/trf_sha256.cpp"
+    "src/world/trf/trf_file.cpp"
+    "src/world/trf/trf_header.cpp"
+    "src/world/trf/trf_slot.cpp"
+    "src/world/trf/trf_lz4.cpp"
+    "src/world/trf/trf_region.cpp"
+    "src/world/trf/trf_store.cpp"
+    "src/plugin/plugin_host.cpp"
+    "src/log/logger.cpp"
+)
+
+if(MSVC)
+    target_compile_options(all_tests PRIVATE /utf-8)
+endif()
+if(WIN32)
+    target_compile_definitions(all_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(all_tests PRIVATE -Wno-character-conversion)
+endif()
+target_include_directories(all_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${googletest_SOURCE_DIR}/googletest/include"
+)
+# The saved fuzz inputs are replayed from tests/fuzz/regressions, as in trf_tests.
+target_compile_definitions(all_tests PRIVATE
+    TERILA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+target_link_libraries(all_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
+    terila_asio OpenSSL::Crypto)
+terila_copy_runtime(all_tests)
 
 # The suites check behaviour, not the console: one harness turns the log filter off before
 # the first case runs, so a warning a case provokes on purpose cannot bury its result.
-foreach(test_target protocol_tests nbt_tests chunk_tests plugin_tests trf_tests)
+foreach(test_target protocol_tests nbt_tests chunk_tests plugin_tests trf_tests all_tests)
     target_sources(${test_target} PRIVATE "tests/support/quiet_logging.cpp")
 endforeach()
 

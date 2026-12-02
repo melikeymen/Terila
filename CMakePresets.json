@@ -126,27 +126,27 @@
     {
       "name": "x64-fuzz",
       "configurePreset": "x64-fuzz",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk" ]
+      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
     },
     {
       "name": "x64-fuzz-asan",
       "configurePreset": "x64-fuzz-asan",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk" ]
+      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
     },
     {
       "name": "x64-fuzz-tsan",
       "configurePreset": "x64-fuzz-tsan",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk" ]
+      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
     },
     {
       "name": "x64-fuzz-ubsan",
       "configurePreset": "x64-fuzz-ubsan",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk" ]
+      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
     },
     {
       "name": "x64-fuzz-nosan",
       "configurePreset": "x64-fuzz-nosan",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk" ]
+      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
     }
   ]
 }
