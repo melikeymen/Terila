@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
+#include "network/player_session.hpp"
 #include "world/player_data.hpp"
 
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 
 namespace {
 
@@ -129,4 +131,142 @@ TEST(PlayerDataTest, AMissingOrForeignFileAnswersNothing) {
     }
     EXPECT_FALSE(players::read_profile(foreign).has_value());
     std::filesystem::remove(foreign, ignored);
+}
+
+// The registry the session is written against: one id per item, which is all the mapping
+// needs to turn a stack into a name and back.
+namespace {
+
+    const std::unordered_map<std::string, std::int32_t>& test_items() {
+        static const std::unordered_map<std::string, std::int32_t> items{
+            { "minecraft:diamond_sword", 44 },
+            { "minecraft:stone", 1 },
+            { "minecraft:bread", 9 },
+        };
+        return items;
+    }
+
+    // What the connection held when it wrote the file: every field a relog has to put back.
+    terila::network::PlayerSession saved_session() {
+        terila::network::PlayerSession session;
+        session.dimension = 2;
+        session.x = 1234.5;
+        session.y = 71.25;
+        session.z = -987.75;
+        session.yaw = 91.5f;
+        session.pitch = -12.25f;
+        session.health = 13.5f;
+        session.food = 17;
+        session.saturation = 2.5f;
+        session.experience_points = 431;
+        session.experience_level = 12;
+        session.gamemode = 1;
+        session.spawn_x = -32;
+        session.spawn_y = 64;
+        session.spawn_z = 48;
+        session.spawn_exact = true;
+        session.spawn_yaw = 45.0f;
+        session.spawn_pitch = -5.0f;
+        session.carried_slot = 3;
+
+        auto& sword = session.slots[9];
+        sword.item_id = 44;
+        sword.count = 1;
+        sword.has_components = true;
+        sword.components.enchantments.push_back({ "minecraft:sharpness", 5 });
+        sword.components.enchantments_present = true;
+        sword.components.custom_name = "Oathkeeper";
+        sword.components.damage = 12;
+
+        session.slots[20].item_id = 1;
+        session.slots[20].count = 64;
+
+        session.slots[30].item_id = 9;
+        session.slots[30].count = 5;
+        return session;
+    }
+
+} // namespace
+
+// A relog is the file the old session wrote, read back into the state the new one joins with.
+// This drives the same two functions the connection calls, so the mapping under test is the
+// one that runs.
+TEST(PlayerSessionTest, ARejoinRestoresTheSessionTheFileHeld) {
+    const auto file = std::filesystem::temp_directory_path() / "terila_player_session.dat";
+    std::error_code ignored;
+    std::filesystem::remove(file, ignored);
+
+    const auto before = saved_session();
+    ASSERT_TRUE(players::write_profile(file, terila::network::profile_of(before, test_items())));
+
+    const auto profile = players::read_profile(file);
+    ASSERT_TRUE(profile.has_value());
+    const auto after = terila::network::session_of(*profile, test_items());
+
+    EXPECT_EQ(after.dimension, before.dimension);
+    EXPECT_DOUBLE_EQ(after.x, before.x);
+    EXPECT_DOUBLE_EQ(after.y, before.y);
+    EXPECT_DOUBLE_EQ(after.z, before.z);
+    EXPECT_FLOAT_EQ(after.yaw, before.yaw);
+    EXPECT_FLOAT_EQ(after.pitch, before.pitch);
+    EXPECT_FLOAT_EQ(after.health, before.health);
+    EXPECT_EQ(after.food, before.food);
+    EXPECT_FLOAT_EQ(after.saturation, before.saturation);
+    EXPECT_EQ(after.experience_points, before.experience_points);
+    EXPECT_EQ(after.experience_level, before.experience_level);
+    EXPECT_EQ(after.gamemode, before.gamemode);
+    EXPECT_EQ(after.spawn_x, before.spawn_x);
+    EXPECT_EQ(after.spawn_y, before.spawn_y);
+    EXPECT_EQ(after.spawn_z, before.spawn_z);
+    EXPECT_EQ(after.spawn_exact, before.spawn_exact);
+    EXPECT_FLOAT_EQ(after.spawn_yaw, before.spawn_yaw);
+    EXPECT_FLOAT_EQ(after.spawn_pitch, before.spawn_pitch);
+    EXPECT_EQ(after.carried_slot, before.carried_slot);
+
+    // The window comes back slot for slot, components included.
+    EXPECT_EQ(after.slots[9].item_id, 44);
+    EXPECT_EQ(after.slots[9].count, 1);
+    ASSERT_TRUE(after.slots[9].has_components);
+    ASSERT_EQ(after.slots[9].components.enchantments.size(), 1u);
+    EXPECT_EQ(after.slots[9].components.enchantments[0].id, "minecraft:sharpness");
+    EXPECT_EQ(after.slots[9].components.enchantments[0].level, 5);
+    EXPECT_TRUE(after.slots[9].components.enchantments_present);
+    EXPECT_EQ(after.slots[9].components.custom_name, "Oathkeeper");
+    ASSERT_TRUE(after.slots[9].components.damage.has_value());
+    EXPECT_EQ(*after.slots[9].components.damage, 12);
+
+    EXPECT_EQ(after.slots[20].item_id, 1);
+    EXPECT_EQ(after.slots[20].count, 64);
+    EXPECT_FALSE(after.slots[20].has_components);
+    EXPECT_EQ(after.slots[30].item_id, 9);
+    EXPECT_EQ(after.slots[30].count, 5);
+    // The slots the session left empty stay empty instead of coming back as a stale stack.
+    EXPECT_EQ(after.slots[0].item_id, 0);
+    EXPECT_EQ(after.slots[0].count, 0);
+
+    std::filesystem::remove(file, ignored);
+}
+
+TEST(PlayerSessionTest, AnItemThisBuildCannotNameLeavesItsSlotEmpty) {
+    auto session = saved_session();
+    // An id the registry no longer carries has no name to write, and a name the registry does
+    // not know has no id to restore; neither may put a stack nothing can render in the window.
+    session.slots[5].item_id = 4242;
+    session.slots[5].count = 3;
+
+    auto profile = terila::network::profile_of(session, test_items());
+    EXPECT_TRUE(profile.slots[5].item.empty());
+    profile.slots[6].item = "minecraft:removed_mod_item";
+    profile.slots[6].count = 1;
+
+    const auto restored = terila::network::session_of(profile, test_items());
+    EXPECT_EQ(restored.slots[5].item_id, 0);
+    EXPECT_EQ(restored.slots[6].item_id, 0);
+    // A stack larger than a slot is cut back instead of overflowing the window.
+    profile.slots[7].item = "minecraft:stone";
+    profile.slots[7].count = 999;
+    EXPECT_EQ(terila::network::session_of(profile, test_items()).slots[7].count, 64);
+    // A held slot outside the hotbar is pulled back into it.
+    profile.carried_slot = 35;
+    EXPECT_EQ(terila::network::session_of(profile, test_items()).carried_slot, 8);
 }

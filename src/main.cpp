@@ -1070,6 +1070,10 @@ int main() {
     int falling_dirty_ticks = 0;
     // Ticks left before the next natural spawn cycle; see the tick loop below.
     int spawn_cooldown = 0;
+    // Ticks left before the next write of every player file. A session that ends in a crash or
+    // a power cut then costs at most this much play instead of the whole session.
+    constexpr int kAutosaveTicks = 60 * 20;
+    int autosave_cooldown = kAutosaveTicks;
     falling.set_change_sink([&](const terila::world::BlockPos& pos, std::int32_t state) {
         for (const auto& player : players) {
             if (const auto conn = player.lock()) {
@@ -1331,6 +1335,26 @@ int main() {
                 else {
                     it = players.erase(it);
                 }
+            }
+
+            // The player files are small and the io thread is already writing chunk columns,
+            // so one autosave a minute is cheap enough to be worth the data it keeps.
+            if (autosave_cooldown == 0) {
+                autosave_cooldown = kAutosaveTicks;
+                std::size_t autosaved = 0;
+                for (const auto& player : players) {
+                    if (const auto conn = player.lock()) {
+                        if (conn->joined() && conn->save_player()) {
+                            ++autosaved;
+                        }
+                    }
+                }
+                if (autosaved > 0) {
+                    LOG_DEBUG(Network, "autosaved {} player files", autosaved);
+                }
+            }
+            else {
+                --autosave_cooldown;
             }
 
             schedule_tick();

@@ -50,6 +50,7 @@ namespace terila::protocol {
         std::int32_t play_keep_alive_serverbound = -1;
         std::int32_t play_move_player_pos = -1;
         std::int32_t play_move_player_pos_rot = -1;
+        std::int32_t play_move_player_rot = -1;
         std::int32_t play_attack = -1;
         std::int32_t play_player_action = -1;
         std::int32_t play_use_item_on = -1;

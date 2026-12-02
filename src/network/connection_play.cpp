@@ -24,6 +24,19 @@ namespace terila::network {
         constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
         constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
 
+        // The angle fields of a movement packet are big endian float32s, which the protocol
+        // reader has no variant for.
+        float angle_at(const std::uint8_t* payload, std::size_t offset) {
+            const std::uint32_t bits =
+                (static_cast<std::uint32_t>(payload[offset + 0]) << 24) |
+                (static_cast<std::uint32_t>(payload[offset + 1]) << 16) |
+                (static_cast<std::uint32_t>(payload[offset + 2]) << 8) |
+                static_cast<std::uint32_t>(payload[offset + 3]);
+            float value = 0.0f;
+            std::memcpy(&value, &bits, sizeof(value));
+            return value;
+        }
+
     } // namespace
 
     // F3+F4 asks the server for a gamemode; the answer is the game event that carries
@@ -287,6 +300,20 @@ namespace terila::network {
             mobs_.damage(target->value, kPlayerAttackDamage, away);
             return;
         }
+        // A client that only turns sends no position; the rotation is what the other players
+        // are shown and what a relog puts back, so it is kept like the one that arrives with
+        // a move.
+        if (id == ids.play_move_player_rot) {
+            if (payload.size() >= 8) {
+                yaw_ = angle_at(payload.data(), 0);
+                pitch_ = angle_at(payload.data(), 4);
+                if (hub_) {
+                    hub_->move(entity_id_,
+                        PlayerHub::Position{ player_x_, player_y_, player_z_, yaw_, pitch_, dimension_ });
+                }
+            }
+            return;
+        }
         if (id == ids.play_move_player_pos || id == ids.play_move_player_pos_rot) {
             const auto x = terila::protocol::read_double(payload.data(), payload.size(), 0);
             const auto y = terila::protocol::read_double(payload.data(), payload.size(), 8);
@@ -298,18 +325,8 @@ namespace terila::network {
                 LOG_TRACE(Network, "player moved to ({:.2f}, {:.2f}, {:.2f})", *x, *y, *z);
                 update_player_chunk(*x, *z);
                 if (id == ids.play_move_player_pos_rot && payload.size() >= 32) {
-                    const auto read_angle = [&payload](std::size_t offset) {
-                        const std::uint32_t bits =
-                            (static_cast<std::uint32_t>(payload[offset + 0]) << 24) |
-                            (static_cast<std::uint32_t>(payload[offset + 1]) << 16) |
-                            (static_cast<std::uint32_t>(payload[offset + 2]) << 8) |
-                            static_cast<std::uint32_t>(payload[offset + 3]);
-                        float value = 0.0f;
-                        std::memcpy(&value, &bits, sizeof(value));
-                        return value;
-                    };
-                    yaw_ = read_angle(24);
-                    pitch_ = read_angle(28);
+                    yaw_ = angle_at(payload.data(), 24);
+                    pitch_ = angle_at(payload.data(), 28);
                 }
                 if (hub_) {
                     hub_->move(entity_id_,
