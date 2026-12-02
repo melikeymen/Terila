@@ -693,6 +693,12 @@ if(TERILA_BUILD_FUZZERS)
     terila_add_fuzzer(fuzz_chunk "tests/fuzz/fuzz_chunk.cpp")
 endif()
 
+# The suites check behaviour, not the console: one harness turns the log filter off before
+# the first case runs, so a warning a case provokes on purpose cannot bury its result.
+foreach(test_target protocol_tests nbt_tests chunk_tests plugin_tests trf_tests)
+    target_sources(${test_target} PRIVATE "tests/support/quiet_logging.cpp")
+endforeach()
+
 enable_testing()
 add_test(NAME protocol_tests COMMAND protocol_tests)
 add_test(NAME nbt_tests COMMAND nbt_tests)
