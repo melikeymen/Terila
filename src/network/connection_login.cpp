@@ -367,6 +367,15 @@ namespace terila::network {
                     }
                     return false;
                 });
+                // /advancement from anybody's connection lands here when the target is this
+                // player: the progress and the client behind it are this connection's.
+                hub_->set_advancement_setter(entity_id_, [weak_self](
+                    std::string_view advancement, std::string_view criterion, bool grant) {
+                    if (const auto connection = weak_self.lock()) {
+                        return connection->apply_advancement(advancement, criterion, grant);
+                    }
+                    return false;
+                });
                 // Mob hits arrive from the mob manager through the hub: it knows the entity
                 // ids, this connection owns the health behind one of them.
                 hub_->set_damager(entity_id_, [weak_self](float amount, const std::string& cause) {

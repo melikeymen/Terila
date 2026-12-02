@@ -201,6 +201,13 @@ namespace terila::network {
         void check_inventory_advancements();
         // The tab the client says it opened, which is the only thing the seen packet carries.
         void handle_seen_advancements(const std::vector<std::uint8_t>& payload);
+        // The client's copy of one advancement after a criterion moved, so a command does
+        // not have to re-send the tree.
+        void send_advancement_state(std::string_view advancement);
+        // /advancement: one criterion, or every criterion when the name is empty. False when
+        // the advancement is unknown or nothing changed.
+        bool apply_advancement(std::string_view advancement, std::string_view criterion,
+            bool grant);
         std::filesystem::path player_file() const;
         // The session as the player file keeps it, and the way a file is put back. The save and
         // the relog both go through these two, so the mapping a test checks is the one that

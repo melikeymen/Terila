@@ -55,6 +55,22 @@ namespace terila::commands {
         }
         virtual bool set_gamemode(std::int32_t entity, int mode) = 0;
         virtual int gamemode(std::int32_t entity) const = 0;
+        // True when the advancement exists in the pack this server runs, so a line can tell
+        // a typo from an advancement that simply changed nothing.
+        virtual bool advancement_known(std::string_view advancement) const {
+            (void)advancement;
+            return false;
+        }
+        // Changes one criterion, or every criterion when the name is empty. False when
+        // nothing moved: the criterion was already there, or already gone.
+        virtual bool set_advancement(std::int32_t entity, std::string_view advancement,
+            std::string_view criterion, bool grant) {
+            (void)entity;
+            (void)advancement;
+            (void)criterion;
+            (void)grant;
+            return false;
+        }
         // False when the type has no entity behind it in this build.
         virtual bool summon(std::string_view type, double x, double y, double z) = 0;
         virtual bool summonable(std::string_view type) const = 0;

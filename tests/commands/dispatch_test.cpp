@@ -47,6 +47,7 @@ namespace {
         std::vector<std::pair<std::int32_t, int>> modes;
         std::vector<std::string> summons;
         std::vector<std::string> messages;
+        std::vector<std::tuple<std::int32_t, std::string, std::string, bool>> advancements;
         std::int64_t clock = 0;
         std::int64_t day = 0;
         bool is_night = false;
@@ -221,6 +222,18 @@ namespace {
         void set_time(std::int64_t ticks) override { day = ticks; }
         void add_time(std::int64_t ticks) override { day += ticks; }
         void sync_time() override { ++syncs; }
+
+        bool advancement_known(std::string_view advancement) const override {
+            return advancement == "minecraft:story/root" ||
+                advancement == "minecraft:story/mine_stone";
+        }
+
+        bool set_advancement(std::int32_t entity, std::string_view advancement,
+            std::string_view criterion, bool grant) override {
+            advancements.emplace_back(entity, std::string(advancement),
+                std::string(criterion), grant);
+            return true;
+        }
     };
 
     struct Harness {
@@ -1058,4 +1071,51 @@ TEST(CommandDispatchTest, ExecuteIfReportsATestItCannotRun) {
     EXPECT_NE(harness.replies.front().find("Unsupported execute test"),
         std::string::npos);
     EXPECT_TRUE(harness.game.broadcasts.empty());
+}
+
+TEST(CommandDispatchTest, AdvancementGrantsACriterionToEveryTarget) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin,
+        "advancement grant @a minecraft:story/root crafting_table", scope);
+
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.count, 2);
+    ASSERT_EQ(harness.game.advancements.size(), 2u);
+    EXPECT_EQ(std::get<0>(harness.game.advancements[0]), 1);
+    EXPECT_EQ(std::get<1>(harness.game.advancements[0]), "minecraft:story/root");
+    EXPECT_EQ(std::get<2>(harness.game.advancements[0]), "crafting_table");
+    EXPECT_TRUE(std::get<3>(harness.game.advancements[0]));
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Granted minecraft:story/root "
+        "(crafting_table) to Alex"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, AdvancementWithoutACriterionNamesTheWholeOne) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    ASSERT_TRUE(harness.registry.run(origin,
+        "advancement revoke Steve minecraft:story/mine_stone", scope).ok);
+    ASSERT_EQ(harness.game.advancements.size(), 1u);
+    EXPECT_EQ(std::get<0>(harness.game.advancements[0]), 2);
+    EXPECT_TRUE(std::get<2>(harness.game.advancements[0]).empty());
+    EXPECT_FALSE(std::get<3>(harness.game.advancements[0]));
+}
+
+TEST(CommandDispatchTest, AnUnknownAdvancementIsReportedInsteadOfRun) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin,
+        "advancement grant Alex minecraft:story/nonexistent", scope);
+
+    EXPECT_FALSE(result.ok);
+    EXPECT_TRUE(harness.game.advancements.empty());
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("Unknown advancement"), std::string::npos);
 }

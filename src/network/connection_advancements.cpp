@@ -132,6 +132,77 @@ namespace terila::network {
         }
     }
 
+    void Connection::send_advancement_state(std::string_view advancement) {
+        if (data_.advancements == nullptr) {
+            return;
+        }
+        const auto* known = data_.advancements->find(advancement);
+        if (known == nullptr || !known->display.has_value()) {
+            return;
+        }
+
+        // The client replaces the whole progress of the advancement, so every criterion
+        // that is still done is written, in the order the tree lists them.
+        const auto done = advancement_progress_.of(advancement);
+        protocol::AdvancementProgressWire entry;
+        entry.id = known->id;
+        for (const auto& criterion : known->criteria) {
+            const auto found = done.find(criterion.name);
+            if (found != done.end()) {
+                entry.criteria.emplace_back(found->first, found->second);
+            }
+        }
+
+        std::vector<std::uint8_t> out;
+        if (protocol::write_update_advancements(out, false, {}, {}, { entry }, true)) {
+            send(std::move(out));
+        }
+    }
+
+    bool Connection::apply_advancement(std::string_view advancement, std::string_view criterion,
+        bool grant) {
+        if (data_.advancements == nullptr) {
+            return false;
+        }
+        const auto* known = data_.advancements->find(advancement);
+        if (known == nullptr) {
+            return false;
+        }
+
+        const auto now = now_millis();
+        bool changed = false;
+        if (criterion.empty()) {
+            for (const auto& step : known->criteria) {
+                const bool moved = grant
+                    ? advancement_progress_.grant(known->id, step.name, now)
+                    : advancement_progress_.revoke(known->id, step.name);
+                changed = changed || moved;
+            }
+        }
+        else {
+            bool exists = false;
+            for (const auto& step : known->criteria) {
+                if (step.name == criterion) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                return false;
+            }
+            changed = grant ? advancement_progress_.grant(known->id, criterion, now)
+                            : advancement_progress_.revoke(known->id, criterion);
+        }
+
+        if (!changed) {
+            return false;
+        }
+        send_advancement_state(known->id);
+        LOG_DEBUG(Network, "{}: {} {} for {}", username_, grant ? "granted" : "revoked",
+            advancement, criterion.empty() ? "every criterion" : criterion);
+        return true;
+    }
+
     void Connection::handle_seen_advancements(const std::vector<std::uint8_t>& payload) {
         const auto seen = protocol::read_seen_advancements(payload);
         if (!seen.has_value()) {
