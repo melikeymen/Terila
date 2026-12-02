@@ -110,6 +110,7 @@ namespace terila::protocol {
         set(ids.play_keep_alive_serverbound, find("play", "serverbound", "minecraft:keep_alive"), "play_keep_alive_serverbound");
         set(ids.play_move_player_pos, find("play", "serverbound", "minecraft:move_player_pos"), "play_move_player_pos");
         set(ids.play_move_player_pos_rot, find("play", "serverbound", "minecraft:move_player_pos_rot"), "play_move_player_pos_rot");
+        set(ids.play_move_player_rot, find("play", "serverbound", "minecraft:move_player_rot"), "play_move_player_rot");
         set(ids.play_attack, find("play", "serverbound", "minecraft:attack"), "play_attack");
         set(ids.play_player_action, find("play", "serverbound", "minecraft:player_action"), "play_player_action");
         set(ids.play_use_item_on, find("play", "serverbound", "minecraft:use_item_on"), "play_use_item_on");

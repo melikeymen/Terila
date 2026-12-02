@@ -12,6 +12,7 @@
 #include "item/components.hpp"
 #include "log/logger.hpp"
 #include "network/player_hub.hpp"
+#include "network/player_session.hpp"
 #include "protocol/block.hpp"
 #include "protocol/player_state.hpp"
 #include "world/block_world.hpp"
@@ -192,6 +193,11 @@ namespace terila::network {
         bool load_player_data();
         bool save_player() const;
         std::filesystem::path player_file() const;
+        // The session as the player file keeps it, and the way a file is put back. The save and
+        // the relog both go through these two, so the mapping a test checks is the one that
+        // runs; false when the saved dimension cannot be opened, and the caller joins fresh.
+        PlayerSession capture_session() const;
+        bool apply_session(const PlayerSession& session);
         // True once a saved profile put this session back where it left off.
         bool resumed() const noexcept { return resumed_; }
 
