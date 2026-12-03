@@ -176,9 +176,14 @@ namespace terila::network {
         // The redstone overlay is the overworld's, so an edit in another dimension must not
         // queue cells at the same coordinates that belong to the overworld.
         void notify_redstone(const terila::world::BlockPos& pos) {
-            if (dimension_ == terila::world::DimensionKind::Overworld) {
+            if (simulates_here()) {
                 redstone_.block_changed(pos);
             }
+        }
+        // Falling blocks, fluids and redstone all read their surroundings from the overworld
+        // column, so an edit anywhere else would schedule a change in the overworld.
+        bool simulates_here() const {
+            return dimension_ == terila::world::DimensionKind::Overworld;
         }
         void persist_chunk_edits(std::int32_t cx, std::int32_t cz);
         // /save-all: writes every column this player's dimension edited in memory, then the

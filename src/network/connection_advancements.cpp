@@ -88,11 +88,26 @@ namespace terila::network {
         }
 
         std::vector<terila::world::advancements::InventoryItem> items;
-        for (const auto& slot : inventory_) {
-            if (slot.item_id == 0 || slot.count <= 0) {
-                continue;
+        // An open window keeps the player's own stacks in its own copy, so a crafted or
+        // smelted item sits there and nowhere else until the window closes. Reading that
+        // copy is what lets such an item finish a criterion at once.
+        const auto collect = [&items, this](std::int32_t item_id, std::int32_t count) {
+            if (item_id == 0 || count <= 0) {
+                return;
             }
-            items.push_back({ data_.advancements->item_name(slot.item_id), slot.count });
+            items.push_back({ data_.advancements->item_name(item_id), count });
+        };
+        if (menu_open_) {
+            const std::int32_t offset = menu_player_offset();
+            for (std::int32_t index = offset; index < offset + kInventorySlots; ++index) {
+                const auto& slot = menu_slots_[static_cast<std::size_t>(index)];
+                collect(slot.item_id, slot.count);
+            }
+        }
+        else {
+            for (const auto& slot : inventory_) {
+                collect(slot.item_id, slot.count);
+            }
         }
         if (items.empty()) {
             return;

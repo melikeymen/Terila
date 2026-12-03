@@ -1091,7 +1091,10 @@ int main() {
     int autosave_cooldown = kAutosaveTicks;
     falling.set_change_sink([&](const terila::world::BlockPos& pos, std::int32_t state) {
         for (const auto& player : players) {
-            if (const auto conn = player.lock()) {
+            const auto conn = player.lock();
+            // These simulations run on the overworld's cells, so a player in another
+            // dimension would be shown a block that is not in the world he stands in.
+            if (conn && conn->simulates_here()) {
                 conn->send_world_block(pos, state);
             }
         }
@@ -1101,7 +1104,8 @@ int main() {
 
     fluids.set_change_sink([&](const terila::world::BlockPos& pos, std::int32_t state) {
         for (const auto& player : players) {
-            if (const auto conn = player.lock()) {
+            const auto conn = player.lock();
+            if (conn && conn->simulates_here()) {
                 conn->send_world_block(pos, state);
             }
         }
@@ -1111,7 +1115,8 @@ int main() {
 
     redstone.set_change_sink([&](const terila::world::BlockPos& pos, std::int32_t state) {
         for (const auto& player : players) {
-            if (const auto conn = player.lock()) {
+            const auto conn = player.lock();
+            if (conn && conn->simulates_here()) {
                 conn->send_world_block(pos, state);
             }
         }
@@ -1322,15 +1327,20 @@ int main() {
                 if ((falling.pending() == 0 && fluids.pending() == 0 &&
                         redstone.pending() == 0) ||
                     falling_dirty_ticks >= 20) {
+                    // The keys belong to the overworld, so only a connection standing
+                    // there can write them; one in another dimension would address its own
+                    // region store with overworld coordinates.
                     for (const auto& player : players) {
-                        if (const auto conn = player.lock()) {
-                            for (const auto chunk : falling_dirty_chunks) {
-                                conn->persist_chunk_edits(
-                                    static_cast<std::int32_t>(chunk >> 32),
-                                    static_cast<std::int32_t>(chunk & 0xFFFFFFFFu));
-                            }
-                            break;
+                        const auto conn = player.lock();
+                        if (!conn || !conn->simulates_here()) {
+                            continue;
                         }
+                        for (const auto chunk : falling_dirty_chunks) {
+                            conn->persist_chunk_edits(
+                                static_cast<std::int32_t>(chunk >> 32),
+                                static_cast<std::int32_t>(chunk & 0xFFFFFFFFu));
+                        }
+                        break;
                     }
                     falling_dirty_chunks.clear();
                     falling_dirty_ticks = 0;

@@ -755,6 +755,7 @@ add_executable(all_tests
     "tests/world/fluid_flow_test.cpp"
     "tests/world/fuzz_smoke_test.cpp"
     "tests/world/advancements_test.cpp"
+    "src/world/advancements.cpp"
     "tests/world/java_random_test.cpp"
     "tests/world/light_engine_test.cpp"
     "tests/world/mob_test.cpp"
