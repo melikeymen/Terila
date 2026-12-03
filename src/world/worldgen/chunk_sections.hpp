@@ -5,6 +5,7 @@
 // block array, so this file only decides how to store what is already there.
 
 #include "world/chunk.hpp"
+#include "world/simd.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -23,35 +24,35 @@ namespace terila::world::worldgen {
             ChunkSection& section = chunk.sections[static_cast<std::size_t>(sy)];
             std::vector<std::int32_t> palette;
             std::vector<std::int32_t> indices(4096, 0);
-            std::int32_t last_state = -1;
-            std::int32_t last_index = 0;
-            int non_air = 0;
-            int fluids = 0;
+            const std::int32_t* source = blocks.data() + static_cast<std::size_t>(sy) * 4096;
 
-            // One pass over the section: the palette is grown as states appear, and the index
-            // of the previous block is reused while the state does not change, which is what
-            // makes open air and solid ground cheap.
+            // The palette keeps the order the states first appear in, so the packed indices
+            // and the client's lookup address the same list. The run test keeps this pass at
+            // one comparison per run instead of one palette walk per block.
+            std::int32_t last_state = -1;
             for (int i = 0; i < 4096; ++i) {
-                const std::int32_t state = blocks[static_cast<std::size_t>(sy) * 4096 +
-                    static_cast<std::size_t>(i)];
-                if (state != last_state) {
-                    std::int32_t found = -1;
-                    for (std::size_t k = 0; k < palette.size(); ++k) {
-                        if (palette[k] == state) {
-                            found = static_cast<std::int32_t>(k);
-                            break;
-                        }
-                    }
-                    if (found < 0) {
-                        found = static_cast<std::int32_t>(palette.size());
-                        palette.push_back(state);
-                    }
-                    last_state = state;
-                    last_index = found;
+                const std::int32_t state = source[i];
+                if (state == last_state) {
+                    continue;
                 }
-                indices[static_cast<std::size_t>(i)] = last_index;
-                if (state != air) ++non_air;
-                if (state == water) ++fluids;
+                last_state = state;
+                bool known = false;
+                for (std::size_t k = 0; k < palette.size(); ++k) {
+                    if (palette[k] == state) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) {
+                    palette.push_back(state);
+                }
+            }
+
+            const int non_air = 4096 - simd::count_equal(source, 4096, air);
+            const int fluids = simd::count_equal(source, 4096, water);
+            if (palette.size() > 1) {
+                simd::map_palette(source, 4096, palette.data(),
+                    static_cast<int>(palette.size()), indices.data());
             }
 
             section.block_count = static_cast<std::uint16_t>(non_air);
