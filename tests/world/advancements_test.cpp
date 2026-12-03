@@ -321,6 +321,80 @@ TEST(AdvancementsTest, UpdatePacketCarriesTheTreeTheProgressAndTheFlag) {
     EXPECT_EQ(cursor.at, packet->payload.size());
 }
 
+TEST(AdvancementsTest, DisplayCarriesItsIconPatchAsTwoCounts) {
+    terila::protocol::packet_ids().play_update_advancements = 0x5B;
+
+    terila::protocol::AdvancementWire advancement;
+    advancement.id = "minecraft:story/root";
+    advancement.requirements = { { "crafting_table" } };
+    advancement.telemetry = false;
+    advancement.x = 1.0f;
+    advancement.y = -1.0f;
+
+    terila::protocol::AdvancementDisplayWire display;
+    display.title = terila::world::advancements::component_nbt(R"({"text":"Minecraft"})");
+    display.description = terila::world::advancements::component_nbt(
+        R"({"text":"The heart and story of the game"})");
+    display.icon_item = 405;
+    display.icon_count = 1;
+    display.frame = 0;
+    display.toast = false;
+    display.hidden = false;
+    display.background = "minecraft:gui/advancements/backgrounds/stone";
+    advancement.display = display;
+
+    // A second advancement without a display follows, so the cursor has to land on its id
+    // exactly: one byte too few or too many in the first one shows up here.
+    terila::protocol::AdvancementWire child;
+    child.id = "minecraft:story/mine_stone";
+    child.parent = "minecraft:story/root";
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_update_advancements(out, true, { advancement, child },
+        {}, {}, true));
+
+    const auto packet = terila::protocol::read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->id, 0x5B);
+
+    Cursor cursor{ packet->payload };
+    EXPECT_EQ(cursor.byte(), 1);
+    EXPECT_EQ(cursor.varint(), 2);
+    EXPECT_EQ(cursor.string(), "minecraft:story/root");
+    EXPECT_EQ(cursor.byte(), 0);              // no parent
+    EXPECT_EQ(cursor.byte(), 1);              // a display follows
+    cursor.at += display.title.size();
+    cursor.at += display.description.size();
+    EXPECT_EQ(cursor.varint(), 405);          // the icon item
+    EXPECT_EQ(cursor.varint(), 1);            // its count
+    EXPECT_EQ(cursor.varint(), 0);            // components added
+    EXPECT_EQ(cursor.varint(), 0);            // components removed
+    EXPECT_EQ(cursor.varint(), 0);            // frame
+    EXPECT_EQ(cursor.byte(), 0);              // flags, byte by byte
+    EXPECT_EQ(cursor.byte(), 0);
+    EXPECT_EQ(cursor.byte(), 0);
+    EXPECT_EQ(cursor.byte(), 1);              // only the background is set
+    EXPECT_EQ(cursor.string(), "minecraft:gui/advancements/backgrounds/stone");
+    EXPECT_EQ(cursor.varint(), 1);            // one requirement group
+    EXPECT_EQ(cursor.varint(), 1);
+    EXPECT_EQ(cursor.string(), "crafting_table");
+    EXPECT_EQ(cursor.byte(), 0);              // telemetry
+    cursor.at += 8;                           // x and y
+
+    EXPECT_EQ(cursor.string(), "minecraft:story/mine_stone");
+    EXPECT_EQ(cursor.byte(), 1);              // it names a parent
+    EXPECT_EQ(cursor.string(), "minecraft:story/root");
+    EXPECT_EQ(cursor.byte(), 0);              // and carries no display
+    EXPECT_EQ(cursor.varint(), 0);            // no requirements
+    EXPECT_EQ(cursor.byte(), 0);              // telemetry
+    cursor.at += 8;
+
+    EXPECT_EQ(cursor.varint(), 0);            // nothing removed
+    EXPECT_EQ(cursor.varint(), 0);            // no progress
+    EXPECT_EQ(cursor.byte(), 1);              // show advancements
+    EXPECT_EQ(cursor.at, packet->payload.size());
+}
+
 TEST(AdvancementsTest, SeenPacketNamesTheTabOnlyWhenOneWasOpened) {
     std::vector<std::uint8_t> opened;
     terila::protocol::write_varint(opened, 0);

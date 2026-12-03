@@ -64,6 +64,10 @@ namespace terila::protocol {
             write_varint(payload, display.icon_item);
             write_varint(payload, display.icon_count);
             // An empty component patch, so the icon keeps the components its item defines.
+            // A patch is two lists, the components added and the ones removed, and each one
+            // carries its own count: writing a single zero leaves the reader a byte short and
+            // every field after the icon lands on the wrong boundary.
+            write_varint(payload, 0);
             write_varint(payload, 0);
 
             write_varint(payload, display.frame);
