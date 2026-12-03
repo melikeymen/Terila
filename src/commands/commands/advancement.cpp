@@ -85,10 +85,14 @@ namespace terila::commands {
         for (const auto& [name, run] : actions) {
             Node& action = advancement.literal(name);
             Node& targets = action.argument("targets", Parser::players());
+            // Neither name is one the client can guess: the ids come from the pack and the
+            // criteria from the advancement it named, so both lists are asked of the server.
             Node& id = targets.argument("advancement", Parser::resource_location());
-            id.executes(run);
+            id.suggests("minecraft:ask_server").executes(run);
             // A criterion narrows the change to one step of the advancement.
-            id.argument("criterion", Parser::text(0)).executes(run);
+            id.argument("criterion", Parser::text(0))
+                .suggests("minecraft:ask_server")
+                .executes(run);
         }
     }
 

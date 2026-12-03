@@ -206,6 +206,9 @@ namespace terila::network {
         void check_inventory_advancements();
         // The tab the client says it opened, which is the only thing the seen packet carries.
         void handle_seen_advancements(const std::vector<std::uint8_t>& payload);
+        // The words an argument offers while the client types, answered for the one command
+        // that keeps its list on the server.
+        void handle_command_suggestion(const std::vector<std::uint8_t>& payload);
         // The client's copy of one advancement after a criterion moved, so a command does
         // not have to re-send the tree.
         void send_advancement_state(std::string_view advancement);

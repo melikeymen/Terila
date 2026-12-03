@@ -267,6 +267,7 @@ namespace terila::commands {
             built.executable = node.executable;
             built.name = node.name;
             built.restricted = node.need > Capability::Everyone;
+            built.suggestions = node.suggestions;
 
             if (node.is_argument) {
                 built.parser = parser_id(node.parser.wire, -1);

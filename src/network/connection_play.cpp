@@ -136,6 +136,10 @@ namespace terila::network {
             }
             return;
         }
+        if (id == ids.play_command_suggestion) {
+            handle_command_suggestion(payload);
+            return;
+        }
         if (id == ids.play_chat_command) {
             const auto command = terila::protocol::read_chat_command(payload);
             if (command.has_value()) {

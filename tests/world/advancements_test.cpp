@@ -1,3 +1,4 @@
+#include "commands/suggestions.hpp"
 #include "nbt/nbt_codec.hpp"
 #include "nbt/nbt_value.hpp"
 #include "protocol/advancements.hpp"
@@ -103,6 +104,44 @@ namespace {
 
     Tree make_tree() {
         return Tree::load(kPack, kItemTags, item_ids());
+    }
+
+    // The words /advancement offers at its last one: the ids the pack holds, then the
+    // criteria of the id that was named.
+    TEST(AdvancementSuggestions, OffersTheIdsThatFitTheTypedPrefix) {
+        const auto tree = make_tree();
+        const auto done = terila::commands::suggest_advancement(tree,
+            "advancement grant @a minecraft:story/m");
+
+        EXPECT_EQ(done.start, 21u);
+        EXPECT_EQ(done.length, std::string_view("minecraft:story/m").size());
+        ASSERT_EQ(done.values.size(), 1u);
+        EXPECT_EQ(done.values[0], "minecraft:story/mine_stone");
+
+        const auto every = terila::commands::suggest_advancement(tree,
+            "advancement grant @a minecraft:story");
+        EXPECT_GT(every.values.size(), 1u);
+        for (const auto& value : every.values) {
+            EXPECT_EQ(value.rfind("minecraft:story", 0), 0u) << value;
+        }
+    }
+
+    TEST(AdvancementSuggestions, OffersTheCriteriaOfTheNamedAdvancement) {
+        const auto tree = make_tree();
+        const auto done = terila::commands::suggest_advancement(tree,
+            "/advancement revoke @s minecraft:story/mine_stone ");
+
+        EXPECT_EQ(done.length, 0u);
+        ASSERT_EQ(done.values.size(), 2u);
+        EXPECT_EQ(done.values[0], "get_stone");
+        EXPECT_EQ(done.values[1], "more");
+    }
+
+    TEST(AdvancementSuggestions, OffersNothingForAnotherCommandOrAWordItCannotKnow) {
+        const auto tree = make_tree();
+        EXPECT_TRUE(terila::commands::suggest_advancement(tree, "give @a").values.empty());
+        EXPECT_TRUE(terila::commands::suggest_advancement(tree,
+            "advancement grant @a minecraft:nope ").values.empty());
     }
 
     struct Cursor {

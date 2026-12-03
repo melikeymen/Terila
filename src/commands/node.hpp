@@ -33,6 +33,9 @@ namespace terila::commands {
         bool executable = false;
         Parser parser{};
         Capability need = Capability::Everyone;
+        // A provider name the client resolves when it wants this argument's words, the way
+        // vanilla hands it minecraft:ask_server for the ids only the server can list.
+        std::string suggestions;
         std::vector<std::unique_ptr<Node>> children;
         Executor run;
 
@@ -86,6 +89,11 @@ namespace terila::commands {
             child->parser = std::move(parser);
             wire_children.push_back(std::move(child));
             return *wire_children.back();
+        }
+
+        Node& suggests(std::string provider) {
+            suggestions = std::move(provider);
+            return *this;
         }
 
         Node& executes(Executor executor) {

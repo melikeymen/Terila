@@ -15,6 +15,13 @@ All notable changes to Terila, newest first. Format follows
   the components and their states come from the block registry, and every change reaches
   the clients and is saved with its column
 
+### Fixed
+
+- `/advancement` completes its two names: the argument now tells the client to ask the
+  server for its words, and the server answers with the ids the pack holds, narrowed to
+  what was typed, then with the criteria of the id already named, so the list no longer
+  comes back empty whatever is typed into it
+
 ## [v0.26.0] — 2026-11-30
 
 ### Added
