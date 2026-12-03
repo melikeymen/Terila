@@ -39,7 +39,18 @@ namespace terila::network {
         if (closed_) {
             return;
         }
-        write_queue_.push_back(data);
+        // The queue needs its own copy, but a finished write leaves a buffer behind that
+        // assign() can refill without an allocation.
+        std::vector<std::uint8_t> buffer;
+        if (!write_pool_.empty()) {
+            buffer = std::move(write_pool_.back());
+            write_pool_.pop_back();
+            buffer.assign(data.begin(), data.end());
+        }
+        else {
+            buffer = data;
+        }
+        write_queue_.push_back(std::move(buffer));
         if (!writing_) {
             do_write();
         }
@@ -362,6 +373,11 @@ namespace terila::network {
                 }
 
                 LOG_TRACE(Network, "wrote {} bytes in {} buffers", bytes_transferred, buffer_count);
+                // The buffers are free once the write completes: keep a bounded few so the
+                // next packets reuse their capacity instead of allocating again.
+                for (std::size_t i = 0; i < taken && self->write_pool_.size() < kMaxWritePool; ++i) {
+                    self->write_pool_.push_back(std::move(self->write_queue_[i]));
+                }
                 self->write_queue_.erase(self->write_queue_.begin(),
                     self->write_queue_.begin() + static_cast<std::ptrdiff_t>(taken));
                 self->do_write();

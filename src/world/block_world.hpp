@@ -106,16 +106,35 @@ namespace terila::world {
                 static_cast<std::uint32_t>(cz);
         }
 
+        // One edited cell. The fluids and redstone re-read the same cells many times a
+        // tick, so the per-chunk store is a hash map: a flowing river can hold thousands of
+        // edits in a single chunk, and a vector scan made every read linear in that count.
+        struct PosKey {
+            std::int32_t x = 0;
+            std::int32_t y = 0;
+            std::int32_t z = 0;
+            bool operator==(const PosKey&) const = default;
+        };
+
+        struct PosKeyHash {
+            std::size_t operator()(const PosKey& pos) const noexcept {
+                std::uint64_t h = static_cast<std::uint32_t>(pos.x);
+                h = h * 0x9E3779B97F4A7C15ull + static_cast<std::uint32_t>(pos.y);
+                h = h * 0x9E3779B97F4A7C15ull + static_cast<std::uint32_t>(pos.z);
+                h ^= h >> 29;
+                h *= 0xBF58476D1CE4E5B9ull;
+                h ^= h >> 32;
+                return static_cast<std::size_t>(h);
+            }
+        };
+
+        static PosKey pos_key(const BlockPos& pos) {
+            return PosKey{ pos.x, pos.y, pos.z };
+        }
+
         bool set(const BlockPos& pos, std::int32_t state,
             DimensionKind kind = DimensionKind::Overworld) {
-            auto& entries = cells(kind)[chunk_key(pos.x >> 4, pos.z >> 4)];
-            for (auto& entry : entries) {
-                if (entry.pos.x == pos.x && entry.pos.y == pos.y && entry.pos.z == pos.z) {
-                    entry.state = state;
-                    return true;
-                }
-            }
-            entries.push_back(Entry{ pos, state });
+            cells(kind)[chunk_key(pos.x >> 4, pos.z >> 4)][pos_key(pos)] = state;
             return true;
         }
 
@@ -126,12 +145,8 @@ namespace terila::world {
             if (it == table.end()) {
                 return fallback;
             }
-            for (const auto& entry : it->second) {
-                if (entry.pos.x == pos.x && entry.pos.y == pos.y && entry.pos.z == pos.z) {
-                    return entry.state;
-                }
-            }
-            return fallback;
+            const auto cell = it->second.find(pos_key(pos));
+            return cell == it->second.end() ? fallback : cell->second;
         }
 
         bool chunk_modified(std::int32_t cx, std::int32_t cz,
@@ -174,8 +189,8 @@ namespace terila::world {
                 return;
             }
 
-            for (const auto& entry : it->second) {
-                const std::int32_t local_y = entry.pos.y - chunk.min_y;
+            for (const auto& [cell, state] : it->second) {
+                const std::int32_t local_y = cell.y - chunk.min_y;
                 if (local_y < 0 || local_y >= chunk.section_count * 16) {
                     continue;
                 }
@@ -186,10 +201,10 @@ namespace terila::world {
                 }
 
                 const int y = local_y % 16;
-                const int z = entry.pos.z & 15;
-                const int x = entry.pos.x & 15;
+                const int z = cell.z & 15;
+                const int x = cell.x & 15;
                 const int index = (y * 16 + z) * 16 + x;
-                section_set(chunk.sections[section_index], index, entry.state, air_state);
+                section_set(chunk.sections[section_index], index, state, air_state);
             }
         }
 
@@ -206,19 +221,15 @@ namespace terila::world {
                     const std::int32_t z = chunk.z * 16 + ((i / 16) % 16);
                     const std::int32_t x = chunk.x * 16 + (i % 16);
                     if (state != base_state_fn(y)) {
-                        entries.push_back(Entry{ BlockPos{ x, y, z }, state });
+                        entries[PosKey{ x, y, z }] = state;
                     }
                 }
             }
         }
 
     private:
-        struct Entry {
-            BlockPos pos;
-            std::int32_t state = 0;
-        };
-
-        using Table = std::unordered_map<std::uint64_t, std::vector<Entry>>;
+        using ChunkCells = std::unordered_map<PosKey, std::int32_t, PosKeyHash>;
+        using Table = std::unordered_map<std::uint64_t, ChunkCells>;
 
         Table& cells(DimensionKind kind) {
             return chunks_[static_cast<std::size_t>(dimension_index(kind))];

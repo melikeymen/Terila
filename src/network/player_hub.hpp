@@ -682,14 +682,18 @@ namespace terila::network {
             const auto seen_it = seen.find(target_id);
             const bool visible = in_range(viewer->second.position, target->second.position);
 
+            // send() copies the packet into the connection's write queue before it
+            // returns, so one scratch serves every pair instead of allocating per packet.
+            thread_local std::vector<std::uint8_t> packet;
+            packet.clear();
+
             if (!visible) {
                 if (seen_it == seen.end()) {
                     return;
                 }
                 seen.erase(seen_it);
-                std::vector<std::uint8_t> remove;
-                if (protocol::write_remove_entity(remove, target_id)) {
-                    viewer->second.send(remove);
+                if (protocol::write_remove_entity(packet, target_id)) {
+                    viewer->second.send(packet);
                 }
                 return;
             }
@@ -697,10 +701,9 @@ namespace terila::network {
             const auto& pos = target->second.position;
 
             if (seen_it == seen.end()) {
-                std::vector<std::uint8_t> spawn;
-                if (protocol::write_add_entity(spawn, target_id, target->second.uuid, player_type_id_,
+                if (protocol::write_add_entity(packet, target_id, target->second.uuid, player_type_id_,
                         pos.x, pos.y, pos.z, pos.yaw, pos.pitch, pos.yaw)) {
-                    viewer->second.send(spawn);
+                    viewer->second.send(packet);
                 }
                 seen.emplace(target_id, pos);
                 return;
@@ -717,18 +720,16 @@ namespace terila::network {
 
             if (std::abs(dx) > 7.5 || std::abs(dy) > 7.5 || std::abs(dz) > 7.5) {
                 seen.erase(seen_it);
-                std::vector<std::uint8_t> remove;
-                if (protocol::write_remove_entity(remove, target_id)) {
-                    viewer->second.send(remove);
+                if (protocol::write_remove_entity(packet, target_id)) {
+                    viewer->second.send(packet);
                 }
                 sync_pair(viewer_id, target_id);   // re-adds it at the new position
                 return;
             }
 
-            std::vector<std::uint8_t> move;
-            if (protocol::write_move_entity_pos_rot(move, target_id,
+            if (protocol::write_move_entity_pos_rot(packet, target_id,
                     to_short(dx), to_short(dy), to_short(dz), pos.yaw, pos.pitch, true)) {
-                viewer->second.send(move);
+                viewer->second.send(packet);
             }
             seen_it->second = pos;
         }

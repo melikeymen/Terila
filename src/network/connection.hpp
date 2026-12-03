@@ -269,6 +269,10 @@ namespace terila::network {
 
         // Keep a few packets in flight instead of stalling on every single write.
         static constexpr std::size_t kMaxWriteQueue = 8;
+        // Finished writes hand their buffers back here, so the next packet reuses the
+        // allocation instead of paying for one per packet. Bounded so a burst of large
+        // chunk packets cannot pin megabytes of capacity.
+        static constexpr std::size_t kMaxWritePool = 64;
         // Saves drain a few per tick, so a player who explores faster than the region file
         // accepts would otherwise queue the whole world in memory.
         static constexpr std::size_t kMaxPendingSaves = 512;
@@ -588,6 +592,8 @@ namespace terila::network {
         std::array<std::uint8_t, 4096> read_buffer_;
         State state_ = State::Handshake;
         std::deque<std::vector<std::uint8_t>> write_queue_;
+        // Buffers retired by completed writes, kept for the next send(). See kMaxWritePool.
+        std::vector<std::vector<std::uint8_t>> write_pool_;
         bool writing_ = false;
         bool closed_ = false;
         asio::steady_timer keep_alive_timer_;

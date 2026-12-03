@@ -67,6 +67,41 @@ namespace terila::world {
 
         void set_fluid(Kind kind, Fluid fluid) {
             fluids_[static_cast<std::size_t>(kind)] = std::move(fluid);
+            rebuild_state_lookup();
+        }
+
+        // Every fluid state answers its kind and level in one table probe. The sim asks for
+        // the same few dozen states thousands of times a tick, and scanning both fluids'
+        // sixteen levels per question used to cost up to sixty-four comparisons a read.
+        void rebuild_state_lookup() {
+            std::size_t widest = 0;
+            for (const auto& fluid : fluids_) {
+                for (const auto state : fluid.states) {
+                    if (state >= 0) {
+                        widest = std::max<std::size_t>(widest,
+                            static_cast<std::size_t>(state));
+                    }
+                }
+            }
+            state_lookup_.assign(widest + 1, -1);
+            for (int kind = 0; kind < kKinds; ++kind) {
+                const auto& states = fluids_[static_cast<std::size_t>(kind)].states;
+                for (std::size_t level = 0; level < states.size(); ++level) {
+                    if (states[level] >= 0) {
+                        state_lookup_[static_cast<std::size_t>(states[level])] =
+                            kind * kLevels + static_cast<int>(level);
+                    }
+                }
+            }
+        }
+
+        // What the table holds for a state: kind * kLevels + level, or -1 for a plain block.
+        int kind_level_of(std::int32_t state) const {
+            if (state < 0 ||
+                static_cast<std::size_t>(state) >= state_lookup_.size()) {
+                return -1;
+            }
+            return state_lookup_[static_cast<std::size_t>(state)];
         }
 
         // Cells a fluid may occupy: the game's #minecraft:washed_away_by_fluids tag (air,
@@ -87,27 +122,13 @@ namespace terila::world {
         void set_change_sink(ChangeSink sink) { sink_ = std::move(sink); }
 
         int kind_of(std::int32_t state) const {
-            for (int kind = 0; kind < kKinds; ++kind) {
-                const auto& states = fluids_[static_cast<std::size_t>(kind)].states;
-                for (const auto candidate : states) {
-                    if (candidate >= 0 && candidate == state) {
-                        return kind;
-                    }
-                }
-            }
-            return -1;
+            const int packed = kind_level_of(state);
+            return packed < 0 ? -1 : packed / kLevels;
         }
 
         int level_of(std::int32_t state) const {
-            for (int kind = 0; kind < kKinds; ++kind) {
-                const auto& states = fluids_[static_cast<std::size_t>(kind)].states;
-                for (std::size_t level = 0; level < states.size(); ++level) {
-                    if (states[level] >= 0 && states[level] == state) {
-                        return static_cast<int>(level);
-                    }
-                }
-            }
-            return -1;
+            const int packed = kind_level_of(state);
+            return packed < 0 ? -1 : packed % kLevels;
         }
 
         bool is_fluid(std::int32_t state) const { return kind_of(state) >= 0; }
@@ -257,20 +278,15 @@ namespace terila::world {
         }
 
         Cell cell_at(const BlockPos& pos) const {
-            const std::int32_t state = state_at(pos);
-            Cell cell;
-            cell.kind = kind_of(state);
-            if (cell.kind >= 0) {
-                cell.level = level_of(state);
-            }
-            return cell;
+            return cell_of(state_at(pos));
         }
 
         Cell cell_of(std::int32_t state) const {
             Cell cell;
-            cell.kind = kind_of(state);
-            if (cell.kind >= 0) {
-                cell.level = level_of(state);
+            const int packed = kind_level_of(state);
+            if (packed >= 0) {
+                cell.kind = packed / kLevels;
+                cell.level = packed % kLevels;
             }
             return cell;
         }
@@ -587,6 +603,8 @@ namespace terila::world {
         // Cells written during the current tick, skipped so a single tick never cascades.
         std::unordered_set<std::uint64_t> touched_;
         std::vector<Job> batch_;
+        // state id -> kind * kLevels + level; -1 for every state that is not a fluid.
+        std::vector<std::int16_t> state_lookup_;
     };
 
 } // namespace terila::world

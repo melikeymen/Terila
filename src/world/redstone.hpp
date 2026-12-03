@@ -441,7 +441,11 @@ namespace terila::world {
             max_y_ = max_y;
         }
 
-        void set_states(RedstoneStates states) { states_ = std::move(states); }
+        void set_states(RedstoneStates states) {
+            states_ = std::move(states);
+            rebuild_kind_lookup();
+        }
+
         const RedstoneStates& states() const noexcept { return states_; }
         void set_state_at(StateAt state_at) { state_at_ = std::move(state_at); }
         void set_change_sink(ChangeSink sink) { sink_ = std::move(sink); }
@@ -655,23 +659,44 @@ namespace terila::world {
             return world_ == nullptr ? generated : world_->get(pos, generated);
         }
 
+        // kind_of answers the same question for every cell a wire or a torch touches, and
+        // it used to cost up to twelve hash probes per call. The tables are fixed once the
+        // states arrive, so the answer is flattened into one map at that point; the insert
+        // order below is kind_of's own check order, so the first match still wins.
+        void rebuild_kind_lookup() {
+            kind_lut_.clear();
+            const auto absorb = [this](const RedstoneSwitch& table, Kind kind) {
+                for (const auto& [state, next] : table.on) {
+                    kind_lut_.try_emplace(state, kind);
+                }
+                for (const auto& [state, next] : table.off) {
+                    kind_lut_.try_emplace(state, kind);
+                }
+            };
+            for (const auto& [state, level] : states_.wire.power) {
+                kind_lut_.try_emplace(state, Kind::Wire);
+            }
+            absorb(states_.torch, Kind::Torch);
+            absorb(states_.wall_torch, Kind::WallTorch);
+            absorb(states_.lever, Kind::Lever);
+            absorb(states_.button, Kind::Button);
+            absorb(states_.repeater_powered, Kind::Repeater);
+            absorb(states_.comparator_powered, Kind::Comparator);
+            absorb(states_.lamp, Kind::Lamp);
+            absorb(states_.door, Kind::Door);
+            absorb(states_.trapdoor, Kind::Trapdoor);
+            absorb(states_.gate, Kind::Gate);
+            if (states_.redstone_block >= 0) {
+                kind_lut_.try_emplace(states_.redstone_block, Kind::RedstoneBlock);
+            }
+        }
+
         Kind kind_of(std::int32_t state) const {
             if (state < 0) {
                 return Kind::None;
             }
-            if (states_.wire.contains(state)) return Kind::Wire;
-            if (states_.torch.contains(state)) return Kind::Torch;
-            if (states_.wall_torch.contains(state)) return Kind::WallTorch;
-            if (states_.lever.contains(state)) return Kind::Lever;
-            if (states_.button.contains(state)) return Kind::Button;
-            if (states_.repeater_powered.contains(state)) return Kind::Repeater;
-            if (states_.comparator_powered.contains(state)) return Kind::Comparator;
-            if (states_.lamp.contains(state)) return Kind::Lamp;
-            if (states_.door.contains(state)) return Kind::Door;
-            if (states_.trapdoor.contains(state)) return Kind::Trapdoor;
-            if (states_.gate.contains(state)) return Kind::Gate;
-            if (state == states_.redstone_block) return Kind::RedstoneBlock;
-            return Kind::None;
+            const auto it = kind_lut_.find(state);
+            return it == kind_lut_.end() ? Kind::None : it->second;
         }
 
         int facing_of(std::int32_t state, bool repeater) const {
@@ -1216,6 +1241,8 @@ namespace terila::world {
         std::unordered_map<std::uint64_t, PendingPower> pending_;
         std::int64_t now_ = 0;
         mutable int probe_depth_ = 0;
+        // state id -> component kind, flattened from states_ once per set_states call.
+        std::unordered_map<std::int32_t, Kind> kind_lut_;
     };
 
 } // namespace terila::world
