@@ -4,6 +4,7 @@
 #include "world/chunk_jobs.hpp"
 #include "data/input_store.hpp"
 #include "world/light_engine.hpp"
+#include "world/simd.hpp"
 #include "world/world_context.hpp"
 
 #include "entity/mob.hpp"
@@ -1511,5 +1512,137 @@ TEST(TerrainGeneratorGpuTest, AutoBackendKeepsTheSameChunk) {
     for (std::size_t section = 0; section < from_cpu.sections.size(); ++section) {
         EXPECT_EQ(from_cpu.sections[section].block_states, from_auto.sections[section].block_states)
             << "section " << section;
+    }
+}
+
+// What the column reader buys over asking the grid for one block at a time: the same eight
+// corners, the same blend, but the cell indices and the two horizontal fractions are paid
+// once per column instead of once per block.
+TEST(WorldgenPackingBench, DensityColumnRead) {
+    terila::world::worldgen::DensityGrid grid;
+    grid.init(0, 0, -64, 48);
+    for (std::size_t i = 0; i < grid.values.size(); ++i) {
+        grid.values[i] = std::sin(static_cast<double>(i) * 0.37) * 0.5;
+    }
+
+    constexpr int kColumns = 16;
+    constexpr int kRounds = 200;
+    double plain = 0.0;
+    double columnar = 0.0;
+    bool same = true;
+
+    for (int column = 0; column < kColumns; ++column) {
+        const auto line = grid.column(column * 3, column * 5);
+        for (std::int32_t y = -64; y < 320; ++y) {
+            if (line.at(y) != grid.at(column * 3, y, column * 5)) {
+                same = false;
+            }
+        }
+    }
+
+    const auto plain_start = std::chrono::steady_clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+        for (int column = 0; column < kColumns; ++column) {
+            const std::int32_t x = column * 3;
+            const std::int32_t z = column * 5;
+            for (std::int32_t y = -64; y < 320; ++y) {
+                plain += grid.at(x, y, z);
+            }
+        }
+    }
+    const double plain_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - plain_start).count();
+
+    const auto column_start = std::chrono::steady_clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+        for (int column = 0; column < kColumns; ++column) {
+            const std::int32_t x = column * 3;
+            const std::int32_t z = column * 5;
+            const auto line = grid.column(x, z);
+            for (std::int32_t y = -64; y < 320; ++y) {
+                columnar += line.at(y);
+            }
+        }
+    }
+    const double column_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - column_start).count();
+
+    EXPECT_TRUE(same);
+    EXPECT_NEAR(plain, columnar, 1e-6);
+    if (std::getenv("TERILA_BENCH") != nullptr) {
+        std::cout << "density column: " << plain_ms << " ms one block at a time, "
+                  << column_ms << " ms down the column ("
+                  << (column_ms > 0.0 ? plain_ms / column_ms : 0.0) << "x)" << std::endl;
+    }
+}
+
+// The two kernels a section spends its packing time in, against the plain loops they
+// replace. The answers have to agree before the timings mean anything.
+TEST(WorldgenPackingBench, SectionKernels) {
+    constexpr int kCells = 4096;
+    constexpr int kRounds = 2000;
+    std::vector<std::int32_t> values(kCells);
+    std::uint32_t seed = 12345;
+    for (auto& value : values) {
+        seed = seed * 1664525u + 1013904223u;
+        value = static_cast<std::int32_t>((seed >> 16) % 24u);
+    }
+    const std::int32_t palette[8] = { 0, 1, 5, 9, 12, 17, 21, 23 };
+
+    const auto plain_start = std::chrono::steady_clock::now();
+    std::int32_t plain_air = 0;
+    std::int32_t plain_fluid = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        for (const auto value : values) {
+            plain_air += value == 0 ? 1 : 0;
+            plain_fluid += value == 1 ? 1 : 0;
+        }
+    }
+    const double plain_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - plain_start).count();
+
+    const auto packed_start = std::chrono::steady_clock::now();
+    std::int32_t packed_air = 0;
+    std::int32_t packed_fluid = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        packed_air += terila::world::simd::count_equal(values.data(), kCells, 0);
+        packed_fluid += terila::world::simd::count_equal(values.data(), kCells, 1);
+    }
+    const double packed_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - packed_start).count();
+    EXPECT_EQ(plain_air, packed_air);
+    EXPECT_EQ(plain_fluid, packed_fluid);
+
+    std::vector<std::int32_t> plain_indices(kCells, -1);
+    std::vector<std::int32_t> packed_indices(kCells, -1);
+    const auto map_plain_start = std::chrono::steady_clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+        for (int cell = 0; cell < kCells; ++cell) {
+            std::int32_t found = 0;
+            for (int k = 0; k < 8; ++k) {
+                if (palette[k] == values[static_cast<std::size_t>(cell)]) {
+                    found = k;
+                    break;
+                }
+            }
+            plain_indices[static_cast<std::size_t>(cell)] = found;
+        }
+    }
+    const double map_plain_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - map_plain_start).count();
+
+    const auto map_packed_start = std::chrono::steady_clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+        terila::world::simd::map_palette(values.data(), kCells, palette, 8,
+            packed_indices.data());
+    }
+    const double map_packed_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - map_packed_start).count();
+    EXPECT_EQ(plain_indices, packed_indices);
+
+    if (std::getenv("TERILA_BENCH") != nullptr) {
+        std::cout << "section kernels: count " << plain_ms << " ms plain, " << packed_ms
+                  << " ms packed; map " << map_plain_ms << " ms plain, " << map_packed_ms
+                  << " ms packed" << std::endl;
     }
 }

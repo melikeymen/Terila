@@ -423,11 +423,14 @@ namespace terila::world::worldgen {
 
                     // Rock, air or a fluid: the aquifer decides what the density leaves open,
                     // so a cave deep under the sea can hold water and one inside a mountain
-                    // stays dry. A block the density fills never reaches the fluids.
+                    // stays dry. A block the density fills never reaches the fluids. The
+                    // column reads the field down one line, so the cell indices and the two
+                    // horizontal fractions are paid once for all 384 blocks of it.
+                    const DensityGrid::Column density_column = grid.column(wx, wz);
                     for (int index = 0; index < height_count; ++index) {
                         const int y = min_y_ + index;
                         const Substance kind = field.aquifer.substance(wx, y, wz,
-                            grid.at(wx, y, wz));
+                            density_column.at(y));
                         matter[static_cast<std::size_t>(index)] =
                             static_cast<unsigned char>(kind);
                         solid[static_cast<std::size_t>(index)] =
@@ -1272,8 +1275,10 @@ namespace terila::world::worldgen {
                     start = std::max(ceiling, min_y_);
                 }
             }
+            const DensityGrid::Column line = field != nullptr
+                ? field->column(x, z) : DensityGrid::Column{};
             const auto solid_at = [&](int y) {
-                return field != nullptr ? field->at(x, y, z) > 0.0
+                return field != nullptr ? line.at(y) > 0.0
                                         : sample_density(x, y, z, context) > 0.0;
             };
             for (int pass = 0; pass < 2; ++pass) {

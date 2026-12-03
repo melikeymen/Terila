@@ -25,6 +25,68 @@ math(EXPR TERILA_MC_TARGET_CODE
 # Directory scope, so the server, the tests and the fuzzers all see the same target.
 add_compile_definitions(TERILA_MC_TARGET=${TERILA_MC_TARGET_CODE})
 
+# The integer vector layer. The scalar reference lives in the header, every x86 build carries
+# an SSE2 set, and the AVX2 and AVX-512 sets are translation units of their own with the
+# flags they need, so a caller is never built for more than the machine can run. The wide
+# units stay out of whole program optimisation: inlining their code into a caller selected
+# for a narrower set would undo the run time choice.
+set(TERILA_SIMD_HAVE_SSE2 0)
+set(TERILA_SIMD_HAVE_AVX2 0)
+set(TERILA_SIMD_HAVE_AVX512 0)
+set(TERILA_SIMD_SOURCES "src/world/simd.cpp")
+
+if(MSVC)
+    set(TERILA_SIMD_NO_LTO "/GL-")
+else()
+    set(TERILA_SIMD_NO_LTO "-fno-lto")
+endif()
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86|x86|i.86)$")
+    set(TERILA_SIMD_HAVE_SSE2 1)
+    list(APPEND TERILA_SIMD_SOURCES "src/world/simd_kernels_sse2.cpp")
+    if(MSVC)
+        set_source_files_properties("src/world/simd_kernels_sse2.cpp" PROPERTIES
+            COMPILE_OPTIONS "/arch:SSE2")
+    else()
+        set_source_files_properties("src/world/simd_kernels_sse2.cpp" PROPERTIES
+            COMPILE_OPTIONS "-msse2")
+    endif()
+
+    set(TERILA_SIMD_HAVE_AVX2 1)
+    list(APPEND TERILA_SIMD_SOURCES "src/world/simd_kernels_avx2.cpp")
+    if(MSVC)
+        set_source_files_properties("src/world/simd_kernels_avx2.cpp" PROPERTIES
+            COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        set_source_files_properties("src/world/simd_kernels_avx2.cpp" PROPERTIES
+            COMPILE_OPTIONS "-mavx2")
+    endif()
+
+    if(NOT MSVC OR MSVC_VERSION GREATER_EQUAL 1920)
+        set(TERILA_SIMD_HAVE_AVX512 1)
+        list(APPEND TERILA_SIMD_SOURCES "src/world/simd_kernels_avx512.cpp")
+        if(MSVC)
+            set_source_files_properties("src/world/simd_kernels_avx512.cpp" PROPERTIES
+                COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties("src/world/simd_kernels_avx512.cpp" PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw")
+        endif()
+    endif()
+endif()
+
+add_library(terila_simd STATIC ${TERILA_SIMD_SOURCES})
+target_include_directories(terila_simd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(terila_simd PRIVATE
+    TERILA_SIMD_HAVE_SSE2=${TERILA_SIMD_HAVE_SSE2}
+    TERILA_SIMD_HAVE_AVX2=${TERILA_SIMD_HAVE_AVX2}
+    TERILA_SIMD_HAVE_AVX512=${TERILA_SIMD_HAVE_AVX512})
+if(MSVC)
+    target_compile_options(terila_simd PRIVATE /utf-8 ${TERILA_SIMD_NO_LTO})
+else()
+    target_compile_options(terila_simd PRIVATE ${TERILA_SIMD_NO_LTO})
+endif()
+
 add_executable(terila "src/main.cpp")
 
 if(WIN32)
@@ -71,6 +133,7 @@ target_sources(terila PRIVATE
     "src/nbt/nbt_value.hpp"
     "src/world/block_cache.hpp"
     "src/world/simd.hpp"
+    "src/world/simd_kernels.hpp"
     "src/world/chunk_cache.hpp"
     "src/world/chunk_jobs.cpp"
     "src/world/chunk_jobs.hpp"
@@ -395,7 +458,7 @@ function(terila_copy_runtime target)
     endif()
 endfunction()
 
-target_link_libraries(terila PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson terila_asio OpenSSL::Crypto OpenSSL::SSL)
+target_link_libraries(terila PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson terila_asio OpenSSL::Crypto OpenSSL::SSL terila_simd)
 if (WIN32)
     # The account lookup opens plain TLS sockets of its own.
     target_link_libraries(terila PRIVATE ws2_32)
@@ -507,6 +570,7 @@ add_executable(chunk_tests
     "tests/world/experience_bottle_test.cpp"
     "tests/world/boat_test.cpp"
     "tests/world/relight_test.cpp"
+    "tests/world/simd_test.cpp"
     "tests/world/structure_template_test.cpp"
     "tests/world/dimension_generator_test.cpp"
     "tests/world/nether_portal_test.cpp"
@@ -755,6 +819,7 @@ add_executable(all_tests
     "tests/world/player_data_test.cpp"
     "tests/world/redstone_test.cpp"
     "tests/world/relight_test.cpp"
+    "tests/world/simd_test.cpp"
     "tests/world/structure_template_test.cpp"
     "tests/world/terrain_generator_test.cpp"
     "tests/world/trf_tests.cpp"
@@ -823,6 +888,7 @@ terila_copy_runtime(all_tests)
 # the first case runs, so a warning a case provokes on purpose cannot bury its result.
 foreach(test_target protocol_tests nbt_tests chunk_tests plugin_tests trf_tests all_tests)
     target_sources(${test_target} PRIVATE "tests/support/quiet_logging.cpp")
+    target_link_libraries(${test_target} PRIVATE terila_simd)
 endforeach()
 
 enable_testing()

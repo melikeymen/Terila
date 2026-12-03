@@ -5,6 +5,25 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Worldgen, lighting and chunk streaming share one integer vector layer that picks its
+  instruction set at run time: an SSE2 set on every x86 build, AVX2 and AVX-512 sets that
+  are only used when the machine can run them, and a plain scalar set as the reference,
+  every one of them answering bit for bit the same so an encoded chunk never depends on the
+  machine that made it. A section maps its palette, counts its air and fluids, skips a whole
+  run of one state and compares itself against the stored copy this way, the heightmap scan
+  reads a row of sixteen columns per step and drops the ones already settled, the light pass
+  counts a row of cells and packs its nibbles in one step, and a fill pass or a height walk
+  reads the density field down a column once instead of repeating the cell arithmetic for
+  every block of it
+
+### Fixed
+
+- Advancements: the icon's component patch travels as an added and a removed count, so the
+  update packet no longer lands a byte short and the client stops dropping the connection
+  while it decodes the tree
+
 ### Added
 
 - Redstone: wire carries a strength of 0..15 and loses one level per block, levers, buttons
