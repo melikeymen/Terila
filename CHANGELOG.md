@@ -31,6 +31,8 @@ All notable changes to Terila, newest first. Format follows
   server for its words, and the server answers with the ids the pack holds, narrowed to
   what was typed, then with the criteria of the id already named, so the list no longer
   comes back empty whatever is typed into it
+- The protocol test binary compiles and links the advancement tree its command tests
+  walk, so the build no longer stops on the missing symbols before a test can run
 
 ## [v0.26.0] — 2026-11-30
 

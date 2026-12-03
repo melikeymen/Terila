@@ -460,6 +460,7 @@ add_executable(protocol_tests
     "src/commands/commands/server_control.cpp"
     "src/commands/commands/weather.cpp"
     "src/commands/commands/experience.cpp"
+    "src/world/advancements.cpp"
     "src/data/input_store.cpp"
     "src/log/logger.cpp"
 )
