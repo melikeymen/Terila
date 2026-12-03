@@ -75,6 +75,10 @@ namespace terila::network {
             return connection_.hub_->set_gamemode_to(entity, mode);
         }
 
+        const terila::world::advancements::Tree* advancement_tree() const override {
+            return connection_.data_.advancements.get();
+        }
+
         bool advancement_known(std::string_view advancement) const override {
             return connection_.data_.advancements != nullptr &&
                 connection_.data_.advancements->find(advancement) != nullptr;

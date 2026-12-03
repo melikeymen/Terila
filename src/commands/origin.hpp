@@ -2,6 +2,7 @@
 
 #include "commands/arguments/selector.hpp"
 #include "item/components.hpp"
+#include "world/advancements.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -55,6 +56,9 @@ namespace terila::commands {
         }
         virtual bool set_gamemode(std::int32_t entity, int mode) = 0;
         virtual int gamemode(std::int32_t entity) const = 0;
+        // The tree this world runs, so a command can name the chain around one advancement.
+        // Null when the source has no pack loaded.
+        virtual const world::advancements::Tree* advancement_tree() const { return nullptr; }
         // True when the advancement exists in the pack this server runs, so a line can tell
         // a typo from an advancement that simply changed nothing.
         virtual bool advancement_known(std::string_view advancement) const {

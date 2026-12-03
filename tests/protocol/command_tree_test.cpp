@@ -327,7 +327,14 @@ TEST(CommandTreeTest, AdvancementAsksTheServerForTheWordsOnlyItKnows) {
     ASSERT_NE(grant, nullptr);
     const auto* targets = find_child(nodes, *grant, "targets");
     ASSERT_NE(targets, nullptr);
-    const auto* id = find_child(nodes, *targets, "advancement");
+
+    for (const char* opening : { "everything", "only", "from", "until", "through" }) {
+        EXPECT_NE(find_child(nodes, *targets, opening), nullptr) << opening;
+    }
+
+    const auto* only = find_child(nodes, *targets, "only");
+    ASSERT_NE(only, nullptr);
+    const auto* id = find_child(nodes, *only, "advancement");
     ASSERT_NE(id, nullptr);
 
     EXPECT_EQ(id->suggestions, "minecraft:ask_server");

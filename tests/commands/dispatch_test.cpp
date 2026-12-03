@@ -1079,7 +1079,7 @@ TEST(CommandDispatchTest, AdvancementGrantsACriterionToEveryTarget) {
     commands::RunScope scope;
 
     const auto result = harness.registry.run(origin,
-        "advancement grant @a minecraft:story/root crafting_table", scope);
+        "advancement grant @a only minecraft:story/root crafting_table", scope);
 
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.count, 2);
@@ -1099,7 +1099,7 @@ TEST(CommandDispatchTest, AdvancementWithoutACriterionNamesTheWholeOne) {
     commands::RunScope scope;
 
     ASSERT_TRUE(harness.registry.run(origin,
-        "advancement revoke Steve minecraft:story/mine_stone", scope).ok);
+        "advancement revoke Steve only minecraft:story/mine_stone", scope).ok);
     ASSERT_EQ(harness.game.advancements.size(), 1u);
     EXPECT_EQ(std::get<0>(harness.game.advancements[0]), 2);
     EXPECT_TRUE(std::get<2>(harness.game.advancements[0]).empty());
@@ -1112,10 +1112,32 @@ TEST(CommandDispatchTest, AnUnknownAdvancementIsReportedInsteadOfRun) {
     commands::RunScope scope;
 
     const auto result = harness.registry.run(origin,
-        "advancement grant Alex minecraft:story/nonexistent", scope);
+        "advancement grant Alex only minecraft:story/nonexistent", scope);
 
     EXPECT_FALSE(result.ok);
     EXPECT_TRUE(harness.game.advancements.empty());
     ASSERT_FALSE(harness.replies.empty());
     EXPECT_NE(harness.replies.front().find("Unknown advancement"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, AdvancementNeedsOneOfTheFiveOpenings) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_FALSE(harness.registry.run(origin,
+        "advancement grant Alex minecraft:story/root", scope).ok);
+    EXPECT_TRUE(harness.game.advancements.empty());
+}
+
+TEST(CommandDispatchTest, EverythingWithoutAPackChangesNothing) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin, "advancement grant @a everything", scope);
+    EXPECT_FALSE(result.ok);
+    EXPECT_TRUE(harness.game.advancements.empty());
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.front().find("no advancements"), std::string::npos);
 }

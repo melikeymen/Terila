@@ -49,7 +49,7 @@ namespace terila::commands {
 
     // Only the advancement command asks the server for its words: the ids live in the pack
     // and, once one is named, so do its criteria. Everything else the client completes from
-    // the tree it was handed.
+    // the tree it was handed, its five literals included.
     inline Completion suggest_advancement(const world::advancements::Tree& tree,
         std::string_view line) {
         Completion done;
@@ -66,13 +66,16 @@ namespace terila::commands {
         done.start = base + typed.at;
         done.length = typed.text.size();
 
+        // /advancement <grant|revoke> <targets> <everything|only|from|until|through> [id]
+        // [criterion]: the words after the opening are the ones only the server knows.
         const std::size_t index = words.size() - 1;
-        if (index < 3 || words[0].text != "advancement" ||
-            (words[1].text != "grant" && words[1].text != "revoke")) {
+        if (index < 4 || words[0].text != "advancement" ||
+            (words[1].text != "grant" && words[1].text != "revoke") ||
+            words[3].text == "everything") {
             return done;
         }
 
-        if (index == 3) {
+        if (index == 4) {
             for (const auto& advancement : tree.all()) {
                 if (detail::starts_with(advancement.id, typed.text)) {
                     done.values.push_back(advancement.id);
@@ -82,8 +85,8 @@ namespace terila::commands {
             return done;
         }
 
-        if (index == 4) {
-            const auto* advancement = tree.find(words[3].text);
+        if (index == 5 && words[3].text == "only") {
+            const auto* advancement = tree.find(words[4].text);
             if (advancement == nullptr) {
                 return done;
             }

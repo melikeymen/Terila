@@ -99,6 +99,11 @@ namespace terila::world::advancements {
         // True when every requirement list holds at least one finished criterion.
         bool requirements_met(const Advancement& advancement, const Progress& progress) const;
 
+        // The advancement with the chain it grew out of and the ones that grew out of it:
+        // ancestors from the root down, the target, then its descendants level by level.
+        std::vector<const Advancement*> line_of(const Advancement& target, bool with_parents,
+            bool with_children) const;
+
         // Grants every criterion an inventory matches, and answers what changed so the
         // caller can send just those. A null timestamp is taken as "now".
         std::vector<std::pair<std::string, std::string>> observe_inventory(

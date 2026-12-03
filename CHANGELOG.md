@@ -7,6 +7,16 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Advancements: the pack's tree reaches every client at login with the display each one
+  carries, a finished criterion is kept with the moment it was met and only the advancement
+  that moved is sent again, and a pickup, a craft or a smelt finishes the criteria its items
+  match. The client's own copy of what it finished or opened is remembered, so a resumed
+  player keeps both
+- `/advancement grant|revoke <targets> everything|only|from|until|through [advancement]
+  [criterion]`: everything walks the whole pack, only names one advancement or one criterion
+  of it, from walks what grew out of the named one, until walks the chain above it and through
+  takes both ends of that line. The advancement ids and the criteria are offered to the
+  client while it types
 - Redstone: wire carries a strength of 0..15 and loses one level per block, levers, buttons
   and torches feed it and a block of redstone powers it directly. A torch inverts the block
   it hangs on, a repeater holds its signal for two to eight ticks and locks from the side,

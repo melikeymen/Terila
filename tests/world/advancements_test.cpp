@@ -111,15 +111,15 @@ namespace {
     TEST(AdvancementSuggestions, OffersTheIdsThatFitTheTypedPrefix) {
         const auto tree = make_tree();
         const auto done = terila::commands::suggest_advancement(tree,
-            "advancement grant @a minecraft:story/m");
+            "advancement grant @a only minecraft:story/m");
 
-        EXPECT_EQ(done.start, 21u);
+        EXPECT_EQ(done.start, 26u);
         EXPECT_EQ(done.length, std::string_view("minecraft:story/m").size());
         ASSERT_EQ(done.values.size(), 1u);
         EXPECT_EQ(done.values[0], "minecraft:story/mine_stone");
 
         const auto every = terila::commands::suggest_advancement(tree,
-            "advancement grant @a minecraft:story");
+            "advancement grant @a only minecraft:story");
         EXPECT_GT(every.values.size(), 1u);
         for (const auto& value : every.values) {
             EXPECT_EQ(value.rfind("minecraft:story", 0), 0u) << value;
@@ -129,7 +129,7 @@ namespace {
     TEST(AdvancementSuggestions, OffersTheCriteriaOfTheNamedAdvancement) {
         const auto tree = make_tree();
         const auto done = terila::commands::suggest_advancement(tree,
-            "/advancement revoke @s minecraft:story/mine_stone ");
+            "/advancement revoke @s only minecraft:story/mine_stone ");
 
         EXPECT_EQ(done.length, 0u);
         ASSERT_EQ(done.values.size(), 2u);
@@ -141,7 +141,41 @@ namespace {
         const auto tree = make_tree();
         EXPECT_TRUE(terila::commands::suggest_advancement(tree, "give @a").values.empty());
         EXPECT_TRUE(terila::commands::suggest_advancement(tree,
-            "advancement grant @a minecraft:nope ").values.empty());
+            "advancement grant @a only minecraft:nope ").values.empty());
+        // The openings are literals of the tree, so the client completes those itself.
+        EXPECT_TRUE(terila::commands::suggest_advancement(tree,
+            "advancement grant @a everything").values.empty());
+        EXPECT_TRUE(terila::commands::suggest_advancement(tree,
+            "advancement grant @a ").values.empty());
+    }
+
+    // What the command walks for each opening: the chain up, the chain down, or both ends.
+    TEST(AdvancementLines, WalkTheChainTheOpeningNames) {
+        const auto tree = make_tree();
+        const auto* root = tree.find("minecraft:story/root");
+        const auto* stone = tree.find("minecraft:story/mine_stone");
+        ASSERT_NE(root, nullptr);
+        ASSERT_NE(stone, nullptr);
+
+        const auto only = tree.line_of(*stone, false, false);
+        ASSERT_EQ(only.size(), 1u);
+        EXPECT_EQ(only[0]->id, "minecraft:story/mine_stone");
+
+        const auto until = tree.line_of(*stone, true, false);
+        ASSERT_EQ(until.size(), 2u);
+        EXPECT_EQ(until[0]->id, "minecraft:story/root");
+        EXPECT_EQ(until[1]->id, "minecraft:story/mine_stone");
+
+        const auto from = tree.line_of(*root, false, true);
+        ASSERT_EQ(from.size(), 3u);
+        EXPECT_EQ(from[0]->id, "minecraft:story/root");
+        EXPECT_EQ(from[1]->id, "minecraft:story/mine_stone");
+        EXPECT_EQ(from[2]->id, "minecraft:story/smelt_iron");
+
+        const auto through = tree.line_of(*stone, true, true);
+        ASSERT_EQ(through.size(), 2u);
+        EXPECT_EQ(through[0]->id, "minecraft:story/root");
+        EXPECT_EQ(through[1]->id, "minecraft:story/mine_stone");
     }
 
     struct Cursor {

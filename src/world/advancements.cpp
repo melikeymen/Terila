@@ -374,6 +374,43 @@ namespace terila::world::advancements {
         return &advances_[found->second];
     }
 
+    std::vector<const Advancement*> Tree::line_of(const Advancement& target, bool with_parents,
+        bool with_children) const {
+        std::vector<const Advancement*> line;
+        std::unordered_set<std::string> seen;
+
+        if (with_parents) {
+            std::vector<const Advancement*> ancestors;
+            std::string parent = target.parent;
+            // A pack that names a cycle would otherwise walk forever; the first repeat ends
+            // the climb, which is also where the root sits.
+            while (!parent.empty() && seen.insert(parent).second) {
+                const Advancement* named = find(parent);
+                if (named == nullptr) {
+                    break;
+                }
+                ancestors.push_back(named);
+                parent = named->parent;
+            }
+            line.assign(ancestors.rbegin(), ancestors.rend());
+        }
+
+        line.push_back(&target);
+        seen.insert(target.id);
+
+        if (with_children) {
+            for (std::size_t at = line.size() - 1; at < line.size(); ++at) {
+                const Advancement* node = line[at];
+                for (const auto& candidate : advances_) {
+                    if (candidate.parent == node->id && seen.insert(candidate.id).second) {
+                        line.push_back(&candidate);
+                    }
+                }
+            }
+        }
+        return line;
+    }
+
     std::vector<const Advancement*> Tree::visible() const {
         std::vector<const Advancement*> shown;
         shown.reserve(advances_.size());
