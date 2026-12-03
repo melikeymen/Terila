@@ -16,6 +16,7 @@
 #include "world/block_cache.hpp"
 #include "world/chunk.hpp"
 #include "world/light_engine.hpp"
+#include "world/simd.hpp"
 #include "world/terrain_biomes.hpp"
 #include "world/terrain_noise.hpp"
 #include "world/worldgen/chunk_sections.hpp"
@@ -691,17 +692,27 @@ namespace terila::world::worldgen {
             }
             mark("plants");
 
-            // Heightmaps: nine bits per column of "first air above the surface".
+            // Heightmaps: nine bits per column of "first air above the surface". The scan
+            // walks a row of sixteen columns at a time and drops a column as soon as it has
+            // its first block, so the open sky above the terrain costs one vector step per
+            // row instead of sixteen loads and branches.
             std::array<int, 256> top_blocks{};
             top_blocks.fill(min_y_);
             for (int lz = 0; lz < 16; ++lz) {
-                for (int lx = 0; lx < 16; ++lx) {
-                    for (int y = world_top_ - 1; y >= min_y_; --y) {
-                        const auto state = blocks[static_cast<std::size_t>(y - min_y_) * 256 +
-                            static_cast<std::size_t>(lz) * 16 + static_cast<std::size_t>(lx)];
-                        if (state != blocks_.air) {
+                std::uint32_t settled = 0;
+                for (int y = world_top_ - 1; y >= min_y_ && settled != 0xFFFFu; --y) {
+                    const std::int32_t* row = blocks.data() +
+                        static_cast<std::size_t>(y - min_y_) * 256 +
+                        static_cast<std::size_t>(lz) * 16;
+                    const std::uint32_t fresh =
+                        simd::non_equal_mask(row, 16, blocks_.air) & ~settled;
+                    if (fresh == 0) {
+                        continue;
+                    }
+                    settled |= fresh;
+                    for (int lx = 0; lx < 16; ++lx) {
+                        if ((fresh & (1u << lx)) != 0) {
                             top_blocks[static_cast<std::size_t>(lz * 16 + lx)] = y + 1;
-                            break;
                         }
                     }
                 }

@@ -70,6 +70,7 @@ target_sources(terila PRIVATE
     "src/nbt/nbt.hpp"
     "src/nbt/nbt_value.hpp"
     "src/world/block_cache.hpp"
+    "src/world/simd.hpp"
     "src/world/chunk_cache.hpp"
     "src/world/chunk_jobs.cpp"
     "src/world/chunk_jobs.hpp"
