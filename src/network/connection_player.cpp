@@ -155,6 +155,13 @@ namespace terila::network {
             return false;
         }
 
+        // The progress is part of the session: the client is sent the criteria it names and
+        // the tests that run later start from the same set.
+        advancement_progress_.criteria.clear();
+        for (const auto& record : profile->advancement_criteria) {
+            advancement_progress_.grant(record.advancement, record.criterion, record.millis);
+        }
+
         resumed_ = true;
         LOG_INFO(Network, "{} resumed at ({:.1f}, {:.1f}, {:.1f}) in {}", username_, player_x_,
             player_y_, player_z_, terila::world::worldgen::dimension_name(dimension_));
@@ -165,8 +172,13 @@ namespace terila::network {
         if (!joined_ || players_root_.empty()) {
             return false;
         }
-        return terila::world::players::write_profile(player_file(),
-            profile_of(capture_session(), data_.item_ids));
+        auto profile = profile_of(capture_session(), data_.item_ids);
+        for (const auto& [advancement, criteria] : advancement_progress_.criteria) {
+            for (const auto& [criterion, millis] : criteria) {
+                profile.advancement_criteria.push_back({ advancement, criterion, millis });
+            }
+        }
+        return terila::world::players::write_profile(player_file(), profile);
     }
 
 } // namespace terila::network

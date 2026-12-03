@@ -25,6 +25,9 @@ namespace terila::protocol {
         std::string name;
         std::int32_t parser = -1;
         std::vector<std::uint8_t> properties;
+        // The provider the client asks for this argument's words, by name; empty leaves the
+        // argument to whatever the client itself can suggest.
+        std::string suggestions;
     };
 
     // The client rejects a tree that cannot be walked into a Brigadier graph (it throws
@@ -43,6 +46,9 @@ namespace terila::protocol {
             if (node.restricted) {
                 flags |= 0x20;
             }
+            if (!node.suggestions.empty()) {
+                flags |= 0x10;
+            }
             out.push_back(flags);
 
             write_varint(out, static_cast<std::int32_t>(node.children.size()));
@@ -58,6 +64,9 @@ namespace terila::protocol {
             if (node.kind == CommandNode::Argument) {
                 write_varint(out, node.parser);
                 out.insert(out.end(), node.properties.begin(), node.properties.end());
+                if (!node.suggestions.empty() && !write_string(out, node.suggestions)) {
+                    return {};
+                }
             }
         }
 

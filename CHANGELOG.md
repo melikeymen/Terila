@@ -26,6 +26,16 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Advancements: the pack's tree reaches every client at login with the display each one
+  carries, a finished criterion is kept with the moment it was met and only the advancement
+  that moved is sent again, and a pickup, a craft or a smelt finishes the criteria its items
+  match. The client's own copy of what it finished or opened is remembered, so a resumed
+  player keeps both
+- `/advancement grant|revoke <targets> everything|only|from|until|through [advancement]
+  [criterion]`: everything walks the whole pack, only names one advancement or one criterion
+  of it, from walks what grew out of the named one, until walks the chain above it and through
+  takes both ends of that line. The advancement ids and the criteria are offered to the
+  client while it types
 - Redstone: wire carries a strength of 0..15 and loses one level per block, levers, buttons
   and torches feed it and a block of redstone powers it directly. A torch inverts the block
   it hangs on, a repeater holds its signal for two to eight ticks and locks from the side,
@@ -33,6 +43,15 @@ All notable changes to Terila, newest first. Format follows
   and fence gates follow the power they receive. Clicking a lever, button or diode works it,
   the components and their states come from the block registry, and every change reaches
   the clients and is saved with its column
+
+### Fixed
+
+- `/advancement` completes its two names: the argument now tells the client to ask the
+  server for its words, and the server answers with the ids the pack holds, narrowed to
+  what was typed, then with the criteria of the id already named, so the list no longer
+  comes back empty whatever is typed into it
+- The protocol test binary compiles and links the advancement tree its command tests
+  walk, so the build no longer stops on the missing symbols before a test can run
 
 ## [v0.26.0] — 2026-11-30
 

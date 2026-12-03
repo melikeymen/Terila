@@ -72,6 +72,7 @@ namespace terila::commands {
         install_server_control(*this);
         install_weather(*this);
         install_experience(*this);
+        install_advancement(*this);
 
         // One pass over the loaded block table, so a test that names a block can tell
         // which block a state id belongs to.
@@ -266,6 +267,7 @@ namespace terila::commands {
             built.executable = node.executable;
             built.name = node.name;
             built.restricted = node.need > Capability::Everyone;
+            built.suggestions = node.suggestions;
 
             if (node.is_argument) {
                 built.parser = parser_id(node.parser.wire, -1);

@@ -142,6 +142,8 @@ namespace terila::network {
             send_inventory_slot(kFirstInventorySlot + i);
         }
 
+        // Whatever the window still held is in the inventory now, so it counts here too.
+        check_inventory_advancements();
         refresh_held_item();
     }
 
@@ -189,11 +191,15 @@ namespace terila::network {
         }
         if (click->click_type == 5) {
             drag_click(click->button, click->slot, outside);
+            // A drag can drop items straight into the player's slots, which is an item the
+            // tree may be waiting for.
+            check_inventory_advancements();
             return;
         }
 
         if (click->click_type == 1 && !outside) {
             quick_move(click->slot);
+            check_inventory_advancements();
             recompute_crafting_result();
             send_menu_content();
             return;
@@ -278,6 +284,9 @@ namespace terila::network {
         }
 
         recompute_crafting_result();
+        // The click may have put a crafted or moved stack into a player slot, so the tree is
+        // checked against the window's copy before it is resent.
+        check_inventory_advancements();
         send_menu_content();
     }
 

@@ -6,6 +6,7 @@
 #include "protocol/chat.hpp"
 #include "protocol/play.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -135,6 +136,10 @@ namespace terila::network {
             }
             return;
         }
+        if (id == ids.play_command_suggestion) {
+            handle_command_suggestion(payload);
+            return;
+        }
         if (id == ids.play_chat_command) {
             const auto command = terila::protocol::read_chat_command(payload);
             if (command.has_value()) {
@@ -145,6 +150,10 @@ namespace terila::network {
         }
         if (id == ids.play_container_click) {
             handle_container_click(payload);
+            return;
+        }
+        if (id == ids.play_seen_advancements) {
+            handle_seen_advancements(payload);
             return;
         }
         if (id == ids.play_container_close_serverbound) {
@@ -177,7 +186,12 @@ namespace terila::network {
         }
         if (id == ids.play_set_carried_item) {
             if (payload.size() < 2) return;
-            carried_slot_ = static_cast<std::int32_t>((payload[0] << 8) | payload[1]);
+            // The slot is a signed short on the wire, so a client can name one the hotbar
+            // does not have; keeping it would leave the held item pointing at nothing.
+            const std::int32_t requested =
+                static_cast<std::int32_t>((payload[0] << 8) | payload[1]);
+            carried_slot_ = std::clamp(requested, 0,
+                kInventorySlots - kMainInventorySlots - 1);
             refresh_held_item();
             return;
         }
@@ -200,7 +214,9 @@ namespace terila::network {
         }
         if (id == ids.play_player_action) {
             const auto action = terila::protocol::read_varint(payload.data(), payload.size());
-            if (!action.has_value() || payload.size() < action->consumed + 8) {
+            // The position is eight bytes, then one face byte and at least one sequence
+            // byte: a payload that stops earlier leaves the sequence offset past its end.
+            if (!action.has_value() || payload.size() < action->consumed + 9) {
                 LOG_WARN(Network, "invalid player_action ({} bytes)", payload.size());
                 return;
             }

@@ -55,9 +55,11 @@ namespace terila::network {
         world_.set(pos, state, dimension_);
         // Sand that lost its support and water that just found a gap are both the same
         // question: the simulations are told about every edit a command makes.
-        falling_.block_changed(pos);
-        fluids_.block_changed(pos);
-        notify_redstone(pos);
+        if (simulates_here()) {
+            falling_.block_changed(pos);
+            fluids_.block_changed(pos);
+            notify_redstone(pos);
+        }
         persist_block_change(pos);
         send_world_block(pos, state);
         return true;
@@ -216,9 +218,11 @@ namespace terila::network {
         const std::int32_t broken = state_at(target);
         world_.set(target, air_state_, dimension_);
         // Whatever stood on it may now be hanging, so it and the cell above get a tick.
-        falling_.block_changed(target);
-        fluids_.block_changed(target);
-        notify_redstone(target);
+        if (simulates_here()) {
+            falling_.block_changed(target);
+            fluids_.block_changed(target);
+            notify_redstone(target);
+        }
         // Creative breaks leave nothing behind: a drop would only be collected into the
         // inventory the player is arranging by hand, landing on whatever stack sits first.
         if (gamemode_ == 0) {
@@ -329,9 +333,11 @@ namespace terila::network {
         world_.set(target, placed, dimension_);
         // A placed sand is scheduled like any other block that might not stay up, and the
         // water around a placement checks whether it can flow into the new gap.
-        falling_.block_changed(target);
-        fluids_.block_changed(target);
-        notify_redstone(target);
+        if (simulates_here()) {
+            falling_.block_changed(target);
+            fluids_.block_changed(target);
+            notify_redstone(target);
+        }
         persist_block_change(target);
         send_block_change(target, placed, sequence);
         LOG_DEBUG(Network, "{} placed block state {} at ({}, {}, {})",
@@ -351,6 +357,14 @@ namespace terila::network {
         const terila::world::BlockPos faced{ clicked.x + kFaceOffset[face][0],
                                              clicked.y + kFaceOffset[face][1],
                                              clicked.z + kFaceOffset[face][2] };
+        // The fluid model holds the overworld's cells, so a bucket used anywhere else would
+        // pour into a world the player is not standing in; the prediction is answered with
+        // the real state instead.
+        if (!simulates_here()) {
+            send_block_change(faced, state_at(faced), sequence);
+            return;
+        }
+
         // A bucket fills the cell it was clicked on when that cell can take fluid (air,
         // plants, snow layers) and the cell the face points at otherwise.
         const auto target = fluids_.can_hold(clicked_pos) ? clicked_pos : faced;
@@ -374,6 +388,12 @@ namespace terila::network {
         std::int32_t sequence) {
         const terila::world::BlockPos target{ clicked.x, clicked.y, clicked.z };
         if (!inside_world(target.y)) {
+            return;
+        }
+
+        // The fluid model is the overworld's, so another dimension has no source to take.
+        if (!simulates_here()) {
+            send_block_change(target, state_at(target), sequence);
             return;
         }
 
