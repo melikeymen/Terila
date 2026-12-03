@@ -75,6 +75,23 @@ namespace terila::network {
             return connection_.hub_->set_gamemode_to(entity, mode);
         }
 
+        const terila::world::advancements::Tree* advancement_tree() const override {
+            return connection_.data_.advancements.get();
+        }
+
+        bool advancement_known(std::string_view advancement) const override {
+            return connection_.data_.advancements != nullptr &&
+                connection_.data_.advancements->find(advancement) != nullptr;
+        }
+
+        bool set_advancement(std::int32_t entity, std::string_view advancement,
+            std::string_view criterion, bool grant) override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.apply_advancement(advancement, criterion, grant);
+            }
+            return connection_.hub_->set_advancement_to(entity, advancement, criterion, grant);
+        }
+
         int gamemode(std::int32_t entity) const override {
             if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
                 return connection_.gamemode_;

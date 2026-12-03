@@ -117,6 +117,10 @@ namespace terila::network {
             return false;
         }
 
+        // An item that reached the inventory is what most of the early advancements ask
+        // for, so the tree is checked here instead of on a timer.
+        check_inventory_advancements();
+
         LOG_DEBUG(Network, "{} picked up {} x{}", username_, item_id, count);
         return true;
     }

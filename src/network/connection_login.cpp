@@ -289,6 +289,11 @@ namespace terila::network {
                 }
             }
 
+            // The tree goes out before the player can look at it, and the inventory he joined
+            // with is checked once so a resumed player is credited for what he carries.
+            send_advancements(true);
+            check_inventory_advancements();
+
             state_ = State::Play;
             joined_ = true;
             {
@@ -359,6 +364,15 @@ namespace terila::network {
                 hub_->set_mode_setter(entity_id_, [weak_self](int mode) {
                     if (const auto connection = weak_self.lock()) {
                         return connection->apply_gamemode(mode);
+                    }
+                    return false;
+                });
+                // /advancement from anybody's connection lands here when the target is this
+                // player: the progress and the client behind it are this connection's.
+                hub_->set_advancement_setter(entity_id_, [weak_self](
+                    std::string_view advancement, std::string_view criterion, bool grant) {
+                    if (const auto connection = weak_self.lock()) {
+                        return connection->apply_advancement(advancement, criterion, grant);
                     }
                     return false;
                 });
