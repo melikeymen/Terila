@@ -1,4 +1,4 @@
-# The block and biome ids of one generated chunk, in the text format the parity tools read.
+﻿# The block and biome ids of one generated chunk, in the text format the parity tools read.
 #
 # This target exists for tools/parity: it prints what the generator produced so a region file
 # written by the real server can be diffed against it block by block.
@@ -23,3 +23,4 @@ if(WIN32)
 endif()
 
 terila_copy_runtime(worldgen_dump)
+target_link_libraries(worldgen_dump PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson terila_simd)

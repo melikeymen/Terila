@@ -60,6 +60,46 @@ namespace terila::world::worldgen {
                 static_cast<std::size_t>(ix);
         }
 
+        // A read down one vertical line. Every block of a column shares the two horizontal
+        // cell indices and fractions, so a fill pass or a height walk computes them once
+        // instead of once per block; the blend is the same arithmetic on the same corners.
+        struct Column {
+            const DensityGrid* grid = nullptr;
+            int ix = 0;
+            int iz = 0;
+            double tx = 0.0;
+            double tz = 0.0;
+
+            double at(std::int32_t y) const {
+                const int iy = std::clamp((y - grid->origin_y) >> 3, 0, grid->y_count - 2);
+                const double ty = static_cast<double>(y - (grid->origin_y + iy * 8)) / 8.0;
+                const std::size_t stride = static_cast<std::size_t>(grid->cells_x) *
+                    static_cast<std::size_t>(grid->cells_z);
+                const std::size_t first = grid->index(ix, iy, iz);
+                const double corners[8] = {
+                    grid->values[first],
+                    grid->values[first + 1],
+                    grid->values[first + grid->cells_x],
+                    grid->values[first + grid->cells_x + 1],
+                    grid->values[first + stride],
+                    grid->values[first + stride + 1],
+                    grid->values[first + stride + grid->cells_x],
+                    grid->values[first + stride + grid->cells_x + 1],
+                };
+                return blend_cell(corners, tx, ty, tz);
+            }
+        };
+
+        Column column(std::int32_t x, std::int32_t z) const {
+            Column line;
+            line.grid = this;
+            line.ix = std::clamp((x - origin_x) >> 2, 0, cells_x - 2);
+            line.iz = std::clamp((z - origin_z) >> 2, 0, cells_z - 2);
+            line.tx = static_cast<double>(x - (origin_x + line.ix * 4)) / 4.0;
+            line.tz = static_cast<double>(z - (origin_z + line.iz * 4)) / 4.0;
+            return line;
+        }
+
         double at(std::int32_t x, std::int32_t y, std::int32_t z) const {
             const int ix = std::clamp((x - origin_x) >> 2, 0, cells_x - 2);
             const int iz = std::clamp((z - origin_z) >> 2, 0, cells_z - 2);

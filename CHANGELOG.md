@@ -5,8 +5,6 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
-<<<<<<< Updated upstream
-=======
 ### Changed
 
 - The contributor agreement grants its licence to the project's copyright holder, who is
@@ -41,7 +39,6 @@ All notable changes to Terila, newest first. Format follows
   different chunks once earlier tests had filled that table. A slot now compares the world
   and the three cell coordinates it holds
 
->>>>>>> Stashed changes
 ### Added
 
 - Advancements: the pack's tree reaches every client at login with the display each one

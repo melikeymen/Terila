@@ -4,6 +4,7 @@
 #include "protocol/player_state.hpp"
 #include "world/chunk_encoder.hpp"
 #include "world/chunk_decoder.hpp"
+#include "world/simd.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -100,6 +101,18 @@ namespace terila::network {
         for (int sy = 0; sy < sections; ++sy) {
             const auto& sec = chunk.sections[static_cast<std::size_t>(sy)];
             const auto& base = generated.sections[static_cast<std::size_t>(sy)];
+            // A section the store holds exactly as generated needs no per-block comparison:
+            // the same bits and the same palette mean the same state at every index.
+            if (sec.block_bits == base.block_bits && sec.block_palette == base.block_palette) {
+                if (sec.block_bits == 0) {
+                    continue;
+                }
+                if (sec.block_states.size() >= 4096 && base.block_states.size() >= 4096 &&
+                    world::simd::first_difference(sec.block_states.data(),
+                        base.block_states.data(), 4096) == 4096) {
+                    continue;
+                }
+            }
             const std::int32_t section_y = chunk.min_y + sy * 16;
             for (int i = 0; i < 4096; ++i) {
                 const std::int32_t state = terila::world::section_state(sec, i);

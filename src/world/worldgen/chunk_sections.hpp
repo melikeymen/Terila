@@ -27,12 +27,14 @@ namespace terila::world::worldgen {
             const std::int32_t* source = blocks.data() + static_cast<std::size_t>(sy) * 4096;
 
             // The palette keeps the order the states first appear in, so the packed indices
-            // and the client's lookup address the same list. The run test keeps this pass at
-            // one comparison per run instead of one palette walk per block.
+            // and the client's lookup address the same list. A run of one state is skipped
+            // whole, so this pass costs one comparison per run instead of one per block.
             std::int32_t last_state = -1;
-            for (int i = 0; i < 4096; ++i) {
-                const std::int32_t state = source[i];
+            int cell = 0;
+            while (cell < 4096) {
+                const std::int32_t state = source[cell];
                 if (state == last_state) {
+                    ++cell;
                     continue;
                 }
                 last_state = state;
@@ -46,6 +48,7 @@ namespace terila::world::worldgen {
                 if (!known) {
                     palette.push_back(state);
                 }
+                cell += simd::run_length(source + cell, 4096 - cell, state);
             }
 
             const int non_air = 4096 - simd::count_equal(source, 4096, air);
