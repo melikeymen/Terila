@@ -23,6 +23,12 @@ All notable changes to Terila, newest first. Format follows
 - Advancements: the icon's component patch travels as an added and a removed count, so the
   update packet no longer lands a byte short and the client stops dropping the connection
   while it decodes the tree
+- The ore pass kept its biome cells in a table on the generating thread but keyed a slot by
+  XORing the world id with the cell's height, so one world at one height and the next world
+  nine cells higher could answer the same entry. A generator then read another world's
+  biome and grew its veins under the wrong gate, and two generators of one seed produced
+  different chunks once earlier tests had filled that table. A slot now compares the world
+  and the three cell coordinates it holds
 
 ### Added
 

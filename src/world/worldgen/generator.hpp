@@ -579,16 +579,21 @@ namespace terila::world::worldgen {
                         const std::int32_t cell_x = x >> 2;
                         const std::int32_t cell_y = y >> 2;
                         const std::int32_t cell_z = z >> 2;
-                        const std::uint64_t key = terrain::detail::hash64(world_id_ ^
+                        // The hash only picks the slot; the slot is then checked against the
+                        // world and the cell it stores. A packed key cannot be trusted for
+                        // that: world 7 at y 3 and world 8 at y 12 pack to the same bits.
+                        const std::uint64_t key = terrain::detail::hash64(
+                            (static_cast<std::uint64_t>(world_id_) *
+                                0x9E3779B97F4A7C15ull) ^
                             (static_cast<std::uint64_t>(
-                                static_cast<std::uint32_t>(cell_x)) << 44) ^
+                                static_cast<std::uint32_t>(cell_x)) << 40) ^
                             (static_cast<std::uint64_t>(
-                                static_cast<std::uint32_t>(cell_z)) << 20) ^
+                                static_cast<std::uint32_t>(cell_z)) << 16) ^
                             static_cast<std::uint64_t>(static_cast<std::uint32_t>(cell_y)));
                         BiomeCellCache::Slot& slot = cells.slots[
                             static_cast<std::size_t>(key) & (BiomeCellCache::kSlots - 1)];
                         ++biome_calls;
-                        if (slot.key == key) {
+                        if (slot.holds(world_id_, cell_x, cell_y, cell_z)) {
                             return slot.biome;
                         }
                         const auto started = std::chrono::steady_clock::now();
@@ -605,7 +610,11 @@ namespace terila::world::worldgen {
                             biome_ms += std::chrono::duration<double, std::milli>(
                                 done - started).count();
                         }
-                        slot.key = key;
+                        slot.world = world_id_;
+                        slot.x = cell_x;
+                        slot.y = cell_y;
+                        slot.z = cell_z;
+                        slot.valid = true;
                         slot.biome = result;
                         return result;
                     });
@@ -1650,13 +1659,25 @@ namespace terila::world::worldgen {
 
         // The biome of one 4x4x4 cell, which is the resolution the game itself resolves
         // biomes at. The ore pass tests a few thousand blocks of a chunk and most of them
-        // share a cell, so the depth walk behind a biome is paid once per cell.
+        // share a cell, so the depth walk behind a biome is paid once per cell. The table
+        // compares the world and the cell itself instead of a packed key, which would let
+        // two worlds and heights alias and answer each other's biome.
         struct BiomeCellCache {
             static constexpr int kSlots = 2048;
 
             struct Slot {
-                std::uint64_t key = ~0ull;
+                std::uint64_t world = 0;
+                std::int32_t x = 0;
+                std::int32_t y = 0;
+                std::int32_t z = 0;
+                bool valid = false;
                 int biome = -1;
+
+                bool holds(std::uint64_t want_world, std::int32_t want_x,
+                    std::int32_t want_y, std::int32_t want_z) const {
+                    return valid && world == want_world && x == want_x && y == want_y &&
+                        z == want_z;
+                }
             };
 
             Slot slots[kSlots]{};
