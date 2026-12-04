@@ -1,0 +1,78 @@
+#include "server/plugin_runtime.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "log/logger.hpp"
+#include "network/player_hub.hpp"
+#include "plugin/plugin_host.hpp"
+
+namespace terila::server {
+
+    void PluginRuntime::load(const std::filesystem::path& install_root) {
+        auto& host = plugin::PluginHost::instance();
+        host.load_all(install_root / "plugins", install_root / "config" / "plugin-grants");
+        LOG_INFO(Plugin, "plugins: {} package(s), runtime {}", host.plugins().size(),
+            host.has_runtime() ? host.runtime_name() : std::string("none"));
+        // A package that did not start is reported, never dropped: an operator sees why.
+        for (const auto& plugin : host.plugins()) {
+            if (plugin.enabled) {
+                LOG_INFO(Plugin, "enabled {} v{} with {} capabilities", plugin.manifest.id,
+                    plugin.manifest.version, plugin.effective.size());
+            }
+            else {
+                LOG_WARN(Plugin, "{} v{}: {}", plugin.manifest.id, plugin.manifest.version,
+                    plugin.status);
+            }
+        }
+    }
+
+    void PluginRuntime::attach(terila::network::PlayerHub& hub) {
+        auto& host = plugin::PluginHost::instance();
+
+        // The host asks by index, so the answer needs a stable order: ascending entity id.
+        // Both halves read that same order, which keeps an index valid across join and leave.
+        const auto online_rows = [&hub] {
+            auto members = hub.member_info();
+            std::sort(members.begin(), members.end(), [](const auto& left, const auto& right) {
+                return left.entity < right.entity;
+            });
+            std::vector<plugin::PlayerRow> rows;
+            rows.reserve(members.size());
+            for (const auto& member : members) {
+                rows.push_back(plugin::PlayerRow{ member.entity, member.name,
+                    static_cast<std::int32_t>(member.dimension), member.x, member.y, member.z });
+            }
+            return rows;
+        };
+        host.set_player_source({ [&hub] { return hub.count(); },
+            [online_rows](std::size_t index, plugin::PlayerRow& row) {
+                const auto all = online_rows();
+                if (index >= all.size()) return false;
+                row = all[index];
+                return true;
+            } });
+
+        // A plugin's chat.send leaves through the server's own system-chat packet, so it
+        // reaches exactly the players a server message reaches.
+        host.set_chat_sink([&hub](std::int32_t target, std::string_view text) {
+            // Target 0 is everyone; the hub answers false when a named player is not online,
+            // which is what turns chat.send's bad target into -1.
+            if (target != 0) return hub.message_to(target, text);
+            for (const std::int32_t id : hub.members()) {
+                hub.message_to(id, text);
+            }
+            return true;
+        });
+    }
+
+    void PluginRuntime::unload() {
+        plugin::PluginHost::instance().unload_all();
+    }
+
+} // namespace terila::server

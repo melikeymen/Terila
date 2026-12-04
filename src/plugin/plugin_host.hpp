@@ -24,38 +24,13 @@
 #include <vector>
 
 #include "plugin/manifest.hpp"
+#include "plugin/services.hpp"
 
 namespace terila::plugin {
 
     // A plugin that keeps trapping is a broken plugin: the event is dropped, and after this
     // many traps the instance is released and the run continues without it.
     inline constexpr std::int32_t kMaxTraps = 32;
-
-    // One online player as player.read reports it. The record is a fixed size so the
-    // guest can size its own buffer, little-endian throughout:
-    //
-    //   0  i32  entity id
-    //   4  name, 32 bytes, NUL padded (a longer name is truncated to 31 bytes)
-    //   36 i32  dimension
-    //   40 f64  x, 48 f64 y, 56 f64 z
-    inline constexpr std::int32_t kPlayerRecordSize = 64;
-    inline constexpr std::int32_t kPlayerNameSize = 32;
-
-    struct PlayerRow {
-        std::int32_t entity = 0;
-        std::string name;
-        std::int32_t dimension = 0;
-        double x = 0.0;
-        double y = 0.0;
-        double z = 0.0;
-    };
-
-    // The server's answer to "who is online". Both halves must agree on one order (the server
-    // sorts by entity id), so an index that count returned stays valid for read.
-    struct PlayerSource {
-        std::function<std::size_t()> count;
-        std::function<bool(std::size_t index, PlayerRow& row)> read;
-    };
 
     struct Plugin {
         std::filesystem::path directory;

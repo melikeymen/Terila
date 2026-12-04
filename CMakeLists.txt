@@ -634,6 +634,10 @@ set(TERILA_WASMTIME_DIR "" CACHE PATH
 
 target_sources(terila PRIVATE "src/plugin/plugin_host.cpp")
 
+# The server's half of the plugin boundary: where the packs live, who is online, and
+# how a line of text reaches the players.
+target_sources(terila PRIVATE "src/server/plugin_runtime.cpp")
+
 add_executable(plugin_tests
     "src/plugin/plugin_host.cpp"
     "src/log/logger.cpp"

@@ -29,7 +29,7 @@
 #include "world/world_generator.hpp"
 #include "version/mc_version.hpp"
 #include "world/trf/trf_store.hpp"
-#include "plugin/plugin_host.hpp"
+#include "server/plugin_runtime.hpp"
 #include <nlohmann/json.hpp>
 #include <memory>
 #include <optional>
@@ -1058,23 +1058,8 @@ int main() {
 
     // Plugins are optional and the gate never trusts the package: a folder without a
     // permission request is not a plugin, and a package without a grant stays disabled.
-    // Both directories sit next to the executable, like the world and the config files, so a
-    // build started from any working directory reads the same packs.
-    auto& plugins = terila::plugin::PluginHost::instance();
-    const fs::path install_root = executable_directory();
-    plugins.load_all(install_root / "plugins", install_root / "config" / "plugin-grants");
-    LOG_INFO(Plugin, "plugins: {} package(s), runtime {}", plugins.plugins().size(),
-        plugins.has_runtime() ? plugins.runtime_name() : std::string("none"));
-    for (const auto& plugin : plugins.plugins()) {
-        if (plugin.enabled) {
-            LOG_INFO(Plugin, "enabled {} v{} with {} capabilities", plugin.manifest.id,
-                plugin.manifest.version, plugin.effective.size());
-        }
-        else {
-            LOG_WARN(Plugin, "{} v{}: {}", plugin.manifest.id, plugin.manifest.version,
-                plugin.status);
-        }
-    }
+    terila::server::PluginRuntime plugins;
+    plugins.load(executable_directory());
 
     std::vector<std::weak_ptr<terila::network::Connection>> players;
 
@@ -1149,41 +1134,7 @@ int main() {
         player_hub->set_player_type_id(it->second);
     }
 
-    // A plugin's chat.send leaves through the server's own system-chat packet, so it reaches
-    // exactly the players a server message reaches. The hub outlives the plugins: unload runs
-    // before it is dropped.
-    // The plugin host asks by index, so the answer needs a stable order: ascending entity id.
-    // Both halves read that same order, which keeps an index valid across join and leave.
-    const auto online_rows = [player_hub] {
-        auto members = player_hub->member_info();
-        std::sort(members.begin(), members.end(), [](const auto& left, const auto& right) {
-            return left.entity < right.entity;
-        });
-        std::vector<terila::plugin::PlayerRow> rows;
-        rows.reserve(members.size());
-        for (const auto& member : members) {
-            rows.push_back(terila::plugin::PlayerRow{ member.entity, member.name,
-                static_cast<std::int32_t>(member.dimension), member.x, member.y, member.z });
-        }
-        return rows;
-    };
-    plugins.set_player_source({ [player_hub] { return player_hub->count(); },
-        [online_rows](std::size_t index, terila::plugin::PlayerRow& row) {
-            const auto all = online_rows();
-            if (index >= all.size()) return false;
-            row = all[index];
-            return true;
-        } });
-
-    plugins.set_chat_sink([player_hub](std::int32_t target, std::string_view text) {
-        // Target 0 is everyone; the hub answers false when a named player is not online, which
-        // is what turns chat.send's bad target into -1.
-        if (target != 0) return player_hub->message_to(target, text);
-        for (const std::int32_t id : player_hub->members()) {
-            player_hub->message_to(id, text);
-        }
-        return true;
-    });
+    plugins.attach(*player_hub);
 
     // Boat items put a hull in the world instead of a block. The chest variants are left out
     // for now: a boat with a chest wants a container this server does not open yet.
@@ -1417,7 +1368,7 @@ int main() {
 
     // Plugin instances hold engine stores and wasm memory, so they are released while the
     // log still writes.
-    plugins.unload_all();
+    plugins.unload();
 
     if (auto flushed = chunk_store.flush(); !flushed) {
         LOG_WARN(Main, "flushing region metadata failed: {}", flushed.error().detail);

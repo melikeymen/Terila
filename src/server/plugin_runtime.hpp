@@ -1,0 +1,29 @@
+#pragma once
+
+// The server's half of the plugin boundary. It decides where the packs and the grants live,
+// hands the host what the server can answer for it, and releases the instances on shutdown.
+// Everything the rest of the server does with plugins goes through this one object, so an
+// event source or another host function is added in one place instead of in main().
+
+#include <filesystem>
+
+namespace terila::network {
+    class PlayerHub;
+}
+
+namespace terila::server {
+
+    class PluginRuntime {
+    public:
+        // Packs and grants sit next to the executable, like the world and the config files, so
+        // a build started from any working directory reads the same ones.
+        void load(const std::filesystem::path& install_root);
+
+        // The hub has to outlive the plugins: unload() runs before it is destroyed, and the
+        // callbacks installed here are only valid while it is alive.
+        void attach(terila::network::PlayerHub& hub);
+
+        void unload();
+    };
+
+} // namespace terila::server

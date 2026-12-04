@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The server's side of the plugin boundary lives in one file instead of `main`:
+  loading the packs next to the executable, handing the host the online players and
+  the chat delivery, and releasing the instances on shutdown moved to
+  `server/plugin_runtime`, and the player record the host reads is described in a
+  header of its own
 - The contributor agreement grants its licence to the project's copyright holder, who is
   named in the document, instead of an unnamed maintainer group, so the grant has a party
   that can actually hold it while the copyright stays with the contributor. The document
