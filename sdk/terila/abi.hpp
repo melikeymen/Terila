@@ -1,0 +1,82 @@
+#pragma once
+
+// The bytes a plugin and the host agree on. Every type here is fixed size and is read or
+// written without a parser, so a service that is added later appends a context entry or a
+// struct field and never moves what an existing plugin already reads.
+
+#include <cstdint>
+#include <string_view>
+
+namespace terila::sdk::abi {
+
+    inline constexpr std::uint32_t kContextMagic = 0x54435458u;  // 'TCTX'
+    inline constexpr std::uint32_t kAbiVersion = 1;
+
+    // bit0: the plugin runs from the server's own directory; bit1: a wasm runtime is
+    // present, so the plugin can actually call the services it was given.
+    inline constexpr std::uint32_t kFlagTrustLocal = 1u << 0;
+    inline constexpr std::uint32_t kFlagHasRuntime = 1u << 1;
+
+    // Service ids. Append only: a renumbered id silently points a released plugin at the
+    // wrong service, and nothing in the format would catch it.
+    enum ApiId : std::uint16_t {
+        kLog = 1,
+        kChat = 2,
+        kCommands = 3,
+        kPlayers = 4,
+        kWorld = 5,
+        kItems = 6,
+        kEnchants = 7,
+        kPackets = 8,
+        kStorage = 9,
+        kScheduler = 10,
+        kEvents = 11,
+        kEffects = 12,
+        kEntities = 13,
+        kMessaging = 14,
+        kConfig = 15,
+        kRandom = 16,
+    };
+
+    // One line of the context directory. The host sorts the entries by id; a handle of zero
+    // means the service was not opened for this plugin, which the SDK reports as skipped
+    // rather than as a host failure.
+    struct ApiEntry {
+        std::uint16_t api_id;
+        std::uint16_t abi_minor;
+        std::uint32_t handle;
+    };
+
+    static_assert(sizeof(ApiEntry) == 8, "the context directory is read as a packed array");
+
+    // The context the host writes into guest memory before the entry point runs. The entries
+    // follow this header, `api_count` of them.
+    struct ContextHeader {
+        std::uint32_t magic;
+        std::uint32_t abi_version;
+        std::uint32_t flags;
+        std::uint32_t api_count;
+    };
+
+    static_assert(sizeof(ContextHeader) == 16, "the context header is fixed at 16 bytes");
+
+    // A player as the players service reports one. The layout is frozen for abi_version 1:
+    // the padding after entity_id and after dimension is part of it, which is why the
+    // reserved tail is sized rather than left to the compiler.
+    struct PlayerView {
+        std::int32_t entity_id;
+        std::int64_t player_id;  // the stable half of the UUID, the key plugin state uses
+        std::uint8_t uuid[16];
+        char name[32];
+        std::int32_t dimension;
+        double x;
+        double y;
+        double z;
+        std::int32_t game_mode;
+        std::int32_t ping_ms;
+        std::uint8_t reserved[12];
+    };
+
+    static_assert(sizeof(PlayerView) == 120, "the player record crosses the boundary at 120 bytes");
+
+} // namespace terila::sdk::abi

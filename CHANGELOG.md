@@ -5,6 +5,15 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- The plugin SDK exists as its own header-only library under `sdk/`, which is what a
+  plugin compiles against and what the server never links: the service directory the host
+  writes into guest memory (magic, ABI version, one entry per opened service), a `Status`
+  that tells a missing grant from a host refusal, and the first three services — `log`,
+  `chat` and the online `players` — all of which answer without entering the host when
+  their grant did not open a handle
+
 ### Changed
 
 - The server's side of the plugin boundary lives in one file instead of `main`:

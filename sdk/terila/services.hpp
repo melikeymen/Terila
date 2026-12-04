@@ -1,0 +1,103 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
+#include "terila/abi.hpp"
+#include "terila/imports.hpp"
+#include "terila/status.hpp"
+
+namespace terila::sdk {
+
+    // One opened service. A zero handle means the grant did not include it; every method of
+    // such a service answers without entering the host.
+    struct Service {
+        std::uint32_t handle = 0;
+
+        explicit constexpr operator bool() const noexcept { return handle != 0; }
+    };
+
+    class Log {
+    public:
+        constexpr Log() = default;
+        explicit constexpr Log(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // One line, already folded by the host: the level comes from the logger, not from
+        // the text, so there is nothing to prefix here.
+        [[nodiscard]] Status write(std::string_view line) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_log_write(service_.handle,
+                reinterpret_cast<Pointer>(line.data()), static_cast<std::uint32_t>(line.size())) };
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
+    class Chat {
+    public:
+        static constexpr std::int32_t kEveryone = 0;
+
+        constexpr Chat() = default;
+        explicit constexpr Chat(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // Target zero reaches every player and a positive id reaches one of them. The host
+        // answers a negative code when that player is not online.
+        [[nodiscard]] Status send(std::int32_t target, std::string_view line) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_chat_send(service_.handle, target,
+                reinterpret_cast<Pointer>(line.data()), static_cast<std::uint32_t>(line.size())) };
+        }
+
+        [[nodiscard]] Status broadcast(std::string_view line) const {
+            return send(kEveryone, line);
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
+    // The online players, in the order the server fixes, so an index that online() covered
+    // stays valid for at() during the same callback.
+    class Players {
+    public:
+        constexpr Players() = default;
+        explicit constexpr Players(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // Zero when the service is absent as well as when nobody is online; service() says
+        // which of the two it was.
+        [[nodiscard]] std::int32_t online() const {
+            if (!service_) return 0;
+            return terila_players_online(service_.handle);
+        }
+
+        // One record, copied out of the host. An index outside the list answers nothing.
+        [[nodiscard]] std::optional<abi::PlayerView> at(std::uint32_t index) const {
+            if (!service_) return std::nullopt;
+            abi::PlayerView view{};
+            const std::int32_t status = terila_players_read(service_.handle, index,
+                reinterpret_cast<Pointer>(&view));
+            if (status != static_cast<std::int32_t>(sizeof view)) return std::nullopt;
+            return view;
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
+    // The host truncates the name to 31 bytes, so this is a view into the record and never
+    // allocates.
+    inline std::string_view player_name(const abi::PlayerView& view) noexcept {
+        std::size_t length = 0;
+        while (length < sizeof view.name && view.name[length] != '\0') ++length;
+        return std::string_view(view.name, length);
+    }
+
+} // namespace terila::sdk
