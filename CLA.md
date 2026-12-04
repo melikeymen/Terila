@@ -1,5 +1,7 @@
 # Terila Contributor License Agreement
 
+Version 2 — 2026-12-04
+
 Thank you for contributing to Terila. This agreement gives the project the rights it needs
 to keep distributing your work, while you keep the copyright on it. It covers every
 contribution you send to this repository, past and future, and you sign it once by posting
@@ -12,16 +14,17 @@ project.
 
 ## 1. Copyright license
 
-You grant the Terila maintainers a perpetual, worldwide, non-exclusive, royalty-free,
-irrevocable copyright license to reproduce, prepare derivative works of, publicly display,
-publicly perform, sublicense and distribute your contributions and such derivative works.
+You grant the copyright holder of Terila, who publishes as melikeymen, a perpetual,
+worldwide, non-exclusive, royalty-free, irrevocable copyright license to reproduce, prepare
+derivative works of, publicly display, publicly perform, sublicense and distribute your
+contributions and such derivative works.
 This includes the right to license the contribution, alone or as part of the project, under
 the GNU Lesser General Public License version 3 or any later version, and under any other
 license the project adopts later.
 
 ## 2. Patent license
 
-You grant the Terila maintainers and every recipient of the software a perpetual,
+You grant the copyright holder of Terila and every recipient of the software a perpetual,
 worldwide, non-exclusive, royalty-free, irrevocable patent license to make, have made, use,
 offer to sell, sell, import and otherwise transfer your contribution, limited to the patent
 claims you own or control that are necessarily infringed by your contribution alone or by
@@ -49,8 +52,8 @@ project ships under, which stays in `LICENSE.txt`.
 ## 5. Reporting a mistake
 
 If you find that a contribution you signed for was not yours to license, open an issue and
-the maintainers will remove it. Apart from that, the licenses above cannot be withdrawn for
-contributions already distributed.
+the copyright holder will remove it. Apart from that, the licenses above cannot be
+withdrawn for contributions already distributed.
 
 ---
 

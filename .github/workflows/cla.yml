@@ -22,7 +22,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          path-to-signatures: "signatures/version1/cla.json"
+          path-to-signatures: "signatures/version2/cla.json"
           path-to-document: "https://github.com/melikeymen/Terila/blob/main/CLA.md"
           branch: "main"
           allowlist: dependabot[bot],github-actions[bot],bot*
@@ -31,7 +31,7 @@ jobs:
           custom-notsigned-prcomment: |
             Thank you for your contribution.
 
-            Terila asks every contributor to sign the CLA once before their first pull request is merged. It is one comment: read [CLA.md](https://github.com/melikeymen/Terila/blob/main/CLA.md), then post the sentence below in this pull request.
+            Terila asks every contributor to sign the CLA once before their first pull request is merged. It is one comment: read [CLA.md](https://github.com/melikeymen/Terila/blob/main/CLA.md) (version 2), then post the sentence below in this pull request.
           custom-pr-sign-comment: "I have read the CLA Document and I hereby sign the CLA"
           custom-allsigned-prcomment: "All contributors have signed the CLA."
           lock-pullrequest-aftermerge: false
