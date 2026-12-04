@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world/chunk.hpp"
+#include "world/simd.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -478,27 +479,27 @@ namespace terila::world {
                     for (int y = 0; y < 16; ++y) {
                         const int world_y = base_y + y;
                         for (int z = 0; z < 16; ++z) {
-                            for (int x = 0; x < 16; ++x) {
-                                int level = 0;
-                                if (world_y > top_band) {
-                                    level = is_sky ? kMaxLevel : 0;
+                            auto* row = packed.data() + static_cast<std::size_t>(y * 16 + z) * 8;
+                            if (world_y > top_band) {
+                                // Everything above the band is open sky, so the whole row is
+                                // one fill instead of sixteen decisions.
+                                if (is_sky) {
+                                    std::fill_n(row, 8, static_cast<std::uint8_t>(0xFF));
+                                    any = true;
                                 }
-                                else if (world_y >= bottom_band) {
-                                    level = levels[index_of(x, world_y, z)];
-                                }
-                                if (level == 0) {
-                                    continue;
-                                }
-                                any = true;
-                                const int index = (y * 16 + z) * 16 + x;
-                                const auto byte_index = static_cast<std::size_t>(index / 2);
-                                if ((index & 1) == 0) {
-                                    packed[byte_index] |= static_cast<std::uint8_t>(level & 0x0F);
-                                }
-                                else {
-                                    packed[byte_index] |= static_cast<std::uint8_t>((level & 0x0F) << 4);
-                                }
+                                continue;
                             }
+                            if (world_y < bottom_band) {
+                                continue;
+                            }
+                            // A row of sixteen cells is contiguous along x, so the layer
+                            // counts it and packs it into eight bytes in one step.
+                            const std::uint8_t* cells = levels.data() + index_of(0, world_y, z);
+                            if (simd::count_nonzero(cells, 16) == 0) {
+                                continue;
+                            }
+                            any = true;
+                            simd::pack_nibbles(cells, 16, row);
                         }
                     }
                     return std::pair{ any, std::move(packed) };
