@@ -314,3 +314,58 @@ TEST(CommandTreeTest, RejectsAVeryLongArgumentName) {
 
     EXPECT_TRUE(protocol::write_command_tree(nodes, 0).empty());
 }
+
+TEST(CommandTreeTest, AdvancementAsksTheServerForTheWordsOnlyItKnows) {
+    const auto data = command_data();
+    const terila::item::ComponentIds components;
+    const auto registry = make_registry(data, components);
+    const auto nodes = registry.wire_tree();
+
+    const auto* advancement = find_child(nodes, nodes.front(), "advancement");
+    ASSERT_NE(advancement, nullptr);
+    const auto* grant = find_child(nodes, *advancement, "grant");
+    ASSERT_NE(grant, nullptr);
+    const auto* targets = find_child(nodes, *grant, "targets");
+    ASSERT_NE(targets, nullptr);
+
+    for (const char* opening : { "everything", "only", "from", "until", "through" }) {
+        EXPECT_NE(find_child(nodes, *targets, opening), nullptr) << opening;
+    }
+
+    const auto* only = find_child(nodes, *targets, "only");
+    ASSERT_NE(only, nullptr);
+    const auto* id = find_child(nodes, *only, "advancement");
+    ASSERT_NE(id, nullptr);
+
+    EXPECT_EQ(id->suggestions, "minecraft:ask_server");
+    const auto* criterion = find_child(nodes, *id, "criterion");
+    ASSERT_NE(criterion, nullptr);
+    EXPECT_EQ(criterion->suggestions, "minecraft:ask_server");
+}
+
+TEST(CommandTreeTest, AProviderRidesAlongWithTheNode) {
+    const auto build = [](bool provider) {
+        std::vector<protocol::CommandNode> nodes(2);
+        nodes[0].kind = protocol::CommandNode::Root;
+        nodes[0].children = { 1 };
+        nodes[1].kind = protocol::CommandNode::Argument;
+        nodes[1].name = "advancement";
+        nodes[1].parser = 0;
+        if (provider) {
+            nodes[1].suggestions = "minecraft:ask_server";
+        }
+        return protocol::write_command_tree(nodes, 0);
+    };
+
+    const auto plain = build(false);
+    const auto with = build(true);
+    ASSERT_FALSE(plain.empty());
+    ASSERT_FALSE(with.empty());
+
+    // Root flags, child list and index first, so the argument's own flag is the fifth byte.
+    EXPECT_EQ(plain[4], 0x02);
+    EXPECT_EQ(with[4], 0x12);
+    const std::string provider = "minecraft:ask_server";
+    const std::vector<std::uint8_t> needle(provider.begin(), provider.end());
+    EXPECT_TRUE(std::search(with.begin(), with.end(), needle.begin(), needle.end()) != with.end());
+}

@@ -134,6 +134,8 @@ namespace terila::protocol {
         set(ids.play_chat_command, find("play", "serverbound", "minecraft:chat_command"), "play_chat_command");
         set(ids.play_system_chat, find("play", "clientbound", "minecraft:system_chat"), "play_system_chat");
         set(ids.play_commands, find("play", "clientbound", "minecraft:commands"), "play_commands");
+        set(ids.play_update_advancements, find("play", "clientbound", "minecraft:update_advancements"), "play_update_advancements");
+        set(ids.play_seen_advancements, find("play", "serverbound", "minecraft:seen_advancements"), "play_seen_advancements");
         set(ids.play_command_suggestion, find("play", "serverbound", "minecraft:command_suggestion"), "play_command_suggestion");
         set(ids.play_command_suggestions, find("play", "clientbound", "minecraft:command_suggestions"), "play_command_suggestions");
         set(ids.play_set_held_slot, find("play", "clientbound", "minecraft:set_held_slot"), "play_set_held_slot");

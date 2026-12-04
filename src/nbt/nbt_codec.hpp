@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <string_view>
 #include <vector>
 
@@ -250,11 +251,14 @@ namespace terila::nbt {
         T read_number() {
             static_assert(std::is_integral_v<T>);
             need(sizeof(T));
-            T value = 0;
+            // The bytes are gathered unsigned: shifting a signed value left past its top bit
+            // is undefined, and every negative number in a payload does exactly that.
+            using Unsigned = std::make_unsigned_t<T>;
+            Unsigned value = 0;
             for (std::size_t i = 0; i < sizeof(T); ++i) {
-                value = static_cast<T>((value << 8) | data_[position_++]);
+                value = static_cast<Unsigned>((value << 8) | data_[position_++]);
             }
-            return value;
+            return static_cast<T>(value);
         }
 
         std::string read_name() {

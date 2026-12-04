@@ -163,6 +163,11 @@ namespace terila::network {
         using Messenger = std::function<bool(std::string_view text)>;
         using ModeSetter = std::function<bool(int mode)>;
 
+        // /advancement changes progress the owning connection keeps, on the same reasoning
+        // as the game mode: the client that has to be told is the one behind that socket.
+        using AdvancementSetter = std::function<bool(std::string_view advancement,
+            std::string_view criterion, bool grant)>;
+
         void set_teleporter(std::int32_t entity_id, Teleporter teleporter)
         {
             const auto it = players_.find(entity_id);
@@ -207,6 +212,22 @@ namespace terila::network {
             if (it != players_.end()) {
                 it->second.set_mode = std::move(setter);
             }
+        }
+
+        void set_advancement_setter(std::int32_t entity_id, AdvancementSetter setter)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.set_advancement = std::move(setter);
+            }
+        }
+
+        bool set_advancement_to(std::int32_t entity_id, std::string_view advancement,
+            std::string_view criterion, bool grant)
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.set_advancement &&
+                it->second.set_advancement(advancement, criterion, grant);
         }
 
         bool teleport_to(std::int32_t entity_id, double x, double y, double z, float yaw,
@@ -585,6 +606,7 @@ namespace terila::network {
             Traveler travel;
             Messenger message;
             ModeSetter set_mode;
+            AdvancementSetter set_advancement;
         };
 
         // The member list changes only on join and leave, but it is needed on every move

@@ -15,6 +15,7 @@
 #include "network/player_session.hpp"
 #include "protocol/block.hpp"
 #include "protocol/player_state.hpp"
+#include "world/advancements.hpp"
 #include "world/block_world.hpp"
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
@@ -175,9 +176,14 @@ namespace terila::network {
         // The redstone overlay is the overworld's, so an edit in another dimension must not
         // queue cells at the same coordinates that belong to the overworld.
         void notify_redstone(const terila::world::BlockPos& pos) {
-            if (dimension_ == terila::world::DimensionKind::Overworld) {
+            if (simulates_here()) {
                 redstone_.block_changed(pos);
             }
+        }
+        // Falling blocks, fluids and redstone all read their surroundings from the overworld
+        // column, so an edit anywhere else would schedule a change in the overworld.
+        bool simulates_here() const {
+            return dimension_ == terila::world::DimensionKind::Overworld;
         }
         void persist_chunk_edits(std::int32_t cx, std::int32_t cz);
         // /save-all: writes every column this player's dimension edited in memory, then the
@@ -192,6 +198,24 @@ namespace terila::network {
         // read or write.
         bool load_player_data();
         bool save_player() const;
+
+        // The advancement tree as this player sees it: every shown advancement, then the
+        // criteria he has already met. A login resets the client's copy, a change does not.
+        bool send_advancements(bool reset);
+        // A criterion an action just finished, sent as a one-advancement update.
+        void check_inventory_advancements();
+        // The tab the client says it opened, which is the only thing the seen packet carries.
+        void handle_seen_advancements(const std::vector<std::uint8_t>& payload);
+        // The words an argument offers while the client types, answered for the one command
+        // that keeps its list on the server.
+        void handle_command_suggestion(const std::vector<std::uint8_t>& payload);
+        // The client's copy of one advancement after a criterion moved, so a command does
+        // not have to re-send the tree.
+        void send_advancement_state(std::string_view advancement);
+        // /advancement: one criterion, or every criterion when the name is empty. False when
+        // the advancement is unknown or nothing changed.
+        bool apply_advancement(std::string_view advancement, std::string_view criterion,
+            bool grant);
         std::filesystem::path player_file() const;
         // The session as the player file keeps it, and the way a file is put back. The save and
         // the relog both go through these two, so the mapping a test checks is the one that
@@ -744,6 +768,8 @@ namespace terila::network {
         std::int32_t fire_state_ = -1;
         bool portal_ids_ready_ = false;
         std::unordered_map<std::int32_t, std::int32_t> creative_slots_;
+        terila::world::advancements::Progress advancement_progress_;
+        bool advancement_screen_seen_ = false;
     };
 
 } // namespace terila::network
