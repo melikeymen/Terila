@@ -25,6 +25,12 @@ math(EXPR TERILA_MC_TARGET_CODE
 # Directory scope, so the server, the tests and the fuzzers all see the same target.
 add_compile_definitions(TERILA_MC_TARGET=${TERILA_MC_TARGET_CODE})
 
+if(WIN32)
+    # Pinned so every unit that pulls in the Windows headers uses the same target version
+    # and MSVC does not fall back to its default.
+    add_compile_definitions(_WIN32_WINNT=0x0601)
+endif()
+
 add_executable(terila "src/main.cpp")
 
 if(WIN32)

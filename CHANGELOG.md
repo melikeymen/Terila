@@ -26,6 +26,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The region store says so where it deliberately ignores a checked result: a close-time
+  flush, the rollback that clears a slot after a failed write and the advisory directory
+  flush now discard their value explicitly, so the Windows build stops warning about them
+- The build defines `_WIN32_WINNT` once instead of letting MSVC assume a target version
+  whenever a translation unit pulls in the Windows headers
 - Advancements: the icon's component patch travels as an added and a removed count, so the
   update packet no longer lands a byte short and the client stops dropping the connection
   while it decodes the tree

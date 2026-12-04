@@ -35,10 +35,11 @@ namespace terila::world::trf {
             return;
         }
         if (header_dirty_ || footer_dirty_) {
-            write_footer(false);
-            write_header();
+            // close() cannot report a failure, so the flush stays best effort.
+            (void)write_footer(false);
+            (void)write_header();
         }
-        file_.barrier();
+        (void)file_.barrier();
         file_.close();
     }
 
@@ -630,7 +631,8 @@ namespace terila::world::trf {
         std::array<std::byte, slot_size> encoded{};
         slot.encode(encoded);
         if (auto written = file_.write_at(slot_offset_of(id, target), encoded); !written) {
-            file_.write_at(slot_offset_of(id, target), zero);
+            // Clearing the slot is best effort; the caller keeps the original write error.
+            (void)file_.write_at(slot_offset_of(id, target), zero);
             return std::unexpected(written.error());
         }
 
@@ -726,7 +728,8 @@ namespace terila::world::trf {
         std::array<std::byte, slot_size> encoded{};
         tombstone.encode(encoded);
         if (auto written = file_.write_at(slot_offset_of(id, target), encoded); !written) {
-            file_.write_at(slot_offset_of(id, target), zero);
+            // Clearing the slot is best effort; the caller keeps the original write error.
+            (void)file_.write_at(slot_offset_of(id, target), zero);
             return std::unexpected(written.error());
         }
 
@@ -893,7 +896,9 @@ namespace terila::world::trf {
         if (auto replaced = TrfFile::replace(temporary, path_); !replaced) {
             return std::unexpected(replaced.error());
         }
-        TrfFile::sync_directory(path_.parent_path());
+        // A directory flush is advisory: the rename already happened, so a failure here
+        // leaves nothing to roll back.
+        (void)TrfFile::sync_directory(path_.parent_path());
 
         file_.close();
         auto reopened = TrfFile::open(path_);
