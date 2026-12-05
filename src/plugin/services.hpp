@@ -8,31 +8,46 @@
 // Both halves must agree on one order (the server sorts by entity id), so an index that count
 // returned stays valid for read.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
 
+#include "terila/abi.hpp"
+
 namespace terila::plugin {
 
-    // One online player as player.read reports it. The record is a fixed size so the guest can
-    // size its own buffer, little-endian throughout:
-    //
-    //   0  i32  entity id
-    //   4  name, 32 bytes, NUL padded (a longer name is truncated to 31 bytes)
-    //   36 i32  dimension
-    //   40 f64  x, 48 f64 y, 56 f64 z
-    inline constexpr std::int32_t kPlayerRecordSize = 64;
-    inline constexpr std::int32_t kPlayerNameSize = 32;
+    // The record that crosses the boundary is the SDK's PlayerView, declared once in the header
+    // both halves compile against, so a field the host writes is the field a plugin reads.
+    using PlayerView = terila::sdk::abi::PlayerView;
 
+    inline constexpr std::int32_t kPlayerRecordSize =
+        static_cast<std::int32_t>(sizeof(PlayerView));
+    inline constexpr std::int32_t kPlayerNameSize =
+        static_cast<std::int32_t>(sizeof(PlayerView::name));
+
+    // One online player, in the host's own terms: the place and the mode come from the hub,
+    // and the identity is what plugin state can key on.
     struct PlayerRow {
         std::int32_t entity = 0;
+        std::int64_t player_id = 0;
+        std::array<std::uint8_t, 16> uuid{};
         std::string name;
         std::int32_t dimension = 0;
         double x = 0.0;
         double y = 0.0;
         double z = 0.0;
+        std::int32_t game_mode = 0;
     };
+
+    // The stable half of a uuid: its first eight bytes as written. A plugin keys its state on
+    // this because the entity id a player holds today is not the one they hold after a relog.
+    inline std::int64_t player_id_of(const std::array<std::uint8_t, 16>& uuid) noexcept {
+        std::uint64_t value = 0;
+        for (std::size_t i = 0; i < 8; ++i) value = (value << 8) | uuid[i];
+        return static_cast<std::int64_t>(value);
+    }
 
     // The server's answer to "who is online". A missing read makes the two player functions
     // answer "unavailable" instead of failing a call.

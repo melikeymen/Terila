@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "log/logger.hpp"
@@ -45,8 +46,17 @@ namespace terila::server {
             std::vector<plugin::PlayerRow> rows;
             rows.reserve(members.size());
             for (const auto& member : members) {
-                rows.push_back(plugin::PlayerRow{ member.entity, member.name,
-                    static_cast<std::int32_t>(member.dimension), member.x, member.y, member.z });
+                plugin::PlayerRow row;
+                row.entity = member.entity;
+                row.player_id = plugin::player_id_of(member.uuid);
+                row.uuid = member.uuid;
+                row.name = member.name;
+                row.dimension = static_cast<std::int32_t>(member.dimension);
+                row.x = member.x;
+                row.y = member.y;
+                row.z = member.z;
+                row.game_mode = member.gamemode;
+                rows.push_back(std::move(row));
             }
             return rows;
         };

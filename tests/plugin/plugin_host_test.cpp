@@ -259,92 +259,47 @@ TEST(PluginHost, MissingPacksDirectoryIsNotAnError) {
 
 namespace {
 
+    // The address the host writes the service directory to, and the handle field of its first
+    // entry: sixteen header bytes and a four-byte entry prefix in.
+    constexpr std::int32_t kDirectory = 0x0400;
+    constexpr std::int32_t kFirstHandle = kDirectory + 20;
+
+    terila::plugin::PlayerRow row_of(std::int32_t entity, const std::string& name,
+        std::int32_t dimension, double x, double y, double z, std::int32_t mode) {
+        terila::plugin::PlayerRow row;
+        row.entity = entity;
+        row.name = name;
+        row.dimension = dimension;
+        row.x = x;
+        row.y = y;
+        row.z = z;
+        row.game_mode = mode;
+        return row;
+    }
+
     void section(std::string& out, unsigned char id, const std::string& payload) {
         out.push_back(static_cast<char>(id));
         out.push_back(static_cast<char>(payload.size()));
         out += payload;
     }
 
-    // The smallest module that exercises the lifecycle hook: one (i32, i32) -> i32 function
-    // exported as on_load, the shape the host calls it with. `traps` makes it execute
-    // `unreachable`, which is how a plugin refuses to start; otherwise it returns 0. Hand
-    // encoded so the test needs no toolchain.
-    std::string module_with_on_load(bool traps) {
-        std::string bytes("\0asm\1\0\0\0", 8);
-        section(bytes, 1, std::string("\1\x60\2\x7f\x7f\1\x7f", 7));  // (i32, i32) -> i32
-        section(bytes, 3, std::string("\1\0", 2));                // one function, type 0
-        section(bytes, 7, std::string("\1\7on_load\0\0", 11));    // export "on_load"
-        if (traps) {
-            section(bytes, 10, std::string("\1\3\0\0\xb", 5));    // unreachable
-        } else {
-            section(bytes, 10, std::string("\1\4\0\x41\0\xb", 6)); // i32.const 0
-        }
-        return bytes;
+    std::string export_of(const std::string& name, unsigned char index) {
+        std::string out(1, static_cast<char>(name.size()));
+        out += name;
+        out.push_back('\x00');
+        out.push_back(static_cast<char>(index));
+        return out;
     }
 
-    // A module that uses the ABI: it imports one terila host function, keeps one page of
-    // memory with a line of text at offset 16, and returns the status of the last call from
-    // on_load. Two calls in one hook are how the event budget is observed within a call, and
-    // `arguments` says how many i32 parameters the imported function takes (the third is a
-    // chat target).
-    std::string module_using(const std::string& function, int calls = 1, int arguments = 2,
-        std::int32_t target = 0) {
-        std::string bytes("\0asm\1\0\0\0", 8);
-        if (arguments == 3) {
-            // type 0 is the hook, type 1 is the imported function with its extra parameter
-            section(bytes, 1,
-                std::string("\x02\x60\x02\x7f\x7f\x01\x7f\x60\x03\x7f\x7f\x7f\x01\x7f", 14));
-        } else {
-            section(bytes, 1, std::string("\x01\x60\x02\x7f\x7f\x01\x7f", 7));
-        }
-        std::string import("\x01\x06terila", 8);
-        import.push_back(static_cast<char>(function.size()));
-        import += function;
-        import += std::string("\x00", 1);
-        import.push_back(arguments == 3 ? '\x01' : '\x00');  // type index
-        section(bytes, 2, import);
-        section(bytes, 3, std::string("\x01\x00", 2));                       // one function
-        section(bytes, 5, std::string("\x01\x00\x01", 3));                   // one memory
-        section(bytes, 7, std::string("\x02\x06memory\x02\x00\x07on_load\x00\x01", 20));
-
-        std::string body("\x00", 1);  // no locals
-        for (int i = 0; i < calls; ++i) {
-            if (i > 0) body.push_back('\x1a');  // drop the status of the earlier call
-            body += std::string("\x41\x10\x41\x11", 4);   // pointer 16, length 16
-            if (arguments == 3) {
-                body.push_back('\x41');                    // the chat target
-                body.push_back(static_cast<char>(target));
-            }
-            body += std::string("\x10\x00", 2);            // call 0
-        }
-        body.push_back('\x0b');
-        std::string code("\x01", 1);
-        code.push_back(static_cast<char>(body.size()));
-        code += body;
-        section(bytes, 10, code);
-
-        std::string data("\x01\x00\x41\x10\x0b\x10", 6);
-        data += "hello from wasm\n";
-        section(bytes, 11, data);
-        return bytes;
+    std::string memory_export() {
+        std::string out(1, static_cast<char>(6));
+        out += "memory";
+        out.push_back('\x02');
+        out.push_back('\x00');
+        return out;
     }
 
-    // A module with one hook that accepts and one function that always traps, so the trap
-    // policy can be driven without a real event.
-    std::string module_with_a_trap() {
-        std::string bytes("\0asm\1\0\0\0", 8);
-        section(bytes, 1, std::string("\x01\x60\x02\x7f\x7f\x01\x7f", 7));  // (i32,i32)->i32
-        section(bytes, 3, std::string("\x02\x00\x00", 3));  // on_load and boom, type 0
-        section(bytes, 5, std::string("\x01\x00\x01", 3));  // one memory
-        // The name is concatenated because 'b' would continue a \x escape.
-        section(bytes, 7, std::string("\x03\x06memory\x02\x00\x07on_load\x00\x00", 20) +
-                std::string("\x04" "boom\x00\x01", 7));
-        section(bytes, 10,
-            std::string("\x02\x04\x00\x41\x00\x0b\x03\x00\x00\x0b", 10));
-        return bytes;
-    }
-
-    // Signed LEB128, because a constant like 64 does not fit in one byte (0xc0 0x00).
+    // Signed LEB128, because a constant like 0x414 does not fit in one byte.
     std::string i32_const(std::int32_t value) {
         std::string out("\x41", 1);
         std::uint32_t rest = static_cast<std::uint32_t>(value);
@@ -358,32 +313,224 @@ namespace {
         }
     }
 
-    // A module that reads the player list: it imports terila.player_count and
-    // terila.player_read, and on_load asks for one record at offset 16. read_back returns the
-    // entity id the host wrote there, which is how the test sees the guest's own memory.
-    std::string module_reading_players(std::int32_t capacity, std::int32_t index) {
+    // The smallest module with both halves of the lifecycle: an entry point the host calls with
+    // the directory address, and a two-argument export, so a test can prove a loaded instance
+    // is callable. `code` is what the entry point returns; `traps` makes it refuse to start.
+    std::string module_with_entry(bool traps, std::int32_t code) {
         std::string bytes("\0asm\1\0\0\0", 8);
-        // type 0: the hook, type 1: player_count, type 2: player_read
-        section(bytes, 1,
-            std::string("\x03\x60\x02\x7f\x7f\x01\x7f\x60\x00\x01\x7f"
-                        "\x60\x03\x7f\x7f\x7f\x01\x7f",
-                18));
-        // kind 0 (a function) then the type index
-        std::string import("\x02\x06terila\x0c" "player_count\x00\x01", 23);
-        import += std::string("\x06terila\x0b" "player_read\x00\x02", 21);
-        section(bytes, 2, import);
-        section(bytes, 3, std::string("\x02\x00\x00", 3));  // on_load and read_back
-        section(bytes, 5, std::string("\x01\x00\x01", 3));  // one memory
-        section(bytes, 7, std::string("\x03\x06memory\x02\x00\x07on_load\x00\x02", 20) +
-                std::string("\x09" "read_back\x00\x03", 12));
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6));
+        section(bytes, 3, std::string("\x02\x00\x01", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 0);
+        exports += export_of("hook", 1);
+        section(bytes, 7, exports);
 
-        std::string hook("\x00", 1);  // no locals
-        hook += i32_const(16) + i32_const(capacity) + i32_const(index);
-        hook += std::string("\x10\x01\x0b", 3);  // call player_read
-        std::string back("\x00", 1);
-        back += i32_const(16) + std::string("\x28\x02\x00\x0b", 4);  // i32.load 16
-        std::string code("\x02", 1);
-        for (const std::string& body : { hook, back }) {
+        std::string entry(std::string("\x00", 1));
+        if (traps) {
+            entry += std::string("\x00\x0b", 2);
+        } else {
+            entry += i32_const(code);
+            entry += std::string("\x0b", 1);
+        }
+        std::string hook(std::string("\x00", 1));
+        hook += i32_const(7);
+        hook += std::string("\x0b", 1);
+
+        std::string code_section(std::string("\x02", 1));
+        for (const std::string* body : { &entry, &hook }) {
+            code_section.push_back(static_cast<char>(body->size()));
+            code_section += *body;
+        }
+        section(bytes, 10, code_section);
+        return bytes;
+    }
+
+    // A module that reaches one host function through the handle the host handed out: it loads
+    // that handle out of the directory instead of naming a number itself. The entry point makes
+    // `calls` calls and answers zero; `again` repeats one call and hands back its status, so a
+    // test observes the host's answers one at a time. `bump` calls through a handle one past
+    // the real one.
+    std::string module_using(const std::string& function, int calls, int arguments,
+        std::int32_t target, bool bump) {
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x04", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7) +
+            std::string("\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", 8) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6));
+
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(function.size()));
+        import += function;
+        import.push_back('\x00');
+        import.push_back(arguments == 4 ? '\x02' : '\x01');
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x02\x00\x03", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("again", 2);
+        section(bytes, 7, exports);
+
+        const auto call_body = [&]() {
+            std::string body = i32_const(kFirstHandle);
+            body += std::string("\x28\x02\x00", 3);           // i32.load: the handle
+            if (bump) body += std::string("\x41\x01\x6a", 3);  // handle + 1
+            if (arguments == 4) body += i32_const(target);
+            body += i32_const(16);
+            body += i32_const(16);
+            body += std::string("\x10\x00", 2);                // call the import
+            return body;
+        };
+
+        std::string entry(std::string("\x00", 1));
+        for (int i = 0; i < calls; ++i) {
+            entry += call_body();
+            entry += std::string("\x1a", 1);  // the entry point answers zero
+        }
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string again(std::string("\x00", 1));
+        again += call_body();
+        again += std::string("\x0b", 1);
+
+        std::string code(std::string("\x02", 1));
+        for (const std::string* body : { &entry, &again }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01\x00\x41\x10\x0b\x10", 6));
+        data += "hello from wasm\n";
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+    // An entry point that starts and one function that always traps, so the trap policy can be
+    // driven without a real event.
+    std::string module_with_a_trap() {
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6));
+        section(bytes, 3, std::string("\x02\x00\x01", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 0);
+        exports += export_of("boom", 1);
+        section(bytes, 7, exports);
+        section(bytes, 10, std::string("\x02", 1) +
+            std::string("\x04\x00\x41\x00\x0b", 5) +
+            std::string("\x03\x00\x00\x0b", 4));
+        return bytes;
+    }
+
+    // A module that reads the player list through the handle it was given. `attempt` takes the
+    // index and the buffer address as arguments, so a test drives the host one call at a time,
+    // and the two readers answer fields the host wrote.
+    std::string module_reading_players() {
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+
+        const std::string read = "terila_players_read";
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(read.size()));
+        import += read;
+        import += std::string("\x00\x02", 2);
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x04\x00\x01\x01\x01", 5));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x05", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("attempt", 2);
+        exports += export_of("read_entity", 3);
+        exports += export_of("read_game_mode", 4);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string attempt(std::string("\x00", 1));
+        attempt += i32_const(kFirstHandle);
+        attempt += std::string("\x28\x02\x00", 3);
+        attempt += std::string("\x20\x00", 2);  // local 0: the index
+        attempt += std::string("\x20\x01", 2);  // local 1: the buffer address
+        attempt += std::string("\x10\x00\x0b", 3);
+
+        std::string entity(std::string("\x00", 1));
+        entity += i32_const(16);
+        entity += std::string("\x28\x02\x00\x0b", 4);
+
+        std::string mode(std::string("\x00", 1));
+        mode += i32_const(112);  // 16 + the record's game_mode offset
+        mode += std::string("\x28\x02\x00\x0b", 4);
+
+        std::string code(std::string("\x04", 1));
+        for (const std::string* body : { &entry, &attempt, &entity, &mode }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
+    // A module that reads the directory itself: the magic, the entry count, and the first
+    // entry's api id and handle. This is how a test sees exactly what the host wrote before the
+    // entry point ran.
+    std::string module_inspecting_directory() {
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6));
+        section(bytes, 3, std::string("\x05\x00\x01\x01\x01\x01", 6));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x06", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 0);
+        exports += export_of("read_magic", 1);
+        exports += export_of("read_count", 2);
+        exports += export_of("read_api", 3);
+        exports += export_of("read_handle", 4);
+        section(bytes, 7, exports);
+
+        const std::string load32 = std::string("\x28\x02\x00", 3);
+        const std::string load16 = std::string("\x2f\x01\x00", 3);  // i32.load16_u
+        const auto reader = [](std::int32_t address, const std::string& opcode) {
+            std::string body(std::string("\x00", 1));
+            body += i32_const(address);
+            body += opcode;
+            body += std::string("\x0b", 1);
+            return body;
+        };
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+        const std::vector<std::string> bodies{
+            entry,
+            reader(kDirectory, load32),
+            reader(kDirectory + 12, load32),
+            reader(kDirectory + 16, load16),
+            reader(kFirstHandle, load32),
+        };
+
+        std::string code(1, static_cast<char>(bodies.size()));
+        for (const std::string& body : bodies) {
             code.push_back(static_cast<char>(body.size()));
             code += body;
         }
@@ -393,122 +540,151 @@ namespace {
 
 } // namespace
 
-// The third capability: player.read writes one fixed-size record into the guest's own
-// memory, and the guest sees the fields where the ABI says they are.
-TEST(PluginHostRuntime, PlayerReadWritesARecordIntoGuestMemory) {
+// The context the SDK reads: the host writes the header and one entry per granted service
+// before the entry point runs, with handles it can then re-validate.
+TEST(PluginHostRuntime, DirectoryIsWrittenBeforeTheEntryPointRuns) {
     TempTree tree;
-    tree.write("packs/reader/plugin.json", manifest_of("reader"));
-    tree.write("packs/reader/permissions.json", request_of("reader", { "player.read" }));
-    tree.write("grants/reader.json", grant_of("reader", { "player.read" }));
-    tree.write_text("packs/reader/plugin.wasm",
-        module_reading_players(terila::plugin::kPlayerRecordSize, 0));
+    tree.write("packs/dir/plugin.json", manifest_of("dir"));
+    tree.write("packs/dir/permissions.json",
+        request_of("dir", { "log.write", "chat.send", "player.read" }));
+    tree.write("grants/dir.json",
+        grant_of("dir", { "log.write", "chat.send", "player.read" }));
+    tree.write_text("packs/dir/plugin.wasm", module_inspecting_directory());
 
     PluginHost& host = PluginHost::instance();
-    std::vector<terila::plugin::PlayerRow> online{
-        { 9, "Steve", 1, 10.5, 64.0, -2.0 },
-        { 5, "Alex", 0, 1.5, 65.25, 3.5 },
-    };
-    host.set_player_source({ [&online] { return online.size(); },
-        [&online](std::size_t index, terila::plugin::PlayerRow& row) {
-            if (index >= online.size()) return false;
-            row = online[index];
-            return true;
-        } });
     host.load_all(tree.root() / "packs", tree.root() / "grants");
     if (!host.has_runtime()) {
-        host.set_player_source({});
         GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
     }
 
-    const Plugin* plugin = find_plugin("reader");
+    const Plugin* plugin = find_plugin("dir");
     ASSERT_NE(plugin, nullptr);
-    EXPECT_TRUE(plugin->enabled) << plugin->status;
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
 
-    std::int32_t result = 0;
+    std::int32_t value = 0;
     std::string error;
-    EXPECT_TRUE(host.call("reader", "on_load", 1, 0, result, error)) << error;
-    EXPECT_EQ(result, terila::plugin::kPlayerRecordSize);  // the record went in
-    EXPECT_TRUE(host.call("reader", "read_back", 1, 0, result, error)) << error;
-    EXPECT_EQ(result, 9);  // index 0 of the source, at offset 0 of the record
-
-    host.set_player_source({});
+    EXPECT_TRUE(host.call("dir", "read_magic", 1, 0, value, error)) << error;
+    EXPECT_EQ(static_cast<std::uint32_t>(value), 0x54435458u);
+    EXPECT_TRUE(host.call("dir", "read_count", 1, 0, value, error)) << error;
+    EXPECT_EQ(value, 3);
+    EXPECT_TRUE(host.call("dir", "read_api", 1, 0, value, error)) << error;
+    EXPECT_EQ(value, 1);  // log sorts first
+    EXPECT_TRUE(host.call("dir", "read_handle", 1, 0, value, error)) << error;
+    EXPECT_EQ(value, 1);  // handles start at one, so zero means "not granted"
 }
 
-// An index the source does not have is a bad argument, not a player.
-TEST(PluginHostRuntime, PlayerReadRejectsAnIndexThatIsNotOnline) {
+// A service the grant left out is not in the directory at all, which is what the SDK reads as
+// "not granted" and answers without entering the host.
+TEST(PluginHostRuntime, TheDirectoryHoldsOnlyTheGrantedServices) {
     TempTree tree;
-    tree.write("packs/late/plugin.json", manifest_of("late"));
-    tree.write("packs/late/permissions.json", request_of("late", { "player.read" }));
-    tree.write("grants/late.json", grant_of("late", { "player.read" }));
-    tree.write_text("packs/late/plugin.wasm",
-        module_reading_players(terila::plugin::kPlayerRecordSize, 3));
+    tree.write("packs/quiet/plugin.json", manifest_of("quiet"));
+    tree.write("packs/quiet/permissions.json",
+        request_of("quiet", { "log.write", "chat.send" }));
+    tree.write("grants/quiet.json", grant_of("quiet", { "chat.send" }));
+    tree.write_text("packs/quiet/plugin.wasm", module_inspecting_directory());
 
     PluginHost& host = PluginHost::instance();
-    host.set_player_source(
-        { [] { return std::size_t{ 1 }; },
-            [](std::size_t index, terila::plugin::PlayerRow& row) {
-                if (index != 0) return false;
-                row = terila::plugin::PlayerRow{ 5, "Alex", 0, 0.0, 0.0, 0.0 };
-                return true;
-            } });
     host.load_all(tree.root() / "packs", tree.root() / "grants");
     if (!host.has_runtime()) {
-        host.set_player_source({});
         GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
     }
 
-    const Plugin* plugin = find_plugin("late");
+    const Plugin* plugin = find_plugin("quiet");
     ASSERT_NE(plugin, nullptr);
-    EXPECT_TRUE(plugin->enabled) << plugin->status;
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
 
-    std::int32_t result = 0;
+    std::int32_t value = 0;
     std::string error;
-    EXPECT_TRUE(host.call("late", "on_load", 1, 0, result, error)) << error;
-    EXPECT_EQ(result, -1);
-
-    host.set_player_source({});
+    EXPECT_TRUE(host.call("quiet", "read_count", 1, 0, value, error)) << error;
+    EXPECT_EQ(value, 1);
+    EXPECT_TRUE(host.call("quiet", "read_api", 1, 0, value, error)) << error;
+    EXPECT_EQ(value, 2);  // chat, the only service this plugin holds
 }
 
-// A buffer that cannot hold one record is refused before the host reads anything.
-TEST(PluginHostRuntime, PlayerReadRefusesACapacityThatCannotHoldARecord) {
+// The import layer is the security boundary: a granted function is linked in, the handle the
+// host wrote is read out of guest memory, and the call crosses it correctly.
+TEST(PluginHostRuntime, LogWriteImportIsLinkedAndCallable) {
     TempTree tree;
-    tree.write("packs/tiny/plugin.json", manifest_of("tiny"));
-    tree.write("packs/tiny/permissions.json", request_of("tiny", { "player.read" }));
-    tree.write("grants/tiny.json", grant_of("tiny", { "player.read" }));
-    tree.write_text("packs/tiny/plugin.wasm", module_reading_players(8, 0));
+    tree.write("packs/logging/plugin.json", manifest_of("logging"));
+    tree.write("packs/logging/permissions.json", request_of("logging", { "log.write" }));
+    tree.write("grants/logging.json", grant_of("logging", { "log.write" }));
+    tree.write_text("packs/logging/plugin.wasm",
+        module_using("terila_log_write", 1, 3, 0, false));
 
     PluginHost& host = PluginHost::instance();
-    host.set_player_source({ [] { return std::size_t{ 1 }; },
-        [](std::size_t, terila::plugin::PlayerRow& row) {
-            row = terila::plugin::PlayerRow{ 5, "Alex", 0, 0.0, 0.0, 0.0 };
-            return true;
-        } });
     host.load_all(tree.root() / "packs", tree.root() / "grants");
     if (!host.has_runtime()) {
-        host.set_player_source({});
         GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
     }
 
-    const Plugin* plugin = find_plugin("tiny");
+    const Plugin* plugin = find_plugin("logging");
     ASSERT_NE(plugin, nullptr);
-    EXPECT_TRUE(plugin->enabled) << plugin->status;
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+    EXPECT_EQ(host.live_stores(), 1u);
+
+    std::int32_t result = -1;
+    std::string error;
+    EXPECT_TRUE(host.call("logging", "again", 1, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+}
+
+// A handle the host never handed out is refused: the number is not authority, the table is.
+TEST(PluginHostRuntime, AHandleThePluginWasNotGivenReachesNothing) {
+    TempTree tree;
+    tree.write("packs/guessing/plugin.json", manifest_of("guessing"));
+    tree.write("packs/guessing/permissions.json", request_of("guessing", { "log.write" }));
+    tree.write("grants/guessing.json", grant_of("guessing", { "log.write" }));
+    tree.write_text("packs/guessing/plugin.wasm",
+        module_using("terila_log_write", 1, 3, 0, true));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("guessing");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
 
     std::int32_t result = 0;
     std::string error;
-    EXPECT_TRUE(host.call("tiny", "on_load", 1, 0, result, error)) << error;
-    EXPECT_EQ(result, -4);
-
-    host.set_player_source({});
+    EXPECT_TRUE(host.call("guessing", "again", 1, 0, result, error)) << error;
+    EXPECT_EQ(result, -6);
 }
 
-// The second capability on the same surface: chat.send leaves through the host's sink with a
-// folded line, and the sink is what the server points at the player hub.
+// A capability the plugin does not hold is not linked, so the module cannot start at all and
+// the refusal names the import.
+TEST(PluginHostRuntime, AnImportThatWasNotGrantedIsRefusedBeforeItRuns) {
+    TempTree tree;
+    tree.write("packs/asking/plugin.json", manifest_of("asking"));
+    tree.write("packs/asking/permissions.json", request_of("asking", { "chat.send" }));
+    tree.write("grants/asking.json", grant_of("asking", { "chat.send" }));
+    tree.write_text("packs/asking/plugin.wasm",
+        module_using("terila_log_write", 1, 3, 0, false));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("asking");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_NE(plugin->status.find("terila_log_write"), std::string::npos) << plugin->status;
+    EXPECT_EQ(host.live_stores(), 0u);
+}
+
+// chat.send leaves through the host's sink with a folded line, and the sink is what the server
+// points at the player hub.
 TEST(PluginHostRuntime, ChatSendReachesTheHostSink) {
     TempTree tree;
     tree.write("packs/talker/plugin.json", manifest_of("talker"));
     tree.write("packs/talker/permissions.json", request_of("talker", { "chat.send" }));
     tree.write("grants/talker.json", grant_of("talker", { "chat.send" }));
-    tree.write_text("packs/talker/plugin.wasm", module_using("chat_send", 1, 3));
+    tree.write_text("packs/talker/plugin.wasm",
+        module_using("terila_chat_send", 1, 4, 0, false));
 
     PluginHost& host = PluginHost::instance();
     std::string heard;
@@ -534,18 +710,19 @@ TEST(PluginHostRuntime, ChatSendReachesTheHostSink) {
     host.set_chat_sink(nullptr);
     std::int32_t result = 0;
     std::string error;
-    EXPECT_TRUE(host.call("talker", "on_load", 1, 0, result, error)) << error;
+    EXPECT_TRUE(host.call("talker", "again", 1, 0, result, error)) << error;
     EXPECT_EQ(result, -3);
 }
 
-// A target that names no online player is a bad argument, not a delivery: the sink refuses
-// it and the guest gets -1.
+// A target that names no online player is a bad argument, not a delivery: the sink refuses it
+// and the guest gets -1.
 TEST(PluginHostRuntime, ChatSendRejectsATargetThatIsNotOnline) {
     TempTree tree;
     tree.write("packs/whisper/plugin.json", manifest_of("whisper"));
     tree.write("packs/whisper/permissions.json", request_of("whisper", { "chat.send" }));
     tree.write("grants/whisper.json", grant_of("whisper", { "chat.send" }));
-    tree.write_text("packs/whisper/plugin.wasm", module_using("chat_send", 1, 3, 7));
+    tree.write_text("packs/whisper/plugin.wasm",
+        module_using("terila_chat_send", 1, 4, 7, false));
 
     PluginHost& host = PluginHost::instance();
     std::string heard;
@@ -564,15 +741,123 @@ TEST(PluginHostRuntime, ChatSendRejectsATargetThatIsNotOnline) {
 
     const Plugin* plugin = find_plugin("whisper");
     ASSERT_NE(plugin, nullptr);
-    EXPECT_TRUE(plugin->enabled) << plugin->status;
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
     EXPECT_TRUE(heard.empty());
     EXPECT_EQ(heard_target, -1);
 
     std::int32_t result = 0;
     std::string error;
-    EXPECT_TRUE(host.call("whisper", "on_load", 1, 0, result, error)) << error;
+    EXPECT_TRUE(host.call("whisper", "again", 1, 0, result, error)) << error;
     EXPECT_EQ(result, -1);
     host.set_chat_sink(nullptr);
+}
+
+// The record crosses in one fixed-size write: the guest sees the entity id and the game mode
+// where the SDK's PlayerView puts them.
+TEST(PluginHostRuntime, PlayerReadWritesTheRecordIntoGuestMemory) {
+    TempTree tree;
+    tree.write("packs/reader/plugin.json", manifest_of("reader"));
+    tree.write("packs/reader/permissions.json", request_of("reader", { "player.read" }));
+    tree.write("grants/reader.json", grant_of("reader", { "player.read" }));
+    tree.write_text("packs/reader/plugin.wasm", module_reading_players());
+
+    PluginHost& host = PluginHost::instance();
+    std::vector<terila::plugin::PlayerRow> online{
+        row_of(9, "Steve", 1, 10.5, 64.0, -2.0, 1),
+        row_of(5, "Alex", 0, 1.5, 65.25, 3.5, 0),
+    };
+    host.set_player_source({ [&online] { return online.size(); },
+        [&online](std::size_t index, terila::plugin::PlayerRow& row) {
+            if (index >= online.size()) return false;
+            row = online[index];
+            return true;
+        } });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        host.set_player_source({});
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("reader");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = 0;
+    std::string error;
+    EXPECT_TRUE(host.call("reader", "attempt", 0, 16, result, error)) << error;
+    EXPECT_EQ(result, terila::plugin::kPlayerRecordSize);
+    EXPECT_TRUE(host.call("reader", "read_entity", 1, 0, result, error)) << error;
+    EXPECT_EQ(result, 9);
+    EXPECT_TRUE(host.call("reader", "read_game_mode", 1, 0, result, error)) << error;
+    EXPECT_EQ(result, 1);
+
+    host.set_player_source({});
+}
+
+// An index the source does not have is a bad argument, not a player.
+TEST(PluginHostRuntime, PlayerReadRejectsAnIndexThatIsNotOnline) {
+    TempTree tree;
+    tree.write("packs/late/plugin.json", manifest_of("late"));
+    tree.write("packs/late/permissions.json", request_of("late", { "player.read" }));
+    tree.write("grants/late.json", grant_of("late", { "player.read" }));
+    tree.write_text("packs/late/plugin.wasm", module_reading_players());
+
+    PluginHost& host = PluginHost::instance();
+    host.set_player_source({ [] { return std::size_t{ 1 }; },
+        [](std::size_t index, terila::plugin::PlayerRow& row) {
+            if (index != 0) return false;
+            row = row_of(5, "Alex", 0, 0.0, 0.0, 0.0, 0);
+            return true;
+        } });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        host.set_player_source({});
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("late");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = 0;
+    std::string error;
+    EXPECT_TRUE(host.call("late", "attempt", 3, 16, result, error)) << error;
+    EXPECT_EQ(result, -1);
+
+    host.set_player_source({});
+}
+
+// A buffer that is not entirely inside the guest's memory is refused before the host reads
+// anything.
+TEST(PluginHostRuntime, PlayerReadRefusesABufferOutsideGuestMemory) {
+    TempTree tree;
+    tree.write("packs/tiny/plugin.json", manifest_of("tiny"));
+    tree.write("packs/tiny/permissions.json", request_of("tiny", { "player.read" }));
+    tree.write("grants/tiny.json", grant_of("tiny", { "player.read" }));
+    tree.write_text("packs/tiny/plugin.wasm", module_reading_players());
+
+    PluginHost& host = PluginHost::instance();
+    host.set_player_source({ [] { return std::size_t{ 1 }; },
+        [](std::size_t, terila::plugin::PlayerRow& row) {
+            row = row_of(5, "Alex", 0, 0.0, 0.0, 0.0, 0);
+            return true;
+        } });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        host.set_player_source({});
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("tiny");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = 0;
+    std::string error;
+    EXPECT_TRUE(host.call("tiny", "attempt", 0, 0x7ffffff0, result, error)) << error;
+    EXPECT_EQ(result, -5);
+
+    host.set_player_source({});
 }
 
 // A plugin that keeps trapping is released: the call is dropped, the count is kept, and once
@@ -613,62 +898,15 @@ TEST(PluginHostRuntime, RepeatedTrapsDisableThePlugin) {
     EXPECT_EQ(error, "not loaded");
 }
 
-// The import layer is the security boundary: a granted function is linked in and the call
-// crosses memory correctly, so on_load returns the host's own status.
-TEST(PluginHostRuntime, LogWriteImportIsLinkedAndCallable) {
-    TempTree tree;
-    tree.write("packs/logging/plugin.json", manifest_of("logging"));
-    tree.write("packs/logging/permissions.json", request_of("logging", { "log.write" }));
-    tree.write("grants/logging.json", grant_of("logging", { "log.write" }));
-    tree.write_text("packs/logging/plugin.wasm", module_using("log_write"));
-
-    PluginHost& host = PluginHost::instance();
-    host.load_all(tree.root() / "packs", tree.root() / "grants");
-    if (!host.has_runtime()) {
-        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
-    }
-
-    const Plugin* plugin = find_plugin("logging");
-    ASSERT_NE(plugin, nullptr);
-    ASSERT_TRUE(plugin->enabled) << plugin->status;
-    EXPECT_EQ(host.live_stores(), 1u);
-
-    std::int32_t result = -1;
-    std::string error;
-    EXPECT_TRUE(host.call("logging", "on_load", 1, 0, result, error)) << error;
-    EXPECT_EQ(result, 0);
-}
-
-// A capability the plugin does not hold is not linked, so the module cannot start at all and
-// the refusal names the import.
-TEST(PluginHostRuntime, AnImportThatWasNotGrantedIsRefusedBeforeItRuns) {
-    TempTree tree;
-    tree.write("packs/asking/plugin.json", manifest_of("asking"));
-    tree.write("packs/asking/permissions.json", request_of("asking", { "chat.send" }));
-    tree.write("grants/asking.json", grant_of("asking", { "chat.send" }));
-    tree.write_text("packs/asking/plugin.wasm", module_using("log_write"));
-
-    PluginHost& host = PluginHost::instance();
-    host.load_all(tree.root() / "packs", tree.root() / "grants");
-    if (!host.has_runtime()) {
-        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
-    }
-
-    const Plugin* plugin = find_plugin("asking");
-    ASSERT_NE(plugin, nullptr);
-    EXPECT_FALSE(plugin->enabled);
-    EXPECT_NE(plugin->status.find("log_write"), std::string::npos) << plugin->status;
-    EXPECT_EQ(host.live_stores(), 0u);
-}
-
-// Fuel is the grant's number, not a constant in the host: one unit is not enough to run
-// on_load, and a hook that overruns is refused like any other trap.
-TEST(PluginHostRuntime, FuelPerCallStopsARunawayHook) {
+// Fuel is the grant's number, not a constant in the host: one unit is not enough to run the
+// entry point, and a hook that overruns is refused like any other trap.
+TEST(PluginHostRuntime, FuelPerCallStopsARunawayEntryPoint) {
     TempTree tree;
     tree.write("packs/thrifty/plugin.json", manifest_of("thrifty"));
     tree.write("packs/thrifty/permissions.json", request_of("thrifty", { "log.write" }));
     tree.write("grants/thrifty.json", grant_with_limits("thrifty", { "log.write" }, 1, 100));
-    tree.write_text("packs/thrifty/plugin.wasm", module_using("log_write"));
+    tree.write_text("packs/thrifty/plugin.wasm",
+        module_using("terila_log_write", 1, 3, 0, false));
 
     PluginHost& host = PluginHost::instance();
     host.load_all(tree.root() / "packs", tree.root() / "grants");
@@ -680,11 +918,11 @@ TEST(PluginHostRuntime, FuelPerCallStopsARunawayHook) {
     ASSERT_NE(plugin, nullptr);
     EXPECT_EQ(plugin->fuel_per_call, 1);
     EXPECT_FALSE(plugin->enabled);
-    EXPECT_EQ(plugin->status, "refused: on_load trapped");
+    EXPECT_EQ(plugin->status, "refused: terila_main trapped");
     EXPECT_EQ(host.live_stores(), 0u);
 }
 
-// The event budget is the grant's too: the second line inside one hook is dropped with the
+// The event budget is the grant's too: the second line inside one window is dropped with the
 // documented -2 instead of being written.
 TEST(PluginHostRuntime, LogBudgetDropsTheExtraLine) {
     TempTree tree;
@@ -692,7 +930,8 @@ TEST(PluginHostRuntime, LogBudgetDropsTheExtraLine) {
     tree.write("packs/chatty/permissions.json", request_of("chatty", { "log.write" }));
     tree.write("grants/chatty.json", grant_with_limits("chatty", { "log.write" },
         terila::plugin::kDefaultFuelPerCall, 1));
-    tree.write_text("packs/chatty/plugin.wasm", module_using("log_write", 2));
+    tree.write_text("packs/chatty/plugin.wasm",
+        module_using("terila_log_write", 1, 3, 0, false));
 
     PluginHost& host = PluginHost::instance();
     host.load_all(tree.root() / "packs", tree.root() / "grants");
@@ -707,18 +946,40 @@ TEST(PluginHostRuntime, LogBudgetDropsTheExtraLine) {
 
     std::int32_t result = 0;
     std::string error;
-    EXPECT_TRUE(host.call("chatty", "on_load", 1, 0, result, error)) << error;
+    EXPECT_TRUE(host.call("chatty", "again", 1, 0, result, error)) << error;
     EXPECT_EQ(result, -2);
 }
 
-// The leak this guards against: an instance registered before on_load ran stayed in the host
-// after the hook was refused, so it kept its store and was still reachable through call().
-TEST(PluginHostRuntime, RefusedLifecycleHookLeavesNoStoreOrInstance) {
+// The entry point's own answer is the plugin's status: a nonzero code keeps it off and the
+// code is what the operator sees.
+TEST(PluginHostRuntime, AnEntryPointThatReturnsACodeKeepsThePluginOff) {
+    TempTree tree;
+    tree.write("packs/declining/plugin.json", manifest_of("declining"));
+    tree.write("packs/declining/permissions.json", request_of("declining", { "log.write" }));
+    tree.write("grants/declining.json", grant_of("declining", { "log.write" }));
+    tree.write_text("packs/declining/plugin.wasm", module_with_entry(false, -1));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("declining");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_EQ(plugin->status, "refused: terila_main returned -1");
+    EXPECT_EQ(host.live_stores(), 0u);
+}
+
+// The leak this guards against: an instance registered before the entry point ran stayed in
+// the host after the hook was refused, so it kept its store and was still reachable.
+TEST(PluginHostRuntime, RefusedEntryPointLeavesNoStoreOrInstance) {
     TempTree tree;
     tree.write("packs/refusing/plugin.json", manifest_of("refusing"));
     tree.write("packs/refusing/permissions.json", request_of("refusing", { "log.write" }));
     tree.write("grants/refusing.json", grant_of("refusing", { "log.write" }));
-    tree.write_text("packs/refusing/plugin.wasm", module_with_on_load(true));
+    tree.write_text("packs/refusing/plugin.wasm", module_with_entry(true, 0));
 
     PluginHost& host = PluginHost::instance();
     host.load_all(tree.root() / "packs", tree.root() / "grants");
@@ -729,12 +990,12 @@ TEST(PluginHostRuntime, RefusedLifecycleHookLeavesNoStoreOrInstance) {
     const Plugin* plugin = find_plugin("refusing");
     ASSERT_NE(plugin, nullptr);
     EXPECT_FALSE(plugin->enabled);
-    EXPECT_EQ(plugin->status, "refused: on_load trapped");
+    EXPECT_EQ(plugin->status, "refused: terila_main trapped");
 
     // Reachable would mean the refused instance is still alive in the host.
     std::int32_t result = 0;
     std::string error;
-    EXPECT_FALSE(host.call("refusing", "on_load", 1, 0, result, error));
+    EXPECT_FALSE(host.call("refusing", "hook", 1, 0, result, error));
     EXPECT_EQ(error, "not loaded");
     EXPECT_EQ(host.live_stores(), 0u);
 }
@@ -746,7 +1007,7 @@ TEST(PluginHostRuntime, EnabledPluginHoldsOneStoreUntilUnload) {
     tree.write("packs/working/plugin.json", manifest_of("working"));
     tree.write("packs/working/permissions.json", request_of("working", { "log.write" }));
     tree.write("grants/working.json", grant_of("working", { "log.write" }));
-    tree.write_text("packs/working/plugin.wasm", module_with_on_load(false));
+    tree.write_text("packs/working/plugin.wasm", module_with_entry(false, 0));
 
     PluginHost& host = PluginHost::instance();
     host.load_all(tree.root() / "packs", tree.root() / "grants");
@@ -759,10 +1020,10 @@ TEST(PluginHostRuntime, EnabledPluginHoldsOneStoreUntilUnload) {
     ASSERT_TRUE(plugin->enabled) << plugin->status;
     EXPECT_EQ(host.live_stores(), 1u);
 
-    std::int32_t result = 1;
+    std::int32_t result = 0;
     std::string error;
-    EXPECT_TRUE(host.call("working", "on_load", 1, 0, result, error));
-    EXPECT_EQ(result, 0);
+    EXPECT_TRUE(host.call("working", "hook", 1, 0, result, error)) << error;
+    EXPECT_EQ(result, 7);
 
     host.unload_all();
     EXPECT_EQ(host.live_stores(), 0u);

@@ -438,6 +438,7 @@ namespace terila::network {
         // are measured from.
         struct MemberInfo {
             std::int32_t entity = 0;
+            std::array<std::uint8_t, 16> uuid{};
             std::string name;
             double x = 0.0;
             double y = 0.0;
@@ -453,7 +454,7 @@ namespace terila::network {
             std::vector<MemberInfo> out;
             out.reserve(players_.size());
             for (const auto& [id, member] : players_) {
-                out.push_back(MemberInfo{ id, member.name, member.position.x,
+                out.push_back(MemberInfo{ id, member.uuid, member.name, member.position.x,
                     member.position.y, member.position.z, member.position.yaw,
                     member.position.pitch, member.gamemode, member.position.dimension });
             }
