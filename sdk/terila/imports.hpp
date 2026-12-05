@@ -40,6 +40,10 @@ extern "C" {
     std::int32_t terila_players_read(std::uint32_t players_handle, std::uint32_t index,
         terila::sdk::Pointer out_ptr);
 
+    TERILA_IMPORT("terila_command_register")
+    std::int32_t terila_command_register(std::uint32_t commands_handle,
+        terila::sdk::Pointer name, std::uint32_t len);
+
 }
 
 #undef TERILA_IMPORT

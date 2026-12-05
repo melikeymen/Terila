@@ -91,6 +91,16 @@ namespace terila::network {
 
         bool request_stop() const { return stop_ && stop_(); }
 
+        // The commands the plugins registered, which each connection adds to the tree it sends
+        // so the client lists and completes them like any other command.
+        void set_plugin_commands(std::vector<std::string> names) {
+            plugin_commands_ = std::move(names);
+        }
+
+        const std::vector<std::string>& plugin_commands() const noexcept {
+            return plugin_commands_;
+        }
+
         void set_view_distance(int chunks) { view_distance_ = chunks > 0 ? chunks : 10; }
 
         // /setidletimeout changes one shared value: a quiet player is dropped after this
@@ -764,6 +774,7 @@ namespace terila::network {
 
         std::function<bool()> stop_;
         ChatHook chat_hook_;
+        std::vector<std::string> plugin_commands_;
         int view_distance_ = 10;
         int idle_timeout_ = 0;
         std::int32_t player_type_id_ = 159;   // registry id of minecraft:player

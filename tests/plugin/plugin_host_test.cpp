@@ -568,6 +568,56 @@ namespace {
         return bytes;
     }
 
+    // A module that registers one command from its entry point: the name sits in its own data
+    // segment and the handle is loaded out of the directory, so the registration is not a
+    // number the host handed to the test.
+    std::string module_registering(const std::string& name) {
+        constexpr std::int32_t kName = 64;
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(23));  // "terila_command_register"
+        import += "terila_command_register";
+        import.push_back('\x00');
+        import.push_back('\x01');
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x01\x00", 2));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x02", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += i32_const(kFirstHandle);
+        entry += std::string("\x28\x02\x00", 3);  // i32.load: the handle the host wrote
+        entry += i32_const(kName);
+        entry += i32_const(static_cast<std::int32_t>(name.size()));
+        entry += std::string("\x10\x00", 2);      // call the import
+        entry += std::string("\x1a", 1);          // its status is not this test's concern
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string code(std::string("\x01", 1));
+        code.push_back(static_cast<char>(entry.size()));
+        code += entry;
+        section(bytes, 10, code);
+
+        // The data segment comes after the code: the format fixes the order of the sections.
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kName);
+        data += std::string("\x0b", 1);
+        data.push_back(static_cast<char>(name.size()));
+        data += name;
+        section(bytes, 11, data);
+        return bytes;
+    }
+
 } // namespace
 
 // The context the SDK reads: the host writes the header and one entry per granted service
@@ -601,6 +651,54 @@ TEST(PluginHostRuntime, DirectoryIsWrittenBeforeTheEntryPointRuns) {
     EXPECT_EQ(value, 1);  // log sorts first
     EXPECT_TRUE(host.call("dir", "read_handle", 1, 0, value, error)) << error;
     EXPECT_EQ(value, 1);  // handles start at one, so zero means "not granted"
+}
+
+// A registered command is what puts the word in the tree the server sends, so the client lists
+// and completes it while the player types.
+TEST(PluginHostRuntime, ARegisteredCommandIsOfferedToTheClient) {
+    TempTree tree;
+    tree.write("packs/hello/plugin.json", manifest_of("hello"));
+    tree.write("packs/hello/permissions.json", request_of("hello", { "command.register" }));
+    tree.write("grants/hello.json", grant_of("hello", { "command.register" }));
+    tree.write_text("packs/hello/plugin.wasm", module_registering("hello"));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("hello");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+    EXPECT_EQ(host.commands(), std::vector<std::string>{ "hello" });
+
+    // The name leaves with the plugin: nothing would answer the line afterwards.
+    host.unload_all();
+    EXPECT_TRUE(host.commands().empty());
+}
+
+// Without the grant the import is never defined, so the module fails to link instead of
+// registering a word nothing checked against.
+TEST(PluginHostRuntime, ACommandWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/quiet/plugin.json", manifest_of("quiet"));
+    tree.write("packs/quiet/permissions.json",
+        request_of("quiet", { "log.write", "command.register" }));
+    tree.write("grants/quiet.json", grant_of("quiet", { "log.write" }));
+    tree.write_text("packs/quiet/plugin.wasm", module_registering("quiet"));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("quiet");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_FALSE(plugin->status.empty());
+    EXPECT_TRUE(host.commands().empty());
 }
 
 // A service the grant left out is not in the directory at all, which is what the SDK reads as

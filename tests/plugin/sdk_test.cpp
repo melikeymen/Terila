@@ -31,7 +31,13 @@ namespace {
         std::string text;
     };
 
+    struct CommandCall {
+        std::uint32_t handle = 0;
+        std::string name;
+    };
+
     std::vector<LogCall> log_calls;
+    std::vector<CommandCall> command_calls;
     std::vector<ChatCall> chat_calls;
     std::vector<PlayerView> players;
     std::int32_t online = 0;
@@ -49,11 +55,12 @@ namespace {
             header->magic = terila::sdk::abi::kContextMagic;
             header->abi_version = terila::sdk::abi::kAbiVersion;
             header->flags = terila::sdk::abi::kFlagTrustLocal;
-            header->api_count = 3;
+            header->api_count = 4;
             auto* entries = reinterpret_cast<ApiEntry*>(header + 1);
             entries[0] = ApiEntry{ terila::sdk::abi::kLog, 1, 7 };
             entries[1] = ApiEntry{ terila::sdk::abi::kChat, 1, 9 };
             entries[2] = ApiEntry{ terila::sdk::abi::kPlayers, 1, 0 };
+            entries[3] = ApiEntry{ terila::sdk::abi::kCommands, 1, 13 };
         }
 
         terila::sdk::Context context() const {
@@ -67,7 +74,7 @@ namespace {
 
     private:
         static std::size_t size() {
-            return sizeof(ContextHeader) + 3 * sizeof(ApiEntry);
+            return sizeof(ContextHeader) + 4 * sizeof(ApiEntry);
         }
 
         std::vector<std::byte> bytes_;
@@ -78,6 +85,7 @@ namespace {
         void SetUp() override {
             log_calls.clear();
             chat_calls.clear();
+            command_calls.clear();
             players.clear();
             online = 0;
         }
@@ -94,6 +102,12 @@ extern "C" std::int32_t terila_log_write(std::uint32_t log_handle, Pointer ptr,
 extern "C" std::int32_t terila_chat_send(std::uint32_t chat_handle, std::int32_t target,
     Pointer ptr, std::uint32_t len) {
     chat_calls.push_back(ChatCall{ chat_handle, target, text_at(ptr, len) });
+    return 0;
+}
+
+extern "C" std::int32_t terila_command_register(std::uint32_t commands_handle,
+    Pointer name, std::uint32_t len) {
+    command_calls.push_back(CommandCall{ commands_handle, text_at(name, len) });
     return 0;
 }
 
@@ -169,6 +183,25 @@ TEST_F(SdkTest, ChatBroadcastTargetsEveryone) {
     EXPECT_EQ(chat_calls[0].text, "restarting");
     EXPECT_EQ(chat_calls[1].target, 42);
     EXPECT_EQ(chat_calls[1].text, "welcome back");
+}
+
+TEST_F(SdkTest, ARegisteredCommandCarriesTheHandleAndTheName) {
+    const GuestDirectory directory;
+    const terila::sdk::Context ctx = directory.context();
+
+    EXPECT_TRUE(ctx.commands.register_command("selam").is_ok());
+    ASSERT_EQ(command_calls.size(), 1u);
+    EXPECT_EQ(command_calls[0].handle, 13u);
+    EXPECT_EQ(command_calls[0].name, "selam");
+}
+
+TEST_F(SdkTest, CommandsWithoutTheGrantNeverCallTheHost) {
+    const terila::sdk::Context ctx{ nullptr };
+    const terila::sdk::Status status = ctx.commands.register_command("selam");
+
+    EXPECT_FALSE(status.is_ok());
+    EXPECT_FALSE(status.service_present());
+    EXPECT_TRUE(command_calls.empty());
 }
 
 TEST_F(SdkTest, PlayersWithoutTheGrantAnswerNothing) {

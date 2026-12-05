@@ -68,6 +68,10 @@ namespace terila::server {
                 return true;
             } });
 
+        // What the plugins registered as commands travels with the hub, so a connection builds
+        // its tree from the same list the plugins were loaded into.
+        hub.set_plugin_commands(host.commands());
+
         // A typed line reaches the plugins before the command registry: a plugin that holds
         // chat.receive answers whether the line was its own, and one it leaves alone is still
         // the server's command.

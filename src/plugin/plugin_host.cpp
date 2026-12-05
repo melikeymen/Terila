@@ -78,6 +78,14 @@ namespace terila::plugin {
             return source;
         }
 
+        // The command names the plugins registered, each with the plugin that owns it, in the
+        // order the host accepted them. A name outlives nothing: it leaves with the plugin that
+        // registered it, so a connection that asks later sees the set still answerable.
+        std::vector<std::pair<std::string, std::string>>& registered_commands() {
+            static std::vector<std::pair<std::string, std::string>> list;
+            return list;
+        }
+
 #if defined(TERILA_HAVE_WASMTIME)
 
         // What one plugin's host functions share: its id for prefixes and its share of the
@@ -269,6 +277,19 @@ namespace terila::plugin {
         constexpr const char* kEntryPoint = "terila_main";
         constexpr std::int32_t kMaxLogLine = 1024;
         constexpr std::int32_t kMaxChatLine = 256;
+        // Long enough for every vanilla command name and short enough that the tree a client
+        // has to hold stays small.
+        constexpr std::int32_t kMaxCommandName = 32;
+
+        bool is_command_word(std::string_view name) {
+            if (name.empty() || name.size() > static_cast<std::size_t>(kMaxCommandName)) return false;
+            for (const char c : name) {
+                const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-';
+                if (!ok) return false;
+            }
+            return true;
+        }
 
         // The event export a plugin declares to be given chat lines, and the address in the
         // same window its text arrives at. Answering 1 means the plugin took the line.
@@ -543,6 +564,42 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_command_register(handle, pointer, length) -> status. The name becomes a literal
+        // in the tree every connection is sent, which is what makes the client list and complete
+        // it; the line a player then types is still delivered as a chat line. -1 for a name the
+        // host cannot put in a tree, -4 for a duplicate of the same plugin's own earlier name,
+        // -5 for a name another plugin already registered.
+        wasm_trap_t* command_register(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 3 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kCommands)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            std::string name;
+            if (!read_guest_line(caller, args[1].of.i32, args[2].of.i32, kMaxCommandName, name) ||
+                !is_command_word(name)) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            auto& registry = registered_commands();
+            for (const auto& entry : registry) {
+                if (entry.second != name) continue;
+                results[0].of.i32 = entry.first == call->id ? -4 : -5;
+                return nullptr;
+            }
+            registry.emplace_back(call->id, std::move(name));
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -611,6 +668,13 @@ namespace terila::plugin {
                 open(abi::kChat);
                 if (!define_function(linker, "terila_chat_send", 4, &chat_send, call.get(),
                         error)) {
+                    return false;
+                }
+            }
+            if (holds("command.register")) {
+                open(abi::kCommands);
+                if (!define_function(linker, "terila_command_register", 3, &command_register,
+                        call.get(), error)) {
                     return false;
                 }
             }
@@ -714,6 +778,23 @@ namespace terila::plugin {
         player_source() = std::move(source);
     }
 
+    std::vector<std::string> PluginHost::commands() const {
+        // Only what a running plugin registered: an entry whose plugin is not enabled any more
+        // names a command nothing would answer.
+        std::vector<std::string> names;
+        for (const auto& entry : registered_commands()) {
+            const bool live = std::any_of(plugins_.begin(), plugins_.end(),
+                [&entry](const Plugin& plugin) {
+                    return plugin.enabled && plugin.manifest.id == entry.first;
+                });
+            if (!live) continue;
+            if (std::find(names.begin(), names.end(), entry.second) == names.end()) {
+                names.push_back(entry.second);
+            }
+        }
+        return names;
+    }
+
     void PluginHost::disable(std::string_view id, std::int32_t traps) {
 #if defined(TERILA_HAVE_WASMTIME)
         const auto found = slots().find(std::string(id));
@@ -727,6 +808,10 @@ namespace terila::plugin {
             plugin.enabled = false;
             plugin.status = "disabled: it trapped " + std::to_string(traps) + " times";
         }
+        auto& registry = registered_commands();
+        registry.erase(std::remove_if(registry.begin(), registry.end(),
+                           [id](const auto& entry) { return entry.first == id; }),
+            registry.end());
         LOG_WARN(Plugin, "{} was disabled after {} traps", id, traps);
     }
 
@@ -742,6 +827,7 @@ namespace terila::plugin {
         }
 #endif
         plugins_.clear();
+        registered_commands().clear();
     }
 
     void PluginHost::load_all(const std::filesystem::path& packs,

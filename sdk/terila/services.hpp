@@ -62,6 +62,29 @@ namespace terila::sdk {
         Service service_;
     };
 
+    // The commands this plugin wants offered to the client. Registering a name is what puts it
+    // in the tree every player receives, so typing "/" lists it and tab completes it; the line
+    // itself still arrives as a chat line, which is the only path a plugin has to see it.
+    class Commands {
+    public:
+        constexpr Commands() = default;
+        explicit constexpr Commands(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // The name is written without the slash and in lowercase, at most 32 bytes: the host
+        // refuses anything else rather than letting the client's tree hold a word its parser
+        // could not match. Registering the same name twice is the host's first name winning.
+        [[nodiscard]] Status register_command(std::string_view name) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_command_register(service_.handle,
+                reinterpret_cast<Pointer>(name.data()), static_cast<std::uint32_t>(name.size())) };
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
     // The online players, in the order the server fixes, so an index that online() covered
     // stays valid for at() during the same callback.
     class Players {

@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can put its command in front of the player: `command.register` opens a
+  `commands` service whose `register_command` names a literal, and the host adds every
+  registered name to the command tree each connection receives, so the client lists it under
+  `/` and completes it while the player types. The line itself still arrives as a chat line,
+  which stays the only path a plugin has to see it. A name is refused unless it is lowercase,
+  at most 32 bytes and unused, and it leaves the tree with the plugin that registered it
 - The plugin SDK exists as its own header-only library under `sdk/`, which is what a
   plugin compiles against and what the server never links: the service directory the host
   writes into guest memory (magic, ABI version, one entry per opened service), a `Status`
