@@ -79,6 +79,12 @@ namespace terila::server {
             return host.dispatch_chat(sender, text);
         });
 
+        // A join or a leave reaches the plugins that asked for player.events, with the entity
+        // id the players service uses.
+        hub.set_player_event_hook([&host](std::int32_t entity, bool joined) {
+            host.dispatch_player_event(entity, joined);
+        });
+
         // A plugin's chat.send leaves through the server's own system-chat packet, so it
         // reaches exactly the players a server message reaches.
         host.set_chat_sink([&hub](std::int32_t target, std::string_view text) {

@@ -161,6 +161,9 @@ namespace terila::network {
                 sync_pair(entity_id, other_id);
                 sync_pair(other_id, entity_id);
             }
+
+            // Last, so a listener that reads the players service already finds this player.
+            dispatch_player_event(entity_id, true);
         }
 
         // A command changes another player, and only the connection that owns that player
@@ -454,6 +457,21 @@ namespace terila::network {
             return chat_hook_ && chat_hook_(sender, text);
         }
 
+        // A join or a leave is news a plugin may want, and it is called after the player list
+        // already holds the change, so a listener that reads the players service sees the
+        // player it was told about.
+        using PlayerEventHook = std::function<void(std::int32_t entity, bool joined)>;
+
+        void set_player_event_hook(PlayerEventHook hook)
+        {
+            player_event_hook_ = std::move(hook);
+        }
+
+        void dispatch_player_event(std::int32_t entity, bool joined) const
+        {
+            if (player_event_hook_) player_event_hook_(entity, joined);
+        }
+
         // Every player in the world, self included. A copy: running a command can end a
         // connection and rebuild the stored list.
         std::vector<std::int32_t> members() const { return member_list(); }
@@ -586,6 +604,10 @@ namespace terila::network {
                     send_to(other_id, info);
                 }
             }
+
+            // The record is already gone, so a listener that asks for this player is told
+            // there is no such player instead of reading a half-removed one.
+            dispatch_player_event(entity_id, false);
         }
 
         void move(std::int32_t entity_id, const Position& position)
@@ -774,6 +796,7 @@ namespace terila::network {
 
         std::function<bool()> stop_;
         ChatHook chat_hook_;
+        PlayerEventHook player_event_hook_;
         std::vector<std::string> plugin_commands_;
         int view_distance_ = 10;
         int idle_timeout_ = 0;

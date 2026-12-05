@@ -85,6 +85,11 @@ namespace terila::plugin {
         // the line is still the server's own command.
         bool dispatch_chat(std::int32_t sender, std::string_view text);
 
+        // Tells every plugin that holds player.events that a player joined or left. The id is
+        // the entity id the players service reports, so a listener can read the record of a
+        // player who just arrived; on a leave the record is already gone.
+        void dispatch_player_event(std::int32_t entity, bool joined);
+
         // Calls an exported i32(i32, i32) function on an enabled plugin. Lifecycle hooks and
         // future host calls share this one path.
         bool call(std::string_view id, std::string_view function, std::int32_t first,

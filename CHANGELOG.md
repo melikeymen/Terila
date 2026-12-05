@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can be told that a player arrived or left: `player.events` grants the
+  `terila_join` and `terila_leave` exports, and the hub calls them after its player list has
+  been updated, so a listener reading the players record of a player who just joined finds it.
+  Both are called with the entity id the players service reports, once per event and for
+  every plugin that holds the grant
 - A plugin can put its command in front of the player: `command.register` opens a
   `commands` service whose `register_command` names a literal, and the host adds every
   registered name to the command tree each connection receives, so the client lists it under

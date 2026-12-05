@@ -294,6 +294,8 @@ namespace terila::plugin {
         // The event export a plugin declares to be given chat lines, and the address in the
         // same window its text arrives at. Answering 1 means the plugin took the line.
         constexpr const char* kChatHandler = "terila_chat";
+        constexpr const char* kJoinHandler = "terila_join";
+        constexpr const char* kLeaveHandler = "terila_leave";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;
 
@@ -1146,6 +1148,45 @@ namespace terila::plugin {
         (void)sender;
         (void)text;
         return false;
+#endif
+    }
+
+    void PluginHost::dispatch_player_event(std::int32_t entity, bool joined) {
+#if defined(TERILA_HAVE_WASMTIME)
+        // News rather than a claim: every holder hears it, and there is nothing to answer. The
+        // ids are collected first because a plugin that traps is released mid-loop.
+        std::vector<std::string> listeners;
+        for (const Plugin& plugin : plugins_) {
+            if (!plugin.enabled) continue;
+            if (std::find(plugin.effective.begin(), plugin.effective.end(),
+                    std::string("player.events")) != plugin.effective.end()) {
+                listeners.push_back(plugin.manifest.id);
+            }
+        }
+
+        const char* handler = joined ? kJoinHandler : kLeaveHandler;
+        for (const std::string& id : listeners) {
+            const auto found = slots().find(id);
+            if (found == slots().end()) continue;
+            Slot& slot = found->second;
+            wasmtime_context_t* context = wasm().store_context(slot.store);
+
+            wasmtime_val_t args[1]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = entity;
+
+            set_fuel(context, slot.fuel);
+            std::int32_t result = 0;
+            std::string error;
+            if (!call_function(context, slot.instance, handler, args, 1, result, error)) {
+                // A plugin without the export does not care about this one; a trap counts, as
+                // it does for any other call into the plugin.
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(id, slot.traps);
+            }
+        }
+#else
+        (void)entity;
+        (void)joined;
 #endif
     }
 
