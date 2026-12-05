@@ -20,6 +20,10 @@ All notable changes to Terila, newest first. Format follows
   call, so a number the plugin invented reaches nothing. The player record is the SDK's
   frozen 120-byte view, which carries the stable player id and the game mode as well as the
   entity, name, place and dimension the host already reported
+- A plugin can answer a player's command line: the host hands the line, slash included, to
+  every enabled plugin that holds `chat.receive`, writes its text into the guest's event
+  window before the call, and stops at the first plugin that answers taken, so a plugin owns
+  a command the registry has never heard of while every other line stays the server's
 
 ### Changed
 
@@ -51,6 +55,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The CLA check no longer sits out a signature it was given: the step matched the comment
+  sentence exactly, so a contributor who wrote it inside a longer comment was recorded
+  nowhere and nothing said why. The trigger now looks for the sentence, re-checks a pull
+  request that is reopened, un-drafted or edited, and the signature commit message dropped
+  `$pullRequestNo`, which the action never substitutes
 - The region store says so where it deliberately ignores a checked result: a close-time
   flush, the rollback that clears a slot after a failed write and the advisory directory
   flush now discard their value explicitly, so the Windows build stops warning about them

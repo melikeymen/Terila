@@ -270,10 +270,16 @@ namespace terila::plugin {
         constexpr std::int32_t kMaxLogLine = 1024;
         constexpr std::int32_t kMaxChatLine = 256;
 
+        // The event export a plugin declares to be given chat lines, and the address in the
+        // same window its text arrives at. Answering 1 means the plugin took the line.
+        constexpr const char* kChatHandler = "terila_chat";
+        constexpr std::uint32_t kEventText = abi::kEventAddress;
+        constexpr std::size_t kMaxEventText = abi::kMaxEventText;
+
         // The directory sits at the bottom of the guest's reserved host window, past a zero
         // page so the address the entry point receives is never read as "there is no
         // directory". A plugin built against the SDK keeps this window free.
-        constexpr std::uint32_t kContextAddress = 0x0400;
+        constexpr std::uint32_t kContextAddress = abi::kContextAddress;
 
         // A call that names a service this plugin was not given, which is what a guessed or a
         // stale handle looks like. Distinct from a bad argument: the caller was reachable, the
@@ -999,6 +1005,61 @@ namespace terila::plugin {
         return opened_stores;
 #else
         return 0;
+#endif
+    }
+
+    bool PluginHost::dispatch_chat(std::int32_t sender, std::string_view text) {
+#if defined(TERILA_HAVE_WASMTIME)
+        if (text.empty() || text.size() > kMaxEventText) return false;
+
+        // The ids first: a plugin that traps is released mid-loop, and the list the host is
+        // iterating is its own.
+        std::vector<std::string> listeners;
+        for (const Plugin& plugin : plugins_) {
+            if (!plugin.enabled) continue;
+            if (std::find(plugin.effective.begin(), plugin.effective.end(),
+                    std::string("chat.receive")) != plugin.effective.end()) {
+                listeners.push_back(plugin.manifest.id);
+            }
+        }
+
+        for (const std::string& id : listeners) {
+            const auto found = slots().find(id);
+            if (found == slots().end()) continue;
+            Slot& slot = found->second;
+            wasmtime_context_t* context = wasm().store_context(slot.store);
+            std::uint8_t* memory = nullptr;
+            std::size_t size = 0;
+            if (!guest_memory(context, slot.instance, memory, size)) continue;
+            // The text is copied in, not passed as a host pointer, and the window is checked
+            // against the module's memory before a byte is written.
+            if (static_cast<std::size_t>(kEventText) + text.size() > size) continue;
+            std::memcpy(memory + kEventText, text.data(), text.size());
+
+            wasmtime_val_t args[3]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = sender;
+            args[1].kind = WASMTIME_I32;
+            args[1].of.i32 = static_cast<std::int32_t>(kEventText);
+            args[2].kind = WASMTIME_I32;
+            args[2].of.i32 = static_cast<std::int32_t>(text.size());
+
+            set_fuel(context, slot.fuel);
+            std::int32_t result = 0;
+            std::string error;
+            if (!call_function(context, slot.instance, kChatHandler, args, 3, result, error)) {
+                // A module without the export simply leaves the line alone; a trap counts, as
+                // it does for any other host call.
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(id, slot.traps);
+                continue;
+            }
+            if (result != 0) return true;
+        }
+        return false;
+#else
+        (void)sender;
+        (void)text;
+        return false;
 #endif
     }
 

@@ -349,6 +349,36 @@ namespace {
         return bytes;
     }
 
+    // A module that can be handed a chat line: the entry point, plus an export with the chat
+    // handler's signature that answers `takes`. One means the plugin owns the line.
+    std::string module_with_chat(std::int32_t takes) {
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+        section(bytes, 3, std::string("\x02\x00\x01", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 0);
+        exports += export_of("terila_chat", 1);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+        std::string chat(std::string("\x00", 1));
+        chat += i32_const(takes);
+        chat += std::string("\x0b", 1);
+
+        std::string code_section(std::string("\x02", 1));
+        for (const std::string* body : { &entry, &chat }) {
+            code_section.push_back(static_cast<char>(body->size()));
+            code_section += *body;
+        }
+        section(bytes, 10, code_section);
+        return bytes;
+    }
+
     // A module that reaches one host function through the handle the host handed out: it loads
     // that handle out of the directory instead of naming a number itself. The entry point makes
     // `calls` calls and answers zero; `again` repeats one call and hands back its status, so a
@@ -1028,6 +1058,72 @@ TEST(PluginHostRuntime, EnabledPluginHoldsOneStoreUntilUnload) {
     host.unload_all();
     EXPECT_EQ(host.live_stores(), 0u);
     EXPECT_TRUE(host.plugins().empty());
+}
+
+// A typed line reaches the plugin that holds chat.receive, and its answer decides whether the
+// server's own command registry ever sees it.
+TEST(PluginHostRuntime, AChatLineReachesThePluginThatHoldsChatReceive) {
+    TempTree tree;
+    tree.write("packs/owner/plugin.json", manifest_of("owner"));
+    tree.write("packs/owner/permissions.json", request_of("owner", { "chat.receive" }));
+    tree.write("grants/owner.json", grant_of("owner", { "chat.receive" }));
+    tree.write_text("packs/owner/plugin.wasm", module_with_chat(1));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("owner");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+    EXPECT_TRUE(host.dispatch_chat(7, "/selam"));
+}
+
+// The capability is the permission: a plugin that did not ask for chat.receive is never
+// handed a line, whatever its module exports.
+TEST(PluginHostRuntime, APluginWithoutTheChatReceiveGrantIsNeverHandedALine) {
+    TempTree tree;
+    tree.write("packs/mute/plugin.json", manifest_of("mute"));
+    tree.write("packs/mute/permissions.json", request_of("mute", { "log.write" }));
+    tree.write("grants/mute.json", grant_of("mute", { "log.write" }));
+    tree.write_text("packs/mute/plugin.wasm", module_with_chat(1));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("mute");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+    EXPECT_FALSE(host.dispatch_chat(7, "/selam"));
+}
+
+// A plugin that answers zero leaves the line alone, and so does one whose module has no chat
+// handler at all: the server's own commands keep working in both cases.
+TEST(PluginHostRuntime, AnUnansweredLineStaysTheServersOwnCommand) {
+    TempTree tree;
+    tree.write("packs/passing/plugin.json", manifest_of("passing"));
+    tree.write("packs/passing/permissions.json", request_of("passing", { "chat.receive" }));
+    tree.write("grants/passing.json", grant_of("passing", { "chat.receive" }));
+    tree.write_text("packs/passing/plugin.wasm", module_with_chat(0));
+    tree.write("packs/quiet2/plugin.json", manifest_of("quiet2"));
+    tree.write("packs/quiet2/permissions.json", request_of("quiet2", { "chat.receive" }));
+    tree.write("grants/quiet2.json", grant_of("quiet2", { "chat.receive" }));
+    tree.write_text("packs/quiet2/plugin.wasm", module_with_entry(false, 0));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    ASSERT_TRUE(find_plugin("passing") != nullptr && find_plugin("passing")->enabled);
+    ASSERT_TRUE(find_plugin("quiet2") != nullptr && find_plugin("quiet2")->enabled);
+    EXPECT_FALSE(host.dispatch_chat(7, "/help"));
 }
 
 #endif // TERILA_HAVE_WASMTIME

@@ -671,6 +671,16 @@ if(TERILA_WASMTIME_DIR)
         target_include_directories(${plugin_target} PRIVATE "${TERILA_WASMTIME_DIR}/include")
         target_compile_definitions(${plugin_target} PRIVATE TERILA_HAVE_WASMTIME=1)
     endforeach()
+
+    # The host finds its wasm engine at run time by name, so the library has to sit next to
+    # the executable; copying it here keeps a cleaned Temp or a moved checkout from
+    # silently disabling every plugin.
+    if(WIN32 AND EXISTS "${TERILA_WASMTIME_DIR}/lib/wasmtime.dll")
+        add_custom_command(TARGET terila POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${TERILA_WASMTIME_DIR}/lib/wasmtime.dll" "$<TARGET_FILE_DIR:terila>"
+            COMMENT "Copying wasmtime.dll next to terila.exe")
+    endif()
 endif()
 
 add_test(NAME plugin_tests COMMAND plugin_tests)

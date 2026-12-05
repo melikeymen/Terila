@@ -75,6 +75,11 @@ namespace terila::plugin {
         bool has_runtime() const noexcept { return library_ != nullptr; }
         const std::string& runtime_name() const noexcept { return runtime_; }
 
+        // Hands one chat line, slash included, to the plugins that hold chat.receive, in load
+        // order, and stops at the first one that answers taken. False means none took it, so
+        // the line is still the server's own command.
+        bool dispatch_chat(std::int32_t sender, std::string_view text);
+
         // Calls an exported i32(i32, i32) function on an enabled plugin. Lifecycle hooks and
         // future host calls share this one path.
         bool call(std::string_view id, std::string_view function, std::int32_t first,

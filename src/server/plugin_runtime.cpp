@@ -68,6 +68,13 @@ namespace terila::server {
                 return true;
             } });
 
+        // A typed line reaches the plugins before the command registry: a plugin that holds
+        // chat.receive answers whether the line was its own, and one it leaves alone is still
+        // the server's command.
+        hub.set_chat_hook([&host](std::int32_t sender, std::string_view text) {
+            return host.dispatch_chat(sender, text);
+        });
+
         // A plugin's chat.send leaves through the server's own system-chat packet, so it
         // reaches exactly the players a server message reaches.
         host.set_chat_sink([&hub](std::int32_t target, std::string_view text) {

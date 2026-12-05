@@ -459,6 +459,12 @@ namespace terila::network {
     }
 
     void Connection::handle_command(const std::string& command) {
+        // A plugin sees the line as the player typed it, slash included, and may take it; a
+        // line no plugin took is the server's own command.
+        if (hub_ && hub_->dispatch_chat(entity_id_, "/" + command)) {
+            return;
+        }
+
         if (!registry_) {
             send_system_message("Commands are not available");
             return;
