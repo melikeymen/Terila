@@ -57,6 +57,14 @@ namespace terila::plugin {
         std::function<bool(std::size_t index, PlayerRow& row)> read;
     };
 
+    // The window a plugin draws for one player. The three calls belong together: the open
+    // answers the window id the plugin then writes slots on, and the same id closes it.
+    using GuiOpen = std::function<std::int32_t(std::int32_t entity, std::int32_t rows,
+        std::string_view title)>;
+    using GuiSet = std::function<bool(std::int32_t entity, std::int32_t window,
+        std::int32_t slot, std::int32_t item_id, std::int32_t count)>;
+    using GuiClose = std::function<bool(std::int32_t entity, std::int32_t window)>;
+
     // The server's answer to "remove this player": the owning connection closes with the text
     // as the reason. A missing sink makes the kick function answer "unavailable".
     using PlayerKick = std::function<bool(std::int32_t entity, std::string_view reason)>;

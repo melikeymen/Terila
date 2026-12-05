@@ -63,6 +63,19 @@ namespace terila::protocol {
         return true;
     }
 
+    // Takes the frame away: the client closes its window and stops sending clicks for it.
+    inline bool write_container_close(std::vector<std::uint8_t>& output,
+        std::int32_t window_id) {
+        std::vector<std::uint8_t> payload;
+        write_varint(payload, window_id);
+
+        if (!write_packet(output, packet_ids().play_container_close, payload)) {
+            LOG_WARN(Protocol, "write_container_close: failed (window={})", window_id);
+            return false;
+        }
+        return true;
+    }
+
     // Furnace progress/flame values: the client drives its arrow and flame from these.
     inline bool write_container_set_data(std::vector<std::uint8_t>& output,
         std::int32_t window_id, std::int32_t data_id, std::int32_t value) {

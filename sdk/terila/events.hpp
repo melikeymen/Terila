@@ -39,5 +39,9 @@ namespace terila::sdk {
     //
     //   extern "C" std::int32_t terila_join(std::int32_t entity);
     //   extern "C" std::int32_t terila_leave(std::int32_t entity);
+    //
+    // A click on a window the plugin opened, for gui.open:
+    //   extern "C" std::int32_t terila_gui_click(std::int32_t gui, std::int32_t slot,
+    //       std::int32_t button);
 
 } // namespace terila::sdk

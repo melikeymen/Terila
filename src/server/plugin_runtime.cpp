@@ -79,6 +79,24 @@ namespace terila::server {
             return host.dispatch_chat(sender, text);
         });
 
+        // A plugin's window lands on the connection that owns the player, and the clicks come
+        // back the same way, so the hub stays the one place that knows which player is which.
+        host.set_gui_sinks(
+            [&hub](std::int32_t entity, std::int32_t rows, std::string_view title) {
+                return hub.open_gui(entity, rows, title);
+            },
+            [&hub](std::int32_t entity, std::int32_t window, std::int32_t slot,
+                std::int32_t item_id, std::int32_t count) {
+                return hub.set_gui_slot(entity, window, slot, item_id, count);
+            },
+            [&hub](std::int32_t entity, std::int32_t window) {
+                return hub.close_gui(entity, window);
+            });
+        hub.set_gui_click_hook([&host](std::int32_t entity, std::int32_t window,
+                                  std::int32_t slot, std::int32_t button) {
+            host.dispatch_gui_click(entity, window, slot, button);
+        });
+
         // A plugin's kick lands on the hub too: the reason travels as the disconnect text.
         host.set_player_kick([&hub](std::int32_t entity, std::string_view reason) {
             return hub.kick_player(entity, std::string(reason));

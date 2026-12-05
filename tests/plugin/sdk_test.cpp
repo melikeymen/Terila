@@ -52,6 +52,20 @@ namespace {
 
     std::vector<KickCall> kick_calls;
 
+    struct GuiCall {
+        std::uint32_t handle = 0;
+        std::int32_t id = 0;
+        std::int32_t entity = 0;
+        std::int32_t rows = 0;
+        std::int32_t slot = -1;
+        std::int32_t item_id = 0;
+        std::int32_t count = 0;
+        std::string title;
+    };
+
+    std::vector<GuiCall> gui_calls;
+    std::int32_t gui_next_id = 7;
+
     std::vector<LogCall> log_calls;
     std::vector<CommandCall> command_calls;
     std::vector<ChatCall> chat_calls;
@@ -71,12 +85,13 @@ namespace {
             header->magic = terila::sdk::abi::kContextMagic;
             header->abi_version = terila::sdk::abi::kAbiVersion;
             header->flags = terila::sdk::abi::kFlagTrustLocal;
-            header->api_count = 4;
+            header->api_count = 5;
             auto* entries = reinterpret_cast<ApiEntry*>(header + 1);
             entries[0] = ApiEntry{ terila::sdk::abi::kLog, 1, 7 };
             entries[1] = ApiEntry{ terila::sdk::abi::kChat, 1, 9 };
             entries[2] = ApiEntry{ terila::sdk::abi::kPlayers, 1, 0 };
             entries[3] = ApiEntry{ terila::sdk::abi::kCommands, 1, 13 };
+            entries[4] = ApiEntry{ terila::sdk::abi::kGui, 1, 0 };
         }
 
         terila::sdk::Context context() const {
@@ -90,7 +105,7 @@ namespace {
 
     private:
         static std::size_t size() {
-            return sizeof(ContextHeader) + 4 * sizeof(ApiEntry);
+            return sizeof(ContextHeader) + 5 * sizeof(ApiEntry);
         }
 
         std::vector<std::byte> bytes_;
@@ -104,6 +119,8 @@ namespace {
             command_calls.clear();
             teleport_calls.clear();
             kick_calls.clear();
+            gui_calls.clear();
+            gui_next_id = 7;
             players.clear();
             online = 0;
         }
@@ -120,6 +137,37 @@ extern "C" std::int32_t terila_log_write(std::uint32_t log_handle, Pointer ptr,
 extern "C" std::int32_t terila_chat_send(std::uint32_t chat_handle, std::int32_t target,
     Pointer ptr, std::uint32_t len) {
     chat_calls.push_back(ChatCall{ chat_handle, target, text_at(ptr, len) });
+    return 0;
+}
+
+extern "C" std::int32_t terila_gui_open(std::uint32_t gui_handle, std::int32_t entity,
+    std::int32_t rows, Pointer title, std::uint32_t len) {
+    GuiCall call;
+    call.handle = gui_handle;
+    call.entity = entity;
+    call.rows = rows;
+    call.title.assign(reinterpret_cast<const char*>(title), len);
+    gui_calls.push_back(call);
+    return gui_next_id;
+}
+
+extern "C" std::int32_t terila_gui_set(std::uint32_t gui_handle, std::int32_t gui,
+    std::int32_t slot, std::int32_t item_id, std::int32_t count) {
+    GuiCall call;
+    call.handle = gui_handle;
+    call.id = gui;
+    call.slot = slot;
+    call.item_id = item_id;
+    call.count = count;
+    gui_calls.push_back(call);
+    return 0;
+}
+
+extern "C" std::int32_t terila_gui_close(std::uint32_t gui_handle, std::int32_t gui) {
+    GuiCall call;
+    call.handle = gui_handle;
+    call.id = gui;
+    gui_calls.push_back(call);
     return 0;
 }
 
@@ -279,6 +327,57 @@ TEST_F(SdkTest, PlayersAreReadByIndex) {
     EXPECT_DOUBLE_EQ(read->x, 1.5);
     EXPECT_DOUBLE_EQ(read->z, -3.25);
     EXPECT_FALSE(ctx.players.at(1).has_value());
+}
+
+TEST_F(SdkTest, AGuiOpenCarriesThePlayerTheRowsAndTheTitle) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[4].handle = 21;
+
+    const terila::sdk::Context ctx = directory.context();
+    std::int32_t id = 0;
+    const terila::sdk::Status status = ctx.gui.open(4, 3, "shop", id);
+
+    EXPECT_TRUE(status.is_ok());
+    EXPECT_EQ(id, 7);
+    ASSERT_EQ(gui_calls.size(), 1u);
+    EXPECT_EQ(gui_calls[0].handle, 21u);
+    EXPECT_EQ(gui_calls[0].entity, 4);
+    EXPECT_EQ(gui_calls[0].rows, 3);
+    EXPECT_EQ(gui_calls[0].title, "shop");
+}
+
+TEST_F(SdkTest, AGuiSlotAndCloseCarryTheWindowBack) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[4].handle = 21;
+
+    const terila::sdk::Context ctx = directory.context();
+    EXPECT_TRUE(ctx.gui.set_slot(7, 5, 100, 2).is_ok());
+    EXPECT_TRUE(ctx.gui.close(7).is_ok());
+
+    ASSERT_EQ(gui_calls.size(), 2u);
+    EXPECT_EQ(gui_calls[0].id, 7);
+    EXPECT_EQ(gui_calls[0].slot, 5);
+    EXPECT_EQ(gui_calls[0].item_id, 100);
+    EXPECT_EQ(gui_calls[0].count, 2);
+    EXPECT_EQ(gui_calls[1].id, 7);
+    EXPECT_EQ(gui_calls[1].slot, -1);
+}
+
+TEST_F(SdkTest, GuiWithoutTheGrantNeverCallsTheHost) {
+    const terila::sdk::Context ctx{ nullptr };
+    std::int32_t id = 0;
+    const terila::sdk::Status opened = ctx.gui.open(4, 3, "shop", id);
+    const terila::sdk::Status moved = ctx.gui.set_slot(7, 5, 100, 2);
+    const terila::sdk::Status closed = ctx.gui.close(7);
+
+    EXPECT_FALSE(opened.is_ok());
+    EXPECT_FALSE(opened.service_present());
+    EXPECT_EQ(id, 0);
+    EXPECT_FALSE(moved.is_ok());
+    EXPECT_FALSE(closed.is_ok());
+    EXPECT_TRUE(gui_calls.empty());
 }
 
 TEST_F(SdkTest, AKickCarriesTheHandleThePlayerAndTheReason) {

@@ -68,6 +68,15 @@ namespace terila::plugin {
         // the two player functions answer "unavailable" instead of failing a call.
         void set_player_source(PlayerSource source);
 
+        // The server's one way to draw a window for a player, for gui.open. A missing sink
+        // makes every gui function answer "unavailable" instead of showing an empty frame.
+        void set_gui_sinks(GuiOpen open, GuiSet set, GuiClose close);
+
+        // A click the client reported on a window a plugin opened. The window belongs to one
+        // player, so the same window number under another entity is somebody else's window.
+        void dispatch_gui_click(std::int32_t entity, std::int32_t window, std::int32_t slot,
+            std::int32_t button);
+
         // The server's one way to remove a player, for player.kick. A missing sink makes the
         // host function answer "unavailable" instead of closing anyone's connection.
         void set_player_kick(PlayerKick sink);

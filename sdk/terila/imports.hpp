@@ -48,6 +48,17 @@ extern "C" {
     std::int32_t terila_player_teleport(std::uint32_t players_handle, std::int32_t entity,
         terila::sdk::Pointer position);
 
+    TERILA_IMPORT("terila_gui_open")
+    std::int32_t terila_gui_open(std::uint32_t gui_handle, std::int32_t entity,
+        std::int32_t rows, terila::sdk::Pointer title, std::uint32_t len);
+
+    TERILA_IMPORT("terila_gui_set")
+    std::int32_t terila_gui_set(std::uint32_t gui_handle, std::int32_t gui,
+        std::int32_t slot, std::int32_t item_id, std::int32_t count);
+
+    TERILA_IMPORT("terila_gui_close")
+    std::int32_t terila_gui_close(std::uint32_t gui_handle, std::int32_t gui);
+
     TERILA_IMPORT("terila_command_register")
     std::int32_t terila_command_register(std::uint32_t commands_handle,
         terila::sdk::Pointer name, std::uint32_t len);

@@ -1621,4 +1621,197 @@ TEST(PluginHostRuntime, AKickWithoutTheGrantNeverLinks) {
 
 #endif
 
+#if defined(TERILA_HAVE_WASMTIME)
+
+namespace {
+
+    // A module that opens a two row window titled from its own data segment and answers a
+    // click by writing back into a slot, so the test sees the click arrive rather than
+    // trusting that the export ran.
+    std::string module_windowed() {
+        constexpr std::int32_t kTitle = 128;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7) +
+            std::string("\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f", 9));
+
+        std::string imports(std::string("\x02", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(15));  // "terila_gui_open"
+        imports += "terila_gui_open";
+        imports.push_back('\x00');
+        imports.push_back('\x02');
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(14));  // "terila_gui_set"
+        imports += "terila_gui_set";
+        imports.push_back('\x00');
+        imports.push_back('\x02');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x02\x00\x01", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 2);
+        exports += export_of("terila_gui_click", 3);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += i32_const(kFirstHandle);
+        entry += std::string("\x28\x02\x00", 3);  // i32.load: the gui handle
+        entry += i32_const(1);
+        entry += i32_const(2);
+        entry += i32_const(kTitle);
+        entry += i32_const(4);
+        entry += std::string("\x10\x00", 2);      // open
+        entry += std::string("\x1a", 1);
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string click_handler(std::string("\x00", 1));
+        click_handler += i32_const(kFirstHandle);
+        click_handler += std::string("\x28\x02\x00", 3);
+        click_handler += std::string("\x20\x00", 2);  // the window id
+        click_handler += std::string("\x20\x01", 2);  // the slot
+        click_handler += i32_const(99);
+        click_handler += std::string("\x20\x02", 2);  // the button, as the count
+        click_handler += std::string("\x10\x01", 2);  // set
+        click_handler += std::string("\x1a", 1);
+        click_handler += std::string("\x41\x00\x0b", 3);
+
+        std::string code(std::string("\x02", 1));
+        code.push_back(static_cast<char>(entry.size()));
+        code += entry;
+        code.push_back(static_cast<char>(click_handler.size()));
+        code += click_handler;
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kTitle);
+        data += std::string("\x0b", 1);
+        data.push_back(static_cast<char>(4));
+        data += std::string("shop", 4);
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+} // namespace
+
+// The plugin hands the host a title and a height; the frame and the player's own slots are the
+// host's, which is what makes the window look like any other container.
+TEST(PluginHostRuntime, AGuiOpenFromAPluginReachesTheServer) {
+    TempTree tree;
+    tree.write("packs/shop/plugin.json", manifest_of("shop"));
+    tree.write("packs/shop/permissions.json", request_of("shop", { "gui.open" }));
+    tree.write("grants/shop.json", grant_of("shop", { "gui.open" }));
+    tree.write_text("packs/shop/plugin.wasm", module_windowed());
+
+    std::vector<std::string> titles;
+    std::vector<std::int32_t> entities;
+    std::vector<std::int32_t> rows;
+
+    PluginHost& host = PluginHost::instance();
+    host.set_gui_sinks(
+        [&](std::int32_t entity, std::int32_t height, std::string_view title) {
+            entities.push_back(entity);
+            rows.push_back(height);
+            titles.push_back(std::string(title));
+            return 41;
+        },
+        [](std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t) {
+            return true;
+        },
+        [](std::int32_t, std::int32_t) { return true; });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("shop");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    ASSERT_EQ(entities.size(), 1u);
+    EXPECT_EQ(entities[0], 1);
+    EXPECT_EQ(rows[0], 2);
+    EXPECT_EQ(titles[0], "shop");
+}
+
+// A click names the window the plugin was given, the slot and the button; a window that moved
+// to another player is not the same window.
+TEST(PluginHostRuntime, AClickOnAPluginWindowReachesItsPlugin) {
+    TempTree tree;
+    tree.write("packs/till/plugin.json", manifest_of("till"));
+    tree.write("packs/till/permissions.json", request_of("till", { "gui.open" }));
+    tree.write("grants/till.json", grant_of("till", { "gui.open" }));
+    tree.write_text("packs/till/plugin.wasm", module_windowed());
+
+    std::vector<std::array<std::int32_t, 4>> writes;
+
+    PluginHost& host = PluginHost::instance();
+    host.set_gui_sinks(
+        [](std::int32_t, std::int32_t, std::string_view) { return 77; },
+        [&](std::int32_t entity, std::int32_t window, std::int32_t slot, std::int32_t item,
+            std::int32_t count) {
+            writes.push_back({ entity, slot, item, count });
+            return true;
+        },
+        [](std::int32_t, std::int32_t) { return true; });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("till");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    // Another player's window with the same number is a different frame.
+    host.dispatch_gui_click(9, 77, 5, 4);
+    EXPECT_TRUE(writes.empty());
+
+    host.dispatch_gui_click(1, 77, 5, 4);
+    ASSERT_EQ(writes.size(), 1u);
+    EXPECT_EQ(writes[0][0], 1);
+    EXPECT_EQ(writes[0][1], 5);
+    EXPECT_EQ(writes[0][2], 99);
+    EXPECT_EQ(writes[0][3], 4);
+}
+
+// Without the grant the import is not defined, so no frame can appear at all.
+TEST(PluginHostRuntime, AGuiWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/shy/plugin.json", manifest_of("shy"));
+    tree.write("packs/shy/permissions.json",
+        request_of("shy", { "log.write", "gui.open" }));
+    tree.write("grants/shy.json", grant_of("shy", { "log.write" }));
+    tree.write_text("packs/shy/plugin.wasm", module_windowed());
+
+    std::vector<std::int32_t> frames;
+    PluginHost& host = PluginHost::instance();
+    host.set_gui_sinks(
+        [&](std::int32_t entity, std::int32_t, std::string_view) {
+            frames.push_back(entity);
+            return 3;
+        },
+        [](std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t) {
+            return true;
+        },
+        [](std::int32_t, std::int32_t) { return true; });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("shy");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_TRUE(frames.empty());
+}
+
+#endif
+
 #endif
