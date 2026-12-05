@@ -430,6 +430,20 @@ namespace terila::network {
             return true;
         }
 
+        // A plugin may own a line the registry has never heard of, so a command is offered to
+        // the plugins before the grammar sees it. The hook answers true when one took it.
+        using ChatHook = std::function<bool(std::int32_t sender, std::string_view text)>;
+
+        void set_chat_hook(ChatHook hook)
+        {
+            chat_hook_ = std::move(hook);
+        }
+
+        bool dispatch_chat(std::int32_t sender, std::string_view text) const
+        {
+            return chat_hook_ && chat_hook_(sender, text);
+        }
+
         // Every player in the world, self included. A copy: running a command can end a
         // connection and rebuild the stored list.
         std::vector<std::int32_t> members() const { return member_list(); }
@@ -749,6 +763,7 @@ namespace terila::network {
         }
 
         std::function<bool()> stop_;
+        ChatHook chat_hook_;
         int view_distance_ = 10;
         int idle_timeout_ = 0;
         std::int32_t player_type_id_ = 159;   // registry id of minecraft:player

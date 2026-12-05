@@ -20,6 +20,10 @@ All notable changes to Terila, newest first. Format follows
   call, so a number the plugin invented reaches nothing. The player record is the SDK's
   frozen 120-byte view, which carries the stable player id and the game mode as well as the
   entity, name, place and dimension the host already reported
+- A plugin can answer a player's command line: the host hands the line, slash included, to
+  every enabled plugin that holds `chat.receive`, writes its text into the guest's event
+  window before the call, and stops at the first plugin that answers taken, so a plugin owns
+  a command the registry has never heard of while every other line stays the server's
 
 ### Changed
 
