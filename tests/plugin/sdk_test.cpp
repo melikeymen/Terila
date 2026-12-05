@@ -1,0 +1,224 @@
+// The SDK is the guest's half of the plugin ABI: it reads the service directory the host
+// writes and turns a host call into a checkable Status. These cases drive it against a fake
+// host, so no WebAssembly runtime is involved.
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "terila.hpp"
+
+namespace {
+
+    using terila::sdk::abi::ApiEntry;
+    using terila::sdk::abi::ContextHeader;
+    using terila::sdk::abi::PlayerView;
+    using terila::sdk::Pointer;
+
+    struct LogCall {
+        std::uint32_t handle = 0;
+        std::string text;
+    };
+
+    struct ChatCall {
+        std::uint32_t handle = 0;
+        std::int32_t target = 0;
+        std::string text;
+    };
+
+    std::vector<LogCall> log_calls;
+    std::vector<ChatCall> chat_calls;
+    std::vector<PlayerView> players;
+    std::int32_t online = 0;
+
+    std::string text_at(Pointer ptr, std::uint32_t len) {
+        return std::string(reinterpret_cast<const char*>(ptr), len);
+    }
+
+    // A directory shaped like the one the host writes: log and chat opened, players listed
+    // with a zero handle because the grant did not include it.
+    class GuestDirectory {
+    public:
+        GuestDirectory() : bytes_(size(), std::byte{ 0 }) {
+            auto* header = reinterpret_cast<ContextHeader*>(bytes_.data());
+            header->magic = terila::sdk::abi::kContextMagic;
+            header->abi_version = terila::sdk::abi::kAbiVersion;
+            header->flags = terila::sdk::abi::kFlagTrustLocal;
+            header->api_count = 3;
+            auto* entries = reinterpret_cast<ApiEntry*>(header + 1);
+            entries[0] = ApiEntry{ terila::sdk::abi::kLog, 1, 7 };
+            entries[1] = ApiEntry{ terila::sdk::abi::kChat, 1, 9 };
+            entries[2] = ApiEntry{ terila::sdk::abi::kPlayers, 1, 0 };
+        }
+
+        terila::sdk::Context context() const {
+            return terila::sdk::Context{
+                reinterpret_cast<const ContextHeader*>(bytes_.data()) };
+        }
+
+        ContextHeader* header() {
+            return reinterpret_cast<ContextHeader*>(bytes_.data());
+        }
+
+    private:
+        static std::size_t size() {
+            return sizeof(ContextHeader) + 3 * sizeof(ApiEntry);
+        }
+
+        std::vector<std::byte> bytes_;
+    };
+
+    class SdkTest : public ::testing::Test {
+    protected:
+        void SetUp() override {
+            log_calls.clear();
+            chat_calls.clear();
+            players.clear();
+            online = 0;
+        }
+    };
+
+} // namespace
+
+extern "C" std::int32_t terila_log_write(std::uint32_t log_handle, Pointer ptr,
+    std::uint32_t len) {
+    log_calls.push_back(LogCall{ log_handle, text_at(ptr, len) });
+    return 0;
+}
+
+extern "C" std::int32_t terila_chat_send(std::uint32_t chat_handle, std::int32_t target,
+    Pointer ptr, std::uint32_t len) {
+    chat_calls.push_back(ChatCall{ chat_handle, target, text_at(ptr, len) });
+    return 0;
+}
+
+extern "C" std::int32_t terila_players_online(std::uint32_t players_handle) {
+    if (players_handle == 0) return -1;
+    return online;
+}
+
+extern "C" std::int32_t terila_players_read(std::uint32_t players_handle, std::uint32_t index,
+    Pointer out_ptr) {
+    if (players_handle == 0) return -1;
+    if (index >= players.size()) return -1;
+    std::memcpy(reinterpret_cast<void*>(out_ptr), &players[index], sizeof(PlayerView));
+    return static_cast<std::int32_t>(sizeof(PlayerView));
+}
+
+TEST_F(SdkTest, ReadsTheServiceDirectory) {
+    const GuestDirectory directory;
+    const terila::sdk::Context ctx = directory.context();
+
+    EXPECT_TRUE(ctx.valid());
+    EXPECT_EQ(ctx.flags(), terila::sdk::abi::kFlagTrustLocal);
+    EXPECT_EQ(ctx.log.service().handle, 7u);
+    EXPECT_EQ(ctx.chat.service().handle, 9u);
+    EXPECT_FALSE(ctx.players.service());
+    EXPECT_TRUE(ctx.granted(terila::sdk::abi::kLog));
+    EXPECT_FALSE(ctx.granted(terila::sdk::abi::kPlayers));
+    EXPECT_EQ(ctx.handle(terila::sdk::abi::kWorld), 0u);
+}
+
+TEST_F(SdkTest, RejectsADirectoryForAnotherAbi) {
+    GuestDirectory directory;
+    directory.header()->abi_version = 99;
+    const terila::sdk::Context ctx = directory.context();
+
+    EXPECT_FALSE(ctx.valid());
+    EXPECT_FALSE(ctx.log.service());
+    EXPECT_EQ(ctx.handle(terila::sdk::abi::kLog), 0u);
+    EXPECT_EQ(ctx.flags(), 0u);
+}
+
+TEST_F(SdkTest, LogWithoutTheGrantNeverCallsTheHost) {
+    const terila::sdk::Context ctx{ nullptr };
+    const terila::sdk::Status status = ctx.log.write("hello");
+
+    EXPECT_FALSE(status.is_ok());
+    EXPECT_FALSE(status.service_present());
+    EXPECT_TRUE(log_calls.empty());
+}
+
+TEST_F(SdkTest, LogWriteCarriesTheHandleAndTheLine) {
+    const GuestDirectory directory;
+    const terila::sdk::Context ctx = directory.context();
+    const terila::sdk::Status status = ctx.log.write("player joined");
+
+    EXPECT_TRUE(status.is_ok());
+    EXPECT_EQ(status.code(), 0);
+    ASSERT_EQ(log_calls.size(), 1u);
+    EXPECT_EQ(log_calls[0].handle, 7u);
+    EXPECT_EQ(log_calls[0].text, "player joined");
+}
+
+TEST_F(SdkTest, ChatBroadcastTargetsEveryone) {
+    const GuestDirectory directory;
+    const terila::sdk::Context ctx = directory.context();
+
+    EXPECT_TRUE(ctx.chat.broadcast("restarting").is_ok());
+    EXPECT_TRUE(ctx.chat.send(42, "welcome back").is_ok());
+
+    ASSERT_EQ(chat_calls.size(), 2u);
+    EXPECT_EQ(chat_calls[0].handle, 9u);
+    EXPECT_EQ(chat_calls[0].target, terila::sdk::Chat::kEveryone);
+    EXPECT_EQ(chat_calls[0].text, "restarting");
+    EXPECT_EQ(chat_calls[1].target, 42);
+    EXPECT_EQ(chat_calls[1].text, "welcome back");
+}
+
+TEST_F(SdkTest, PlayersWithoutTheGrantAnswerNothing) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[2].handle = 0;
+    online = 5;
+
+    const terila::sdk::Context ctx = directory.context();
+    EXPECT_EQ(ctx.players.online(), 0);
+    EXPECT_FALSE(ctx.players.at(0).has_value());
+}
+
+TEST_F(SdkTest, PlayersAreReadByIndex) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[2].handle = 11;
+
+    PlayerView view{};
+    view.entity_id = 3;
+    view.player_id = 42;
+    std::memcpy(view.name, "Vahap", 5);
+    view.x = 1.5;
+    view.y = 64.0;
+    view.z = -3.25;
+    players.push_back(view);
+    online = 1;
+
+    const terila::sdk::Context ctx = directory.context();
+    ASSERT_EQ(ctx.players.online(), 1);
+    const auto read = ctx.players.at(0);
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ(read->entity_id, 3);
+    EXPECT_EQ(read->player_id, 42);
+    EXPECT_EQ(std::string(terila::sdk::player_name(*read)), "Vahap");
+    EXPECT_DOUBLE_EQ(read->x, 1.5);
+    EXPECT_DOUBLE_EQ(read->z, -3.25);
+    EXPECT_FALSE(ctx.players.at(1).has_value());
+}
+
+TEST_F(SdkTest, StatusSeparatesAHostFailureFromAMissingGrant) {
+    const terila::sdk::Status ok{ 0 };
+    const terila::sdk::Status note{ 2 };
+    const terila::sdk::Status failure{ -1 };
+    const terila::sdk::Status skipped = terila::sdk::Status::skipped();
+
+    EXPECT_TRUE(ok.is_ok());
+    EXPECT_TRUE(note.is_ok());
+    EXPECT_FALSE(failure.is_ok());
+    EXPECT_FALSE(skipped.is_ok());
+    EXPECT_TRUE(ok.service_present());
+    EXPECT_FALSE(skipped.service_present());
+}

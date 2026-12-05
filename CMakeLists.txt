@@ -632,6 +632,12 @@ endif()
 set(TERILA_WASMTIME_DIR "" CACHE PATH
     "Wasmtime C API directory (contains include/ and lib/): enables the plugin host's wasm side")
 
+# The guest-side SDK: header-only, no host dependency, so a plugin compiles against this
+# directory alone.
+add_library(terila_sdk INTERFACE)
+target_include_directories(terila_sdk INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
+target_compile_features(terila_sdk INTERFACE cxx_std_17)
+
 target_sources(terila PRIVATE "src/plugin/plugin_host.cpp")
 
 # The server's half of the plugin boundary: where the packs live, who is online, and
@@ -640,6 +646,7 @@ target_sources(terila PRIVATE "src/server/plugin_runtime.cpp")
 
 add_executable(plugin_tests
     "src/plugin/plugin_host.cpp"
+    "tests/plugin/sdk_test.cpp"
     "src/log/logger.cpp"
     "tests/plugin/plugin_host_test.cpp"
 )
@@ -654,7 +661,7 @@ target_include_directories(plugin_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${googletest_SOURCE_DIR}/googletest/include"
 )
-target_link_libraries(plugin_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
+target_link_libraries(plugin_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json terila_sdk)
 
 if(TERILA_WASMTIME_DIR)
     foreach(plugin_target terila plugin_tests)
@@ -822,6 +829,7 @@ add_executable(all_tests
     "tests/commands/dispatch_test.cpp"
     "tests/nbt/nbt_tests.cpp"
     "tests/plugin/plugin_host_test.cpp"
+    "tests/plugin/sdk_test.cpp"
     "tests/world/block_break_test.cpp"
     "tests/world/boat_test.cpp"
     "tests/world/chunk_cache_test.cpp"
@@ -905,7 +913,7 @@ target_include_directories(all_tests PRIVATE
 target_compile_definitions(all_tests PRIVATE
     TERILA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
 target_link_libraries(all_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
-    terila_asio OpenSSL::Crypto)
+    terila_asio OpenSSL::Crypto terila_sdk)
 terila_copy_runtime(all_tests)
 
 # The suites check behaviour, not the console: one harness turns the log filter off before
