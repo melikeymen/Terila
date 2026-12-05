@@ -68,6 +68,10 @@ namespace terila::plugin {
         // the two player functions answer "unavailable" instead of failing a call.
         void set_player_source(PlayerSource source);
 
+        // The server's one way to move a player, for player.teleport. A missing sink makes the
+        // host function answer "unavailable" instead of moving anyone.
+        void set_player_teleport(PlayerTeleport sink);
+
         const std::vector<Plugin>& plugins() const noexcept { return plugins_; }
 
         // The command names the enabled plugins registered, in load order and without

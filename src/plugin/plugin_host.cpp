@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -76,6 +77,13 @@ namespace terila::plugin {
         PlayerSource& player_source() {
             static PlayerSource source;
             return source;
+        }
+
+        // And the way a plugin asks for a player to be moved, which only the connection that
+        // owns that player can carry out.
+        PlayerTeleport& teleport_sink() {
+            static PlayerTeleport sink;
+            return sink;
         }
 
         // The command names the plugins registered, each with the plugin that owns it, in the
@@ -280,6 +288,8 @@ namespace terila::plugin {
         // Long enough for every vanilla command name and short enough that the tree a client
         // has to hold stays small.
         constexpr std::int32_t kMaxCommandName = 32;
+        constexpr std::int32_t kPositionSize =
+            static_cast<std::int32_t>(sizeof(abi::Position));
 
         bool is_command_word(std::string_view name) {
             if (name.empty() || name.size() > static_cast<std::size_t>(kMaxCommandName)) return false;
@@ -602,6 +612,50 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_player_teleport(handle, entity, position) -> status. The guest wrote five
+        // doubles at the address it passes and the host reads the same fixed layout back.
+        // -1 no such player, -2 over the budget, -3 nothing is listening, -4 a position the
+        // host will not apply, -5 a buffer outside the guest's memory.
+        wasm_trap_t* player_teleport(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 3 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPlayers)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!teleport_sink()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const std::uint8_t* raw = guest_buffer(caller, args[2].of.i32, kPositionSize);
+            if (raw == nullptr) {
+                results[0].of.i32 = -5;
+                return nullptr;
+            }
+            abi::Position position{};
+            std::memcpy(&position, raw, sizeof position);
+
+            // A coordinate that is not a number, or one past the world's edge, is refused
+            // rather than handed to a connection that would put the player into the void.
+            const auto usable = [](double value) {
+                return std::isfinite(value) && std::fabs(value) <= 3.0e7;
+            };
+            if (!usable(position.x) || !usable(position.y) || !usable(position.z)) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            results[0].of.i32 = teleport_sink()(args[1].of.i32, position.x, position.y,
+                position.z, position.yaw, position.pitch) ? 0 : -1;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -680,11 +734,21 @@ namespace terila::plugin {
                     return false;
                 }
             }
-            if (holds("player.read")) {
+            const bool reads_players = holds("player.read");
+            if (reads_players) {
                 open(abi::kPlayers);
                 if (!define_function(linker, "terila_players_online", 1, &players_online,
                         call.get(), error) ||
                     !define_function(linker, "terila_players_read", 3, &players_read,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("player.teleport")) {
+                // The players service carries this too, so a plugin that only teleports holds
+                // the same handle it would have been given for reading.
+                if (!reads_players) open(abi::kPlayers);
+                if (!define_function(linker, "terila_player_teleport", 3, &player_teleport,
                         call.get(), error)) {
                     return false;
                 }
@@ -795,6 +859,10 @@ namespace terila::plugin {
             }
         }
         return names;
+    }
+
+    void PluginHost::set_player_teleport(PlayerTeleport sink) {
+        teleport_sink() = std::move(sink);
     }
 
     void PluginHost::disable(std::string_view id, std::int32_t traps) {

@@ -56,4 +56,9 @@ namespace terila::plugin {
         std::function<bool(std::size_t index, PlayerRow& row)> read;
     };
 
+    // The server's answer to "put this player here": the owning connection applies it. A
+    // missing sink makes the teleport function answer "unavailable" instead of moving anyone.
+    using PlayerTeleport = std::function<bool(std::int32_t entity, double x, double y, double z,
+        double yaw, double pitch)>;
+
 } // namespace terila::plugin

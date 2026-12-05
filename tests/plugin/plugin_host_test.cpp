@@ -1226,6 +1226,8 @@ TEST(PluginHostRuntime, AnUnansweredLineStaysTheServersOwnCommand) {
 
 #endif // TERILA_HAVE_WASMTIME
 
+#if defined(TERILA_HAVE_WASMTIME)
+
 namespace {
 
     // A module that announces with chat.send whatever the host tells it about a player: the
@@ -1350,3 +1352,5 @@ TEST(PluginHostRuntime, APluginWithoutThePlayerEventGrantIsNeverTold) {
     host.dispatch_player_event(7, true);
     EXPECT_TRUE(chat.empty());
 }
+
+#endif

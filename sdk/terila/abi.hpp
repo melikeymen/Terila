@@ -89,4 +89,16 @@ namespace terila::sdk::abi {
 
     static_assert(sizeof(PlayerView) == 120, "the player record crosses the boundary at 120 bytes");
 
+    // Where a plugin asks for a player to be put: three coordinates and the facing. All five
+    // are doubles, so the guest writes the bytes it means and nothing has to be scaled.
+    struct Position {
+        double x;
+        double y;
+        double z;
+        double yaw;
+        double pitch;
+    };
+
+    static_assert(sizeof(Position) == 40, "the position crosses the boundary at 40 bytes");
+
 } // namespace terila::sdk::abi

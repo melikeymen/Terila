@@ -109,6 +109,16 @@ namespace terila::sdk {
             return view;
         }
 
+        // A player is moved by the host, which is where the connection that owns the entity
+        // lives. Only the position travels; nothing about the destination is checked here.
+        [[nodiscard]] Status teleport(std::int32_t entity, double x, double y, double z,
+            double yaw, double pitch) const {
+            if (!service_) return Status::skipped();
+            const abi::Position position{ x, y, z, yaw, pitch };
+            return Status{ terila_player_teleport(service_.handle, entity,
+                reinterpret_cast<Pointer>(&position)) };
+        }
+
         [[nodiscard]] constexpr Service service() const noexcept { return service_; }
 
     private:
