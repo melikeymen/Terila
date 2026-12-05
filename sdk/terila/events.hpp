@@ -32,4 +32,12 @@ namespace terila::sdk {
     //   extern "C" std::int32_t terila_chat(std::int32_t sender, std::uint32_t text,
     //       std::uint32_t length);
 
+    // The exports a plugin declares to hear about players arriving and leaving, granted as
+    // player.events. The argument is the entity id the players service reports: on a join the
+    // record can still be read, on a leave it is already gone. Neither answers anything, so
+    // the return value is ignored.
+    //
+    //   extern "C" std::int32_t terila_join(std::int32_t entity);
+    //   extern "C" std::int32_t terila_leave(std::int32_t entity);
+
 } // namespace terila::sdk

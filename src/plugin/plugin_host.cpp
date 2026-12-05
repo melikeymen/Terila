@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -76,6 +77,20 @@ namespace terila::plugin {
         PlayerSource& player_source() {
             static PlayerSource source;
             return source;
+        }
+
+        // And the way a plugin asks for a player to be moved, which only the connection that
+        // owns that player can carry out.
+        PlayerTeleport& teleport_sink() {
+            static PlayerTeleport sink;
+            return sink;
+        }
+
+        // And the way a plugin asks for a player to be removed, which the connection that owns
+        // that player carries out.
+        PlayerKick& kick_sink() {
+            static PlayerKick sink;
+            return sink;
         }
 
         // The command names the plugins registered, each with the plugin that owns it, in the
@@ -280,6 +295,8 @@ namespace terila::plugin {
         // Long enough for every vanilla command name and short enough that the tree a client
         // has to hold stays small.
         constexpr std::int32_t kMaxCommandName = 32;
+        constexpr std::int32_t kPositionSize =
+            static_cast<std::int32_t>(sizeof(abi::Position));
 
         bool is_command_word(std::string_view name) {
             if (name.empty() || name.size() > static_cast<std::size_t>(kMaxCommandName)) return false;
@@ -294,6 +311,8 @@ namespace terila::plugin {
         // The event export a plugin declares to be given chat lines, and the address in the
         // same window its text arrives at. Answering 1 means the plugin took the line.
         constexpr const char* kChatHandler = "terila_chat";
+        constexpr const char* kJoinHandler = "terila_join";
+        constexpr const char* kLeaveHandler = "terila_leave";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;
 
@@ -600,6 +619,83 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_player_kick(handle, entity, reason, length) -> status. An empty reason is
+        // replaced with a line of the host's own, because a disconnect with no text is what a
+        // client shows as a bare screen; a zero length means the plugin gave no reason at all.
+        // -1 a buffer outside the guest's memory, -2 over the budget, -3 nothing is listening,
+        // -4 no player with that entity id.
+        wasm_trap_t* player_kick(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 4 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPlayers)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!kick_sink()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            std::string reason;
+            if (args[3].of.i32 > 0) {
+                const std::int32_t read = read_argument(call, caller, args + 2, kMaxChatLine,
+                    reason);
+                if (read != 0) {
+                    results[0].of.i32 = read;
+                    return nullptr;
+                }
+            }
+            if (reason.empty()) reason = "Kicked by a plugin";
+            results[0].of.i32 = kick_sink()(args[1].of.i32, reason) ? 0 : -4;
+            return nullptr;
+        }
+
+        // terila_player_teleport(handle, entity, position) -> status. The guest wrote five
+        // doubles at the address it passes and the host reads the same fixed layout back.
+        // -1 no such player, -2 over the budget, -3 nothing is listening, -4 a position the
+        // host will not apply, -5 a buffer outside the guest's memory.
+        wasm_trap_t* player_teleport(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 3 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPlayers)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!teleport_sink()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const std::uint8_t* raw = guest_buffer(caller, args[2].of.i32, kPositionSize);
+            if (raw == nullptr) {
+                results[0].of.i32 = -5;
+                return nullptr;
+            }
+            abi::Position position{};
+            std::memcpy(&position, raw, sizeof position);
+
+            // A coordinate that is not a number, or one past the world's edge, is refused
+            // rather than handed to a connection that would put the player into the void.
+            const auto usable = [](double value) {
+                return std::isfinite(value) && std::fabs(value) <= 3.0e7;
+            };
+            if (!usable(position.x) || !usable(position.y) || !usable(position.z)) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            results[0].of.i32 = teleport_sink()(args[1].of.i32, position.x, position.y,
+                position.z, position.yaw, position.pitch) ? 0 : -1;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -654,6 +750,9 @@ namespace terila::plugin {
             // it can never name anything.
             std::uint32_t next = 1;
             const auto open = [&](std::uint16_t api) {
+                // One handle per service: several capabilities reach the players service, and
+                // a second number would leave the first one naming nothing.
+                if (call->handles.find(api) != call->handles.end()) return;
                 call->handles[api] = next++;
             };
 
@@ -678,11 +777,29 @@ namespace terila::plugin {
                     return false;
                 }
             }
-            if (holds("player.read")) {
+            const bool reads_players = holds("player.read");
+            if (reads_players) {
                 open(abi::kPlayers);
                 if (!define_function(linker, "terila_players_online", 1, &players_online,
                         call.get(), error) ||
                     !define_function(linker, "terila_players_read", 3, &players_read,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("player.kick")) {
+                // The players service carries this too, the same handle either way.
+                open(abi::kPlayers);
+                if (!define_function(linker, "terila_player_kick", 4, &player_kick,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("player.teleport")) {
+                // The players service carries this too, so a plugin that only teleports holds
+                // the same handle it would have been given for reading.
+                if (!reads_players) open(abi::kPlayers);
+                if (!define_function(linker, "terila_player_teleport", 3, &player_teleport,
                         call.get(), error)) {
                     return false;
                 }
@@ -793,6 +910,14 @@ namespace terila::plugin {
             }
         }
         return names;
+    }
+
+    void PluginHost::set_player_kick(PlayerKick sink) {
+        kick_sink() = std::move(sink);
+    }
+
+    void PluginHost::set_player_teleport(PlayerTeleport sink) {
+        teleport_sink() = std::move(sink);
     }
 
     void PluginHost::disable(std::string_view id, std::int32_t traps) {
@@ -1146,6 +1271,45 @@ namespace terila::plugin {
         (void)sender;
         (void)text;
         return false;
+#endif
+    }
+
+    void PluginHost::dispatch_player_event(std::int32_t entity, bool joined) {
+#if defined(TERILA_HAVE_WASMTIME)
+        // News rather than a claim: every holder hears it, and there is nothing to answer. The
+        // ids are collected first because a plugin that traps is released mid-loop.
+        std::vector<std::string> listeners;
+        for (const Plugin& plugin : plugins_) {
+            if (!plugin.enabled) continue;
+            if (std::find(plugin.effective.begin(), plugin.effective.end(),
+                    std::string("player.events")) != plugin.effective.end()) {
+                listeners.push_back(plugin.manifest.id);
+            }
+        }
+
+        const char* handler = joined ? kJoinHandler : kLeaveHandler;
+        for (const std::string& id : listeners) {
+            const auto found = slots().find(id);
+            if (found == slots().end()) continue;
+            Slot& slot = found->second;
+            wasmtime_context_t* context = wasm().store_context(slot.store);
+
+            wasmtime_val_t args[1]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = entity;
+
+            set_fuel(context, slot.fuel);
+            std::int32_t result = 0;
+            std::string error;
+            if (!call_function(context, slot.instance, handler, args, 1, result, error)) {
+                // A plugin without the export does not care about this one; a trap counts, as
+                // it does for any other call into the plugin.
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(id, slot.traps);
+            }
+        }
+#else
+        (void)entity;
+        (void)joined;
 #endif
     }
 

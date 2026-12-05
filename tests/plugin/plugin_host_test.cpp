@@ -1225,3 +1225,400 @@ TEST(PluginHostRuntime, AnUnansweredLineStaysTheServersOwnCommand) {
 }
 
 #endif // TERILA_HAVE_WASMTIME
+
+#if defined(TERILA_HAVE_WASMTIME)
+
+namespace {
+
+    // A module that announces with chat.send whatever the host tells it about a player: the
+    // handler sends the entity id it was given, so the test reads that id back out of the chat
+    // sink. The export is named by the caller, so one builder covers join and leave.
+    std::string module_announcing(const std::string& event) {
+        constexpr std::int32_t kText = 64;
+        const std::string text = "join";
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", 8));
+
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(16));  // "terila_chat_send"
+        import += "terila_chat_send";
+        import.push_back('\x00');
+        import.push_back('\x01');
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x02\x00\x00", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of(event, 2);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string announce(std::string("\x00", 1));
+        announce += i32_const(kFirstHandle);
+        announce += std::string("\x28\x02\x00", 3);  // i32.load: the chat handle
+        announce += std::string("\x20\x00", 2);      // local 0: the entity id
+        announce += i32_const(kText);
+        announce += i32_const(static_cast<std::int32_t>(text.size()));
+        announce += std::string("\x10\x00", 2);      // call the import
+        announce += std::string("\x1a", 1);
+        announce += std::string("\x41\x00\x0b", 3);
+
+        std::string code(std::string("\x02", 1));
+        for (const std::string* body : { &entry, &announce }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kText);
+        data += std::string("\x0b", 1);
+        data.push_back(static_cast<char>(text.size()));
+        data += text;
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+} // namespace
+
+// A join is news, not a claim: every plugin that holds player.events hears it, and the entity
+// id it is told about is the one the players service reports.
+TEST(PluginHostRuntime, APlayerJoinReachesThePluginThatHoldsPlayerEvents) {
+    TempTree tree;
+    tree.write("packs/greet/plugin.json", manifest_of("greet"));
+    tree.write("packs/greet/permissions.json",
+        request_of("greet", { "chat.send", "player.events" }));
+    tree.write("grants/greet.json", grant_of("greet", { "chat.send", "player.events" }));
+    tree.write_text("packs/greet/plugin.wasm", module_announcing("terila_join"));
+
+    std::vector<std::pair<std::int32_t, std::string>> chat;
+    PluginHost& host = PluginHost::instance();
+    host.set_chat_sink([&chat](std::int32_t target, std::string_view line) {
+        chat.emplace_back(target, std::string(line));
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("greet");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    host.dispatch_player_event(7, true);
+    ASSERT_EQ(chat.size(), 1u);
+    EXPECT_EQ(chat[0].first, 7);
+    EXPECT_EQ(chat[0].second, "join");
+
+    // This module declares no leave handler, so a leave reaches nothing.
+    host.dispatch_player_event(7, false);
+    EXPECT_EQ(chat.size(), 1u);
+}
+
+// The capability is what decides, not the export: without the grant the host never calls it.
+TEST(PluginHostRuntime, APluginWithoutThePlayerEventGrantIsNeverTold) {
+    TempTree tree;
+    tree.write("packs/quiet/plugin.json", manifest_of("quiet"));
+    tree.write("packs/quiet/permissions.json",
+        request_of("quiet", { "chat.send", "player.events" }));
+    tree.write("grants/quiet.json", grant_of("quiet", { "chat.send" }));
+    tree.write_text("packs/quiet/plugin.wasm", module_announcing("terila_join"));
+
+    std::vector<std::pair<std::int32_t, std::string>> chat;
+    PluginHost& host = PluginHost::instance();
+    host.set_chat_sink([&chat](std::int32_t target, std::string_view line) {
+        chat.emplace_back(target, std::string(line));
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("quiet");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    host.dispatch_player_event(7, true);
+    EXPECT_TRUE(chat.empty());
+}
+
+#if defined(TERILA_HAVE_WASMTIME)
+
+namespace {
+
+    // A module that asks the host to move player 7 to a position it carries in its own data
+    // segment, so the bytes the host reads back are the bytes a plugin would have written.
+    std::string module_teleporting() {
+        constexpr std::int32_t kPosition = 128;
+        constexpr std::int32_t kEntity = 7;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(22));  // "terila_player_teleport"
+        import += "terila_player_teleport";
+        import.push_back('\x00');
+        import.push_back('\x01');
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x01\x00", 2));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x02", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += i32_const(kFirstHandle);
+        entry += std::string("\x28\x02\x00", 3);  // i32.load: the players handle
+        entry += i32_const(kEntity);
+        entry += i32_const(kPosition);
+        entry += std::string("\x10\x00", 2);      // call the import
+        entry += std::string("\x1a", 1);
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string code(std::string("\x01", 1));
+        code.push_back(static_cast<char>(entry.size()));
+        code += entry;
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kPosition);
+        data += std::string("\x0b", 1);
+        data.push_back(static_cast<char>(40));
+        data += std::string("\x00\x00\x00\x00\x00\x00\xf8\x3f\x00\x00\x00\x00\x00\x00\x50\x40\x00\x00\x00\x00\x00\x00\x0a\xc0\x00\x00\x00\x00\x00\x80\x56\x40\x00\x00\x00\x00\x00\x00\x2e\x40", 40);
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+} // namespace
+
+// player.teleport is the server's own move: the plugin writes a position, the host hands it to
+// the connection that owns the player, and nothing about the destination is guessed here.
+TEST(PluginHostRuntime, ATeleportFromAPluginReachesTheServer) {
+    TempTree tree;
+    tree.write("packs/port/plugin.json", manifest_of("port"));
+    tree.write("packs/port/permissions.json", request_of("port", { "player.teleport" }));
+    tree.write("grants/port.json", grant_of("port", { "player.teleport" }));
+    tree.write_text("packs/port/plugin.wasm", module_teleporting());
+
+    struct Move {
+        std::int32_t entity = 0;
+        double x = 0.0;
+        double y = 0.0;
+        double z = 0.0;
+        double yaw = 0.0;
+        double pitch = 0.0;
+    };
+    std::vector<Move> moves;
+
+    PluginHost& host = PluginHost::instance();
+    host.set_player_teleport([&moves](std::int32_t entity, double x, double y, double z,
+                                 double yaw, double pitch) {
+        moves.push_back(Move{ entity, x, y, z, yaw, pitch });
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("port");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    ASSERT_EQ(moves.size(), 1u);
+    EXPECT_EQ(moves[0].entity, 7);
+    EXPECT_DOUBLE_EQ(moves[0].x, 1.5);
+    EXPECT_DOUBLE_EQ(moves[0].y, 64.0);
+    EXPECT_DOUBLE_EQ(moves[0].z, -3.25);
+    EXPECT_DOUBLE_EQ(moves[0].yaw, 90.0);
+    EXPECT_DOUBLE_EQ(moves[0].pitch, 15.0);
+}
+
+// Without the grant the import is not defined, so a plugin cannot move anyone at all.
+TEST(PluginHostRuntime, ATeleportWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/quiet/plugin.json", manifest_of("quiet"));
+    tree.write("packs/quiet/permissions.json",
+        request_of("quiet", { "log.write", "player.teleport" }));
+    tree.write("grants/quiet.json", grant_of("quiet", { "log.write" }));
+    tree.write_text("packs/quiet/plugin.wasm", module_teleporting());
+
+    std::vector<std::int32_t> moves;
+    PluginHost& host = PluginHost::instance();
+    host.set_player_teleport([&moves](std::int32_t entity, double, double, double, double,
+                                 double) {
+        moves.push_back(entity);
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("quiet");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_TRUE(moves.empty());
+}
+
+#endif
+
+#if defined(TERILA_HAVE_WASMTIME)
+
+namespace {
+
+    // A module that asks the host to remove player 7, carrying the reason as the bytes of a
+    // guest string rather than as a pointer the host could read on its own.
+    std::string module_kicking(std::int32_t reason_length = 16) {
+        constexpr std::int32_t kReason = 192;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", 8));
+
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(18));  // "terila_player_kick"
+        import += "terila_player_kick";
+        import.push_back('\x00');
+        import.push_back('\x01');
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x01\x00", 2));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x02", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += i32_const(kFirstHandle);
+        entry += std::string("\x28\x02\x00", 3);  // i32.load: the players handle
+        entry += i32_const(7);
+        entry += i32_const(kReason);
+        entry += i32_const(reason_length);
+        entry += std::string("\x10\x00", 2);      // call the import
+        entry += std::string("\x1a", 1);
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string code(std::string("\x01", 1));
+        code.push_back(static_cast<char>(entry.size()));
+        code += entry;
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kReason);
+        data += std::string("\x0b", 1);
+        data.push_back(static_cast<char>(16));
+        data += std::string("bye bye, player", 16);
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+} // namespace
+
+// The reason a plugin gives is the text the kicked client is shown, so it has to arrive whole.
+TEST(PluginHostRuntime, AKickFromAPluginClosesThePlayerWithItsReason) {
+    TempTree tree;
+    tree.write("packs/out/plugin.json", manifest_of("out"));
+    tree.write("packs/out/permissions.json", request_of("out", { "player.kick" }));
+    tree.write("grants/out.json", grant_of("out", { "player.kick" }));
+    tree.write_text("packs/out/plugin.wasm", module_kicking());
+
+    struct Kick {
+        std::int32_t entity = 0;
+        std::string reason;
+    };
+    std::vector<Kick> kicks;
+
+    PluginHost& host = PluginHost::instance();
+    host.set_player_kick([&kicks](std::int32_t entity, std::string_view reason) {
+        kicks.push_back(Kick{ entity, std::string(reason) });
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("out");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    ASSERT_EQ(kicks.size(), 1u);
+    EXPECT_EQ(kicks[0].entity, 7);
+    EXPECT_EQ(kicks[0].reason, "bye bye, player");
+}
+
+// An empty reason still closes the player, but with a line of the host's own.
+TEST(PluginHostRuntime, AnEmptyKickReasonIsReplacedByTheHost) {
+    PluginHost& host = PluginHost::instance();
+    std::vector<std::string> reasons;
+    host.set_player_kick([&reasons](std::int32_t, std::string_view reason) {
+        reasons.push_back(std::string(reason));
+        return true;
+    });
+
+    TempTree tree;
+    tree.write("packs/empty/plugin.json", manifest_of("empty"));
+    tree.write("packs/empty/permissions.json", request_of("empty", { "player.kick" }));
+    tree.write("grants/empty.json", grant_of("empty", { "player.kick" }));
+    tree.write_text("packs/empty/plugin.wasm", module_kicking(0));
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    ASSERT_EQ(reasons.size(), 1u);
+    EXPECT_FALSE(reasons[0].empty());
+}
+
+// Without the grant the import is not defined, so the module never reaches the server.
+TEST(PluginHostRuntime, AKickWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/mute/plugin.json", manifest_of("mute"));
+    tree.write("packs/mute/permissions.json",
+        request_of("mute", { "log.write", "player.kick" }));
+    tree.write("grants/mute.json", grant_of("mute", { "log.write" }));
+    tree.write_text("packs/mute/plugin.wasm", module_kicking());
+
+    std::vector<std::int32_t> kicks;
+    PluginHost& host = PluginHost::instance();
+    host.set_player_kick([&kicks](std::int32_t entity, std::string_view) {
+        kicks.push_back(entity);
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("mute");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_TRUE(kicks.empty());
+}
+
+#endif
+
+#endif

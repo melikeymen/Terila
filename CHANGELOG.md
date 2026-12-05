@@ -7,6 +7,20 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can remove a player: `player.kick` gives the players service a `Players::kick`
+  that takes the entity and the reason, and the reason is what that client is shown as it is
+  disconnected. An empty reason is replaced with a line of the host's own, so a disconnect
+  never arrives with nothing in it
+- A plugin can move a player: `player.teleport` opens the players service for
+  `Players::teleport`, which hands the host five doubles — where to put the player and which
+  way to face — and the host passes them to the connection that owns that entity. A
+  coordinate that is not a number, or one past the world's edge, is refused instead of being
+  applied
+- A plugin can be told that a player arrived or left: `player.events` grants the
+  `terila_join` and `terila_leave` exports, and the hub calls them after its player list has
+  been updated, so a listener reading the players record of a player who just joined finds it.
+  Both are called with the entity id the players service reports, once per event and for
+  every plugin that holds the grant
 - A plugin can put its command in front of the player: `command.register` opens a
   `commands` service whose `register_command` names a literal, and the host adds every
   registered name to the command tree each connection receives, so the client lists it under

@@ -79,6 +79,25 @@ namespace terila::server {
             return host.dispatch_chat(sender, text);
         });
 
+        // A plugin's kick lands on the hub too: the reason travels as the disconnect text.
+        host.set_player_kick([&hub](std::int32_t entity, std::string_view reason) {
+            return hub.kick_player(entity, std::string(reason));
+        });
+
+        // A plugin's teleport lands on the hub, which asks the connection that owns that player
+        // to apply it; a player who is not online answers false.
+        host.set_player_teleport([&hub](std::int32_t entity, double x, double y, double z,
+                                    double yaw, double pitch) {
+            return hub.teleport_to(entity, x, y, z, static_cast<float>(yaw),
+                static_cast<float>(pitch));
+        });
+
+        // A join or a leave reaches the plugins that asked for player.events, with the entity
+        // id the players service uses.
+        hub.set_player_event_hook([&host](std::int32_t entity, bool joined) {
+            host.dispatch_player_event(entity, joined);
+        });
+
         // A plugin's chat.send leaves through the server's own system-chat packet, so it
         // reaches exactly the players a server message reaches.
         host.set_chat_sink([&hub](std::int32_t target, std::string_view text) {

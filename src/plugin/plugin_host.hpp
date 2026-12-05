@@ -68,6 +68,14 @@ namespace terila::plugin {
         // the two player functions answer "unavailable" instead of failing a call.
         void set_player_source(PlayerSource source);
 
+        // The server's one way to remove a player, for player.kick. A missing sink makes the
+        // host function answer "unavailable" instead of closing anyone's connection.
+        void set_player_kick(PlayerKick sink);
+
+        // The server's one way to move a player, for player.teleport. A missing sink makes the
+        // host function answer "unavailable" instead of moving anyone.
+        void set_player_teleport(PlayerTeleport sink);
+
         const std::vector<Plugin>& plugins() const noexcept { return plugins_; }
 
         // The command names the enabled plugins registered, in load order and without
@@ -84,6 +92,11 @@ namespace terila::plugin {
         // order, and stops at the first one that answers taken. False means none took it, so
         // the line is still the server's own command.
         bool dispatch_chat(std::int32_t sender, std::string_view text);
+
+        // Tells every plugin that holds player.events that a player joined or left. The id is
+        // the entity id the players service reports, so a listener can read the record of a
+        // player who just arrived; on a leave the record is already gone.
+        void dispatch_player_event(std::int32_t entity, bool joined);
 
         // Calls an exported i32(i32, i32) function on an enabled plugin. Lifecycle hooks and
         // future host calls share this one path.
