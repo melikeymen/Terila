@@ -20,6 +20,15 @@ namespace terila::network {
         registry_ = std::make_unique<commands::Registry>(data_, component_ids_);
         registry_->install_all();
 
+        // A plugin's registered command is a literal in the tree and nothing more: the line
+        // itself is handed to the plugins before the registry parses it, so this node exists
+        // only to make the client list and complete the word while the player types.
+        if (hub_) {
+            for (const std::string& name : hub_->plugin_commands()) {
+                registry_->root().literal(name);
+            }
+        }
+
         asio::error_code ec;
         // Nagle would hold every small packet back for the peer's delayed ack, which shows
         // up as ten millisecond stalls between writes and made a whole view distance crawl.

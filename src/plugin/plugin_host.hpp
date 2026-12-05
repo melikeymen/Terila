@@ -69,6 +69,11 @@ namespace terila::plugin {
         void set_player_source(PlayerSource source);
 
         const std::vector<Plugin>& plugins() const noexcept { return plugins_; }
+
+        // The command names the enabled plugins registered, in load order and without
+        // duplicates. A connection puts them in the tree it sends so the client offers them;
+        // nothing here parses or runs a line.
+        std::vector<std::string> commands() const;
         // Instances the host currently holds: one store per enabled plugin, none for a plugin
         // that was refused or unloaded.
         std::size_t live_stores() const noexcept;
