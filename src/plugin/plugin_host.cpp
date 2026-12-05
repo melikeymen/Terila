@@ -33,6 +33,8 @@ namespace terila::plugin {
 
     namespace {
 
+        namespace abi = terila::sdk::abi;
+
         constexpr const char* kManifestFile = "plugin.json";
         constexpr const char* kRequestFile = "permissions.json";
 
@@ -87,6 +89,21 @@ namespace terila::plugin {
             std::int32_t per_second = 0;
             std::int32_t used = 0;
             std::chrono::steady_clock::time_point window = std::chrono::steady_clock::now();
+
+            // The handles this plugin was given, by api id, in id order. A call names one and
+            // the host answers from this table, so a number the plugin made up reaches nothing.
+            std::map<std::uint16_t, std::uint32_t> handles;
+
+            std::uint16_t api_of(std::uint32_t handle) const {
+                for (const auto& entry : handles) {
+                    if (entry.second == handle) return entry.first;
+                }
+                return 0;
+            }
+
+            bool holds(std::uint32_t handle, std::uint16_t api) const {
+                return handle != 0 && api_of(handle) == api;
+            }
 
             bool take() {
                 if (per_second <= 0) return true;
@@ -245,11 +262,132 @@ namespace terila::plugin {
             }
         }
 
-        // The host surface of ABI version 1. The import layer is the security boundary, so a
-        // function is defined only when the plugin holds the capability behind it.
+        // The host surface of ABI version 1. The import layer is the security boundary: a
+        // function is defined only when the plugin holds the capability behind it, and every
+        // call names a handle the host handed out for exactly that service.
         constexpr const char* kHostModule = "terila";
+        constexpr const char* kEntryPoint = "terila_main";
         constexpr std::int32_t kMaxLogLine = 1024;
         constexpr std::int32_t kMaxChatLine = 256;
+
+        // The directory sits at the bottom of the guest's reserved host window, past a zero
+        // page so the address the entry point receives is never read as "there is no
+        // directory". A plugin built against the SDK keeps this window free.
+        constexpr std::uint32_t kContextAddress = 0x0400;
+
+        // A call that names a service this plugin was not given, which is what a guessed or a
+        // stale handle looks like. Distinct from a bad argument: the caller was reachable, the
+        // service behind the handle was not.
+        constexpr std::int32_t kStatusNoService = -6;
+
+        // The revision of one service's surface, written into its directory entry. A service
+        // that grows appends to this number and leaves every other entry alone.
+        constexpr std::uint16_t kServiceMinor = 1;
+
+        // The values that cross the boundary are fixed width, so they are written out
+        // explicitly little-endian instead of copied from a host struct.
+        void put_u16(std::uint8_t* out, std::uint16_t value) {
+            out[0] = static_cast<std::uint8_t>(value);
+            out[1] = static_cast<std::uint8_t>(value >> 8);
+        }
+
+        void put_u32(std::uint8_t* out, std::uint32_t value) {
+            for (int i = 0; i < 4; ++i) out[i] = static_cast<std::uint8_t>(value >> (8 * i));
+        }
+
+        void put_i32(std::uint8_t* out, std::int32_t value) {
+            put_u32(out, static_cast<std::uint32_t>(value));
+        }
+
+        void put_i64(std::uint8_t* out, std::int64_t value) {
+            const auto bits = static_cast<std::uint64_t>(value);
+            for (int i = 0; i < 8; ++i) out[i] = static_cast<std::uint8_t>(bits >> (8 * i));
+        }
+
+        void put_f64(std::uint8_t* out, double value) {
+            std::uint64_t bits = 0;
+            std::memcpy(&bits, &value, sizeof bits);
+            for (int i = 0; i < 8; ++i) out[i] = static_cast<std::uint8_t>(bits >> (8 * i));
+        }
+
+        // The module's own memory, for the host's writes outside a call: the directory goes in
+        // before the entry point runs, when there is no caller yet.
+        bool guest_memory(wasmtime_context_t* context, const wasmtime_instance_t& instance,
+            std::uint8_t*& data, std::size_t& size) {
+            wasmtime_extern_t item{};
+            if (!wasm().export_get(context, &instance, "memory", 6, &item) ||
+                item.kind != WASMTIME_EXTERN_MEMORY) {
+                return false;
+            }
+            data = wasm().memory_data(context, &item.of.memory);
+            size = wasm().memory_data_size(context, &item.of.memory);
+            return data != nullptr && size != 0;
+        }
+
+        // The directory the guest reads: the header, then one entry per service this plugin was
+        // given, in api id order. A service the grant left out is absent from the list instead
+        // of listed with a zero handle, so a plugin reads "not granted" from a missing entry
+        // and the SDK answers skipped without entering the host.
+        bool write_directory(wasmtime_context_t* context, const wasmtime_instance_t& instance,
+            const HostCall& call, std::string& error) {
+            std::uint8_t* memory = nullptr;
+            std::size_t size = 0;
+            if (!guest_memory(context, instance, memory, size)) {
+                error = "the module exports no memory for the service directory";
+                return false;
+            }
+            const std::size_t bytes = sizeof(abi::ContextHeader) +
+                call.handles.size() * sizeof(abi::ApiEntry);
+            if (static_cast<std::size_t>(kContextAddress) + bytes > size) {
+                error = "the module's memory cannot hold the service directory";
+                return false;
+            }
+            std::uint8_t* out = memory + kContextAddress;
+            std::fill(out, out + bytes, 0);
+            put_u32(out, abi::kContextMagic);
+            put_u32(out + 4, abi::kAbiVersion);
+            put_u32(out + 8, abi::kFlagTrustLocal | abi::kFlagHasRuntime);
+            put_u32(out + 12, static_cast<std::uint32_t>(call.handles.size()));
+            std::size_t offset = sizeof(abi::ContextHeader);
+            for (const auto& entry : call.handles) {
+                put_u16(out + offset, entry.first);
+                put_u16(out + offset + 2, kServiceMinor);
+                put_u32(out + offset + 4, entry.second);
+                offset += sizeof(abi::ApiEntry);
+            }
+            return true;
+        }
+
+        // The record's offsets, checked against the struct both halves compile: a mismatch
+        // would hand a plugin the wrong field without anything failing.
+        static_assert(offsetof(abi::PlayerView, entity_id) == 0, "player record layout");
+        static_assert(offsetof(abi::PlayerView, player_id) == 8, "player record layout");
+        static_assert(offsetof(abi::PlayerView, uuid) == 16, "player record layout");
+        static_assert(offsetof(abi::PlayerView, name) == 32, "player record layout");
+        static_assert(offsetof(abi::PlayerView, dimension) == 64, "player record layout");
+        static_assert(offsetof(abi::PlayerView, x) == 72, "player record layout");
+        static_assert(offsetof(abi::PlayerView, y) == 80, "player record layout");
+        static_assert(offsetof(abi::PlayerView, z) == 88, "player record layout");
+        static_assert(offsetof(abi::PlayerView, game_mode) == 96, "player record layout");
+        static_assert(offsetof(abi::PlayerView, ping_ms) == 100, "player record layout");
+
+        // One record, laid out as the SDK's PlayerView: the reserved bytes are zeroed rather
+        // than left holding whatever the host's buffer held.
+        void write_player(std::uint8_t* out, const PlayerRow& row) {
+            std::fill(out, out + kPlayerRecordSize, 0);
+            put_i32(out, row.entity);
+            put_i64(out + 8, row.player_id);
+            std::memcpy(out + 16, row.uuid.data(), row.uuid.size());
+            const std::size_t name = std::min<std::size_t>(row.name.size(),
+                static_cast<std::size_t>(kPlayerNameSize) - 1);
+            std::memcpy(out + 32, row.name.data(), name);
+            put_i32(out + 64, row.dimension);
+            put_f64(out + 72, row.x);
+            put_f64(out + 80, row.y);
+            put_f64(out + 88, row.z);
+            put_i32(out + 96, row.game_mode);
+            // ping_ms stays zero: the server does not measure a round trip for the host.
+        }
 
         // The guest's own window into its memory for this call, or nullptr when the range does
         // not fit or the module exports no memory. The guest is never handed a host pointer
@@ -302,59 +440,58 @@ namespace terila::plugin {
             return 0;
         }
 
-        // terila.log_write(pointer, length) -> status
+        // terila_log_write(handle, pointer, length) -> status
         wasm_trap_t* log_write(void* env, wasmtime_caller_t* caller, const wasmtime_val_t* args,
             std::size_t nargs, wasmtime_val_t* results, std::size_t nresults) {
-            if (nargs != 2 || nresults != 1) return nullptr;
+            if (nargs != 3 || nresults != 1) return nullptr;
             auto* call = static_cast<HostCall*>(env);
-            std::string line;
             results[0].kind = WASMTIME_I32;
-            results[0].of.i32 = read_argument(call, caller, args, kMaxLogLine, line);
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kLog)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            std::string line;
+            results[0].of.i32 = read_argument(call, caller, args + 1, kMaxLogLine, line);
             if (results[0].of.i32 == 0 && !line.empty()) {
                 LOG_INFO(Plugin, "[{}] {}", call->id, line);
             }
             return nullptr;
         }
 
-        // terila.chat_send(pointer, length, target) -> status. Target 0 is every player and a
-        // positive id is one player; the sink says whether anything was sent.
+        // terila_chat_send(handle, target, pointer, length) -> status. Target 0 is every player
+        // and a positive id is one player; the sink says whether anything was delivered.
         wasm_trap_t* chat_send(void* env, wasmtime_caller_t* caller, const wasmtime_val_t* args,
             std::size_t nargs, wasmtime_val_t* results, std::size_t nresults) {
-            if (nargs != 3 || nresults != 1) return nullptr;
+            if (nargs != 4 || nresults != 1) return nullptr;
             auto* call = static_cast<HostCall*>(env);
-            std::string line;
             results[0].kind = WASMTIME_I32;
-            results[0].of.i32 = read_argument(call, caller, args, kMaxChatLine, line);
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kChat)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            std::string line;
+            results[0].of.i32 = read_argument(call, caller, args + 2, kMaxChatLine, line);
             if (results[0].of.i32 != 0 || line.empty()) return nullptr;
             if (!chat_sink()) {
                 results[0].of.i32 = -3;  // nothing is listening, e.g. before the world exists
                 return nullptr;
             }
-            if (!chat_sink()(args[2].of.i32, line)) {
+            if (!chat_sink()(args[1].of.i32, line)) {
                 results[0].of.i32 = -1;  // no such player
             }
             return nullptr;
         }
 
-        void put_i32(std::uint8_t* out, std::int32_t value) {
-            const auto bits = static_cast<std::uint32_t>(value);
-            for (int i = 0; i < 4; ++i) out[i] = static_cast<std::uint8_t>(bits >> (8 * i));
-        }
-
-        void put_f64(std::uint8_t* out, double value) {
-            std::uint64_t bits = 0;
-            std::memcpy(&bits, &value, sizeof bits);
-            for (int i = 0; i < 8; ++i) out[i] = static_cast<std::uint8_t>(bits >> (8 * i));
-        }
-
-        // terila.player_count() -> the number of online players, or -2 over budget and -3 when
-        // the host has no player source. Zero players is a valid answer, not an error.
-        wasm_trap_t* player_count(void* env, wasmtime_caller_t*, const wasmtime_val_t*,
+        // terila_players_online(handle) -> the number of online players, or -2 over the budget
+        // and -3 when the host has no player source. Zero players is a valid answer.
+        wasm_trap_t* players_online(void* env, wasmtime_caller_t*, const wasmtime_val_t* args,
             std::size_t nargs, wasmtime_val_t* results, std::size_t nresults) {
-            if (nargs != 0 || nresults != 1) return nullptr;
+            if (nargs != 1 || nresults != 1) return nullptr;
             auto* call = static_cast<HostCall*>(env);
             results[0].kind = WASMTIME_I32;
-            if (!call->take()) {
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPlayers)) {
+                results[0].of.i32 = kStatusNoService;
+            } else if (!call->take()) {
                 results[0].of.i32 = -2;
             } else if (!player_source().count) {
                 results[0].of.i32 = -3;
@@ -364,16 +501,16 @@ namespace terila::plugin {
             return nullptr;
         }
 
-        // terila.player_read(pointer, capacity, index) -> kPlayerRecordSize on success, or -1
-        // for an index that is not online, -2 over budget, -3 no player source, -4 a capacity
-        // that cannot hold one record, -5 a range outside the guest's memory.
-        wasm_trap_t* player_read(void* env, wasmtime_caller_t* caller, const wasmtime_val_t* args,
+        // terila_players_read(handle, index, out) -> kPlayerRecordSize on success, or -1 for an
+        // index that is not online, -2 over the budget, -3 no player source, -5 a buffer that
+        // is not entirely inside the guest's memory.
+        wasm_trap_t* players_read(void* env, wasmtime_caller_t* caller, const wasmtime_val_t* args,
             std::size_t nargs, wasmtime_val_t* results, std::size_t nresults) {
             if (nargs != 3 || nresults != 1) return nullptr;
             auto* call = static_cast<HostCall*>(env);
             results[0].kind = WASMTIME_I32;
-            if (args[1].of.i32 < kPlayerRecordSize) {
-                results[0].of.i32 = -4;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPlayers)) {
+                results[0].of.i32 = kStatusNoService;
                 return nullptr;
             }
             if (!call->take()) {
@@ -384,25 +521,18 @@ namespace terila::plugin {
                 results[0].of.i32 = -3;
                 return nullptr;
             }
-            std::uint8_t* out = guest_buffer(caller, args[0].of.i32, kPlayerRecordSize);
+            std::uint8_t* out = guest_buffer(caller, args[2].of.i32, kPlayerRecordSize);
             if (out == nullptr) {
                 results[0].of.i32 = -5;
                 return nullptr;
             }
             PlayerRow row;
-            if (args[2].of.i32 < 0 ||
-                !player_source().read(static_cast<std::size_t>(args[2].of.i32), row)) {
+            if (args[1].of.i32 < 0 ||
+                !player_source().read(static_cast<std::size_t>(args[1].of.i32), row)) {
                 results[0].of.i32 = -1;
                 return nullptr;
             }
-            put_i32(out, row.entity);
-            std::fill(out + 4, out + 4 + kPlayerNameSize, 0);
-            const std::size_t name = std::min<std::size_t>(row.name.size(), kPlayerNameSize - 1);
-            std::memcpy(out + 4, row.name.data(), name);
-            put_i32(out + 36, row.dimension);
-            put_f64(out + 40, row.x);
-            put_f64(out + 48, row.y);
-            put_f64(out + 56, row.z);
+            write_player(out, row);
             results[0].of.i32 = kPlayerRecordSize;
             return nullptr;
         }
@@ -444,32 +574,48 @@ namespace terila::plugin {
             return true;
         }
 
-        // Defines the host functions this plugin holds. A capability it was not granted is
-        // simply not defined, so the module fails to instantiate instead of trapping later.
+        // Defines the host functions this plugin holds and hands out one handle per service. A
+        // capability it was not granted is simply not defined, so the module fails to
+        // instantiate instead of trapping later.
         bool define_host_functions(wasmtime_linker_t* linker, const Plugin& plugin,
             std::unique_ptr<HostCall>& call, std::string& error) {
             const auto holds = [&](std::string_view capability) {
                 return std::find(plugin.effective.begin(), plugin.effective.end(), capability) !=
                     plugin.effective.end();
             };
-            const bool logs = holds("log.write");
-            const bool chats = holds("chat.send");
-            const bool players = holds("player.read");
-            if (!logs && !chats && !players) return true;
-
             call = std::make_unique<HostCall>();
             call->id = plugin.manifest.id;
             call->per_second = plugin.events_per_second;
-            if (logs && !define_function(linker, "log_write", 2, &log_write, call.get(), error)) {
-                return false;
+
+            // Handles start at one: zero is what the SDK reads as "this service is absent", so
+            // it can never name anything.
+            std::uint32_t next = 1;
+            const auto open = [&](std::uint16_t api) {
+                call->handles[api] = next++;
+            };
+
+            if (holds("log.write")) {
+                open(abi::kLog);
+                if (!define_function(linker, "terila_log_write", 3, &log_write, call.get(),
+                        error)) {
+                    return false;
+                }
             }
-            if (chats && !define_function(linker, "chat_send", 3, &chat_send, call.get(), error)) {
-                return false;
+            if (holds("chat.send")) {
+                open(abi::kChat);
+                if (!define_function(linker, "terila_chat_send", 4, &chat_send, call.get(),
+                        error)) {
+                    return false;
+                }
             }
-            if (players &&
-                (!define_function(linker, "player_count", 0, &player_count, call.get(), error) ||
-                    !define_function(linker, "player_read", 3, &player_read, call.get(), error))) {
-                return false;
+            if (holds("player.read")) {
+                open(abi::kPlayers);
+                if (!define_function(linker, "terila_players_online", 1, &players_online,
+                        call.get(), error) ||
+                    !define_function(linker, "terila_players_read", 3, &players_read,
+                        call.get(), error)) {
+                    return false;
+                }
             }
             return true;
         }
@@ -487,8 +633,10 @@ namespace terila::plugin {
             return message;
         }
 
-        bool call_export(wasmtime_context_t* context, const wasmtime_instance_t& instance,
-            const char* function, std::int32_t first, std::int32_t second,
+        // One exported function, called with the arguments the caller built. Every export the
+        // host serves hands back a single i32.
+        bool call_function(wasmtime_context_t* context, const wasmtime_instance_t& instance,
+            const char* function, const wasmtime_val_t* args, std::size_t nargs,
             std::int32_t& result, std::string& error) {
             const WasmApi& api = wasm();
             wasmtime_extern_t item{};
@@ -502,15 +650,10 @@ namespace terila::plugin {
                 return false;
             }
 
-            wasmtime_val_t args[2]{};
-            args[0].kind = WASMTIME_I32;
-            args[0].of.i32 = first;
-            args[1].kind = WASMTIME_I32;
-            args[1].of.i32 = second;
             wasmtime_val_t returned{};
             wasm_trap_t* trap = nullptr;
-            wasmtime_error_t* failure = api.func_call(context, &item.of.func, args, 2, &returned,
-                1, &trap);
+            wasmtime_error_t* failure = api.func_call(context, &item.of.func, args, nargs,
+                &returned, 1, &trap);
 
             if (failure != nullptr) {
                 error = "trapped";
@@ -525,6 +668,27 @@ namespace terila::plugin {
             }
             result = returned.of.i32;
             return true;
+        }
+
+        bool call_export(wasmtime_context_t* context, const wasmtime_instance_t& instance,
+            const char* function, std::int32_t first, std::int32_t second,
+            std::int32_t& result, std::string& error) {
+            wasmtime_val_t args[2]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = first;
+            args[1].kind = WASMTIME_I32;
+            args[1].of.i32 = second;
+            return call_function(context, instance, function, args, 2, result, error);
+        }
+
+        // The entry point takes the address of the directory and answers the plugin's own
+        // status. A module without one is still a plugin: it just never learns what it holds.
+        bool call_entry(wasmtime_context_t* context, const wasmtime_instance_t& instance,
+            std::int32_t& result, std::string& error) {
+            wasmtime_val_t argument{};
+            argument.kind = WASMTIME_I32;
+            argument.of.i32 = static_cast<std::int32_t>(kContextAddress);
+            return call_function(context, instance, kEntryPoint, &argument, 1, result, error);
         }
 
 #endif // TERILA_HAVE_WASMTIME
@@ -791,17 +955,33 @@ namespace terila::plugin {
             return;
         }
 
-        // The lifecycle hook is optional: a plugin without on_load is still a plugin. It runs
-        // before the instance is registered, so a plugin that fails it never becomes callable
-        // and holds no store.
+        // The directory goes in before the entry point runs, so a plugin reads its handles
+        // exactly once and the host never has to tell it anything later.
+        std::string directory_error;
+        if (!write_directory(context, slot.instance, *slot.call, directory_error)) {
+            close_store(store);
+            stop("refused: " + directory_error);
+            return;
+        }
+
+        // The entry point is optional: a plugin without one is still a plugin, it just never
+        // gets its directory. It runs before the instance is registered, so a plugin that
+        // refuses to start never becomes callable and holds no store.
         set_fuel(context, slot.fuel);
         std::int32_t result = 0;
         std::string hook_error;
-        const bool hooked = call_export(context, slot.instance, "on_load", kApiVersion,
-            static_cast<std::int32_t>(plugin.manifest.memory_pages), result, hook_error);
-        if (!hooked && hook_error != "no export named on_load") {
+        const bool entered = call_entry(context, slot.instance, result, hook_error);
+        if (!entered && hook_error != std::string("no export named ") + kEntryPoint) {
             close_store(store);
-            stop("refused: on_load " + hook_error);
+            stop("refused: " + std::string(kEntryPoint) + " " + hook_error);
+            return;
+        }
+        // The entry point's own answer is the plugin's status: zero keeps it, anything else is
+        // the plugin saying it cannot run, and that code is what the operator sees.
+        if (entered && result != 0) {
+            close_store(store);
+            stop("refused: " + std::string(kEntryPoint) + " returned " +
+                std::to_string(result));
             return;
         }
 

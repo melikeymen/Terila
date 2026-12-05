@@ -638,7 +638,10 @@ add_library(terila_sdk INTERFACE)
 target_include_directories(terila_sdk INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
 target_compile_features(terila_sdk INTERFACE cxx_std_17)
 
+# The server writes the bytes a plugin reads, so it compiles against the ABI header the SDK
+# owns rather than a second copy of the layout.
 target_sources(terila PRIVATE "src/plugin/plugin_host.cpp")
+target_include_directories(terila PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
 
 # The server's half of the plugin boundary: where the packs live, who is online, and
 # how a line of text reaches the players.

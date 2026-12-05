@@ -13,8 +13,21 @@ All notable changes to Terila, newest first. Format follows
   that tells a missing grant from a host refusal, and the first three services — `log`,
   `chat` and the online `players` — all of which answer without entering the host when
   their grant did not open a handle
+- The host half of that ABI: after a package is instantiated the host writes the service
+  directory into guest memory and passes its address to the plugin's `terila_main` entry
+  point, opens one handle per granted service, and re-checks that handle on every
+  `terila_log_write`, `terila_chat_send`, `terila_players_online` and `terila_players_read`
+  call, so a number the plugin invented reaches nothing. The player record is the SDK's
+  frozen 120-byte view, which carries the stable player id and the game mode as well as the
+  entity, name, place and dimension the host already reported
 
 ### Changed
+
+- The plugin import names carry their service: `log_write`, `chat_send`, `player_count` and
+  `player_read` became `terila_*` functions whose first argument is the handle the host
+  handed out, and the lifecycle export `on_load(api_version, memory_pages)` became
+  `terila_main(directory)`, whose return value is the plugin's status instead of being
+  ignored — a plugin that answers anything but zero is refused and the code is reported
 
 - The server's side of the plugin boundary lives in one file instead of `main`:
   loading the packs next to the executable, handing the host the online players and
