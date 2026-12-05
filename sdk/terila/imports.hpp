@@ -40,6 +40,10 @@ extern "C" {
     std::int32_t terila_players_read(std::uint32_t players_handle, std::uint32_t index,
         terila::sdk::Pointer out_ptr);
 
+    TERILA_IMPORT("terila_player_kick")
+    std::int32_t terila_player_kick(std::uint32_t players_handle, std::int32_t entity,
+        terila::sdk::Pointer reason, std::uint32_t len);
+
     TERILA_IMPORT("terila_player_teleport")
     std::int32_t terila_player_teleport(std::uint32_t players_handle, std::int32_t entity,
         terila::sdk::Pointer position);

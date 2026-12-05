@@ -7,6 +7,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can remove a player: `player.kick` gives the players service a `Players::kick`
+  that takes the entity and the reason, and the reason is what that client is shown as it is
+  disconnected. An empty reason is replaced with a line of the host's own, so a disconnect
+  never arrives with nothing in it
 - A plugin can move a player: `player.teleport` opens the players service for
   `Players::teleport`, which hands the host five doubles — where to put the player and which
   way to face — and the host passes them to the connection that owns that entity. A

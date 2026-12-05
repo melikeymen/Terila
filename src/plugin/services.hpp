@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 
 #include "terila/abi.hpp"
 
@@ -55,6 +56,10 @@ namespace terila::plugin {
         std::function<std::size_t()> count;
         std::function<bool(std::size_t index, PlayerRow& row)> read;
     };
+
+    // The server's answer to "remove this player": the owning connection closes with the text
+    // as the reason. A missing sink makes the kick function answer "unavailable".
+    using PlayerKick = std::function<bool(std::int32_t entity, std::string_view reason)>;
 
     // The server's answer to "put this player here": the owning connection applies it. A
     // missing sink makes the teleport function answer "unavailable" instead of moving anyone.

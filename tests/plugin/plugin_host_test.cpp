@@ -1481,4 +1481,144 @@ TEST(PluginHostRuntime, ATeleportWithoutTheGrantNeverLinks) {
 
 #endif
 
+#if defined(TERILA_HAVE_WASMTIME)
+
+namespace {
+
+    // A module that asks the host to remove player 7, carrying the reason as the bytes of a
+    // guest string rather than as a pointer the host could read on its own.
+    std::string module_kicking(std::int32_t reason_length = 16) {
+        constexpr std::int32_t kReason = 192;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", 8));
+
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(18));  // "terila_player_kick"
+        import += "terila_player_kick";
+        import.push_back('\x00');
+        import.push_back('\x01');
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x01\x00", 2));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x02", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += i32_const(kFirstHandle);
+        entry += std::string("\x28\x02\x00", 3);  // i32.load: the players handle
+        entry += i32_const(7);
+        entry += i32_const(kReason);
+        entry += i32_const(reason_length);
+        entry += std::string("\x10\x00", 2);      // call the import
+        entry += std::string("\x1a", 1);
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string code(std::string("\x01", 1));
+        code.push_back(static_cast<char>(entry.size()));
+        code += entry;
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kReason);
+        data += std::string("\x0b", 1);
+        data.push_back(static_cast<char>(16));
+        data += std::string("bye bye, player", 16);
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+} // namespace
+
+// The reason a plugin gives is the text the kicked client is shown, so it has to arrive whole.
+TEST(PluginHostRuntime, AKickFromAPluginClosesThePlayerWithItsReason) {
+    TempTree tree;
+    tree.write("packs/out/plugin.json", manifest_of("out"));
+    tree.write("packs/out/permissions.json", request_of("out", { "player.kick" }));
+    tree.write("grants/out.json", grant_of("out", { "player.kick" }));
+    tree.write_text("packs/out/plugin.wasm", module_kicking());
+
+    struct Kick {
+        std::int32_t entity = 0;
+        std::string reason;
+    };
+    std::vector<Kick> kicks;
+
+    PluginHost& host = PluginHost::instance();
+    host.set_player_kick([&kicks](std::int32_t entity, std::string_view reason) {
+        kicks.push_back(Kick{ entity, std::string(reason) });
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("out");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    ASSERT_EQ(kicks.size(), 1u);
+    EXPECT_EQ(kicks[0].entity, 7);
+    EXPECT_EQ(kicks[0].reason, "bye bye, player");
+}
+
+// An empty reason still closes the player, but with a line of the host's own.
+TEST(PluginHostRuntime, AnEmptyKickReasonIsReplacedByTheHost) {
+    PluginHost& host = PluginHost::instance();
+    std::vector<std::string> reasons;
+    host.set_player_kick([&reasons](std::int32_t, std::string_view reason) {
+        reasons.push_back(std::string(reason));
+        return true;
+    });
+
+    TempTree tree;
+    tree.write("packs/empty/plugin.json", manifest_of("empty"));
+    tree.write("packs/empty/permissions.json", request_of("empty", { "player.kick" }));
+    tree.write("grants/empty.json", grant_of("empty", { "player.kick" }));
+    tree.write_text("packs/empty/plugin.wasm", module_kicking(0));
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    ASSERT_EQ(reasons.size(), 1u);
+    EXPECT_FALSE(reasons[0].empty());
+}
+
+// Without the grant the import is not defined, so the module never reaches the server.
+TEST(PluginHostRuntime, AKickWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/mute/plugin.json", manifest_of("mute"));
+    tree.write("packs/mute/permissions.json",
+        request_of("mute", { "log.write", "player.kick" }));
+    tree.write("grants/mute.json", grant_of("mute", { "log.write" }));
+    tree.write_text("packs/mute/plugin.wasm", module_kicking());
+
+    std::vector<std::int32_t> kicks;
+    PluginHost& host = PluginHost::instance();
+    host.set_player_kick([&kicks](std::int32_t entity, std::string_view) {
+        kicks.push_back(entity);
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("mute");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_TRUE(kicks.empty());
+}
+
+#endif
+
 #endif

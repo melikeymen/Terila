@@ -86,6 +86,13 @@ namespace terila::plugin {
             return sink;
         }
 
+        // And the way a plugin asks for a player to be removed, which the connection that owns
+        // that player carries out.
+        PlayerKick& kick_sink() {
+            static PlayerKick sink;
+            return sink;
+        }
+
         // The command names the plugins registered, each with the plugin that owns it, in the
         // order the host accepted them. A name outlives nothing: it leaves with the plugin that
         // registered it, so a connection that asks later sees the set still answerable.
@@ -612,6 +619,39 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_player_kick(handle, entity, reason, length) -> status. An empty reason is
+        // replaced with a line of the host's own, because a disconnect with no text is what a
+        // client shows as a bare screen; a zero length means the plugin gave no reason at all.
+        // -1 a buffer outside the guest's memory, -2 over the budget, -3 nothing is listening,
+        // -4 no player with that entity id.
+        wasm_trap_t* player_kick(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 4 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPlayers)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!kick_sink()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            std::string reason;
+            if (args[3].of.i32 > 0) {
+                const std::int32_t read = read_argument(call, caller, args + 2, kMaxChatLine,
+                    reason);
+                if (read != 0) {
+                    results[0].of.i32 = read;
+                    return nullptr;
+                }
+            }
+            if (reason.empty()) reason = "Kicked by a plugin";
+            results[0].of.i32 = kick_sink()(args[1].of.i32, reason) ? 0 : -4;
+            return nullptr;
+        }
+
         // terila_player_teleport(handle, entity, position) -> status. The guest wrote five
         // doubles at the address it passes and the host reads the same fixed layout back.
         // -1 no such player, -2 over the budget, -3 nothing is listening, -4 a position the
@@ -710,6 +750,9 @@ namespace terila::plugin {
             // it can never name anything.
             std::uint32_t next = 1;
             const auto open = [&](std::uint16_t api) {
+                // One handle per service: several capabilities reach the players service, and
+                // a second number would leave the first one naming nothing.
+                if (call->handles.find(api) != call->handles.end()) return;
                 call->handles[api] = next++;
             };
 
@@ -740,6 +783,14 @@ namespace terila::plugin {
                 if (!define_function(linker, "terila_players_online", 1, &players_online,
                         call.get(), error) ||
                     !define_function(linker, "terila_players_read", 3, &players_read,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("player.kick")) {
+                // The players service carries this too, the same handle either way.
+                open(abi::kPlayers);
+                if (!define_function(linker, "terila_player_kick", 4, &player_kick,
                         call.get(), error)) {
                     return false;
                 }
@@ -859,6 +910,10 @@ namespace terila::plugin {
             }
         }
         return names;
+    }
+
+    void PluginHost::set_player_kick(PlayerKick sink) {
+        kick_sink() = std::move(sink);
     }
 
     void PluginHost::set_player_teleport(PlayerTeleport sink) {

@@ -44,6 +44,14 @@ namespace {
 
     std::vector<TeleportCall> teleport_calls;
 
+    struct KickCall {
+        std::uint32_t handle = 0;
+        std::int32_t entity = 0;
+        std::string reason;
+    };
+
+    std::vector<KickCall> kick_calls;
+
     std::vector<LogCall> log_calls;
     std::vector<CommandCall> command_calls;
     std::vector<ChatCall> chat_calls;
@@ -95,6 +103,7 @@ namespace {
             chat_calls.clear();
             command_calls.clear();
             teleport_calls.clear();
+            kick_calls.clear();
             players.clear();
             online = 0;
         }
@@ -111,6 +120,16 @@ extern "C" std::int32_t terila_log_write(std::uint32_t log_handle, Pointer ptr,
 extern "C" std::int32_t terila_chat_send(std::uint32_t chat_handle, std::int32_t target,
     Pointer ptr, std::uint32_t len) {
     chat_calls.push_back(ChatCall{ chat_handle, target, text_at(ptr, len) });
+    return 0;
+}
+
+extern "C" std::int32_t terila_player_kick(std::uint32_t players_handle,
+    std::int32_t entity, Pointer reason, std::uint32_t len) {
+    KickCall call;
+    call.handle = players_handle;
+    call.entity = entity;
+    call.reason.assign(reinterpret_cast<const char*>(reason), len);
+    kick_calls.push_back(call);
     return 0;
 }
 
@@ -260,6 +279,29 @@ TEST_F(SdkTest, PlayersAreReadByIndex) {
     EXPECT_DOUBLE_EQ(read->x, 1.5);
     EXPECT_DOUBLE_EQ(read->z, -3.25);
     EXPECT_FALSE(ctx.players.at(1).has_value());
+}
+
+TEST_F(SdkTest, AKickCarriesTheHandleThePlayerAndTheReason) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[2].handle = 13;
+
+    const terila::sdk::Context ctx = directory.context();
+    EXPECT_TRUE(ctx.players.kick(9, "bye").is_ok());
+
+    ASSERT_EQ(kick_calls.size(), 1u);
+    EXPECT_EQ(kick_calls[0].handle, 13u);
+    EXPECT_EQ(kick_calls[0].entity, 9);
+    EXPECT_EQ(kick_calls[0].reason, "bye");
+}
+
+TEST_F(SdkTest, KickWithoutTheGrantNeverCallsTheHost) {
+    const terila::sdk::Context ctx{ nullptr };
+    const terila::sdk::Status status = ctx.players.kick(9, "bye");
+
+    EXPECT_FALSE(status.is_ok());
+    EXPECT_FALSE(status.service_present());
+    EXPECT_TRUE(kick_calls.empty());
 }
 
 TEST_F(SdkTest, ATeleportCarriesTheHandleThePlayerAndThePosition) {

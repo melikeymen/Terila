@@ -109,6 +109,16 @@ namespace terila::sdk {
             return view;
         }
 
+        // Removes a player, and the reason is what that player is told on the way out. An
+        // empty reason is replaced by the host with a line of its own, so a disconnect never
+        // arrives with nothing in it.
+        [[nodiscard]] Status kick(std::int32_t entity, std::string_view reason) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_player_kick(service_.handle, entity,
+                reinterpret_cast<Pointer>(reason.data()),
+                static_cast<std::uint32_t>(reason.size())) };
+        }
+
         // A player is moved by the host, which is where the connection that owns the entity
         // lives. Only the position travels; nothing about the destination is checked here.
         [[nodiscard]] Status teleport(std::int32_t entity, double x, double y, double z,
