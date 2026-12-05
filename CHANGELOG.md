@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can move a player: `player.teleport` opens the players service for
+  `Players::teleport`, which hands the host five doubles — where to put the player and which
+  way to face — and the host passes them to the connection that owns that entity. A
+  coordinate that is not a number, or one past the world's edge, is refused instead of being
+  applied
 - A plugin can be told that a player arrived or left: `player.events` grants the
   `terila_join` and `terila_leave` exports, and the hub calls them after its player list has
   been updated, so a listener reading the players record of a player who just joined finds it.
