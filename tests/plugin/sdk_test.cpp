@@ -608,6 +608,16 @@ TEST_F(SdkTest, APacketWatchNamesTheId) {
     EXPECT_EQ(packet_calls[0].id, 0x0C);
 }
 
+TEST_F(SdkTest, APacketViewIsCutToThePacketWindow) {
+    const auto cut = terila::sdk::packet_view(7, 0x1000,
+        terila::sdk::abi::kMaxPacketBytes + 1);
+    EXPECT_EQ(cut.id, 7);
+    EXPECT_EQ(cut.length, terila::sdk::abi::kMaxPacketBytes);
+
+    const auto whole = terila::sdk::packet_view(7, 0x1000, 700);
+    EXPECT_EQ(whole.length, 700u);
+}
+
 TEST_F(SdkTest, PacketsWithoutTheGrantNeverCallTheHost) {
     const terila::sdk::Context ctx{ nullptr };
     const terila::sdk::Status status = ctx.packets.watch(0x0C);

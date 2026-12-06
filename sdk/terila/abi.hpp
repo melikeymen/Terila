@@ -12,15 +12,22 @@ namespace terila::sdk::abi {
     inline constexpr std::uint32_t kContextMagic = 0x54435458u;  // 'TCTX'
     inline constexpr std::uint32_t kAbiVersion = 1;
 
-    // The host's window in guest memory: the service directory at kContextAddress and the
-    // text of the event being delivered at kEventAddress. A plugin keeps what it owns above
-    // kReservedEnd, which is why the SDK's build puts its data at 0x4000.
+    // The host's window in guest memory: the service directory at kContextAddress, the text
+    // of the event being delivered at kEventAddress and a client packet's payload at
+    // kPacketAddress. A plugin keeps what it owns above kReservedEnd, which is why the SDK's
+    // build puts its data at 0x4000.
     inline constexpr std::uint32_t kContextAddress = 0x0400;
     inline constexpr std::uint32_t kEventAddress = 0x0800;
+    inline constexpr std::uint32_t kPacketAddress = 0x1000;
     inline constexpr std::uint32_t kReservedEnd = 0x4000;
 
-    // The longest event text the host delivers, chat included.
+    // The longest event text the host delivers: a chat line, and a chat line is a sentence.
     inline constexpr std::uint32_t kMaxEventText = 512;
+
+    // The longest client packet a plugin sees whole. A play packet that carries an edited book
+    // or a written sign is past any chat line, so packets are copied into a window of their
+    // own; one longer than this still arrives cut rather than not at all.
+    inline constexpr std::uint32_t kMaxPacketBytes = 8192;
 
     // bit0: the plugin runs from the server's own directory; bit1: a wasm runtime is
     // present, so the plugin can actually call the services it was given.

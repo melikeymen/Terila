@@ -546,6 +546,10 @@ namespace terila::plugin {
         constexpr const char* kGuiClickHandler = "terila_gui_click";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;
+        // A packet gets a window of its own: the text window is sized for a chat line and most
+        // of what a client sends in play is longer than one.
+        constexpr std::uint32_t kPacketText = abi::kPacketAddress;
+        constexpr std::size_t kMaxPacketBytes = abi::kMaxPacketBytes;
 
         // The directory sits at the bottom of the guest's reserved host window, past a zero
         // page so the address the entry point receives is never read as "there is no
@@ -2052,7 +2056,7 @@ namespace terila::plugin {
         if (data == nullptr) return;
         // A packet longer than the window still reaches its watchers, cut to the window,
         // because staying silent would look like the packet never arrived.
-        if (size > kMaxEventText) size = kMaxEventText;
+        if (size > kMaxPacketBytes) size = kMaxPacketBytes;
 
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
         // iterating is its own.
@@ -2077,14 +2081,14 @@ namespace terila::plugin {
             std::uint8_t* memory = nullptr;
             std::size_t memory_size = 0;
             if (!guest_memory(context, slot.instance, memory, memory_size)) continue;
-            if (static_cast<std::size_t>(kEventText) + size > memory_size) continue;
-            if (size > 0) std::memcpy(memory + kEventText, data, size);
+            if (static_cast<std::size_t>(kPacketText) + size > memory_size) continue;
+            if (size > 0) std::memcpy(memory + kPacketText, data, size);
 
             wasmtime_val_t args[3]{};
             args[0].kind = WASMTIME_I32;
             args[0].of.i32 = id;
             args[1].kind = WASMTIME_I32;
-            args[1].of.i32 = static_cast<std::int32_t>(kEventText);
+            args[1].of.i32 = static_cast<std::int32_t>(kPacketText);
             args[2].kind = WASMTIME_I32;
             args[2].of.i32 = static_cast<std::int32_t>(size);
 
