@@ -49,7 +49,9 @@ namespace terila::sdk {
     }
 
     // The export a plugin declares to see the ids it watched, granted as packet.read. It is
-    // called before the server acts on the packet, and its answer is ignored.
+    // called before the server acts on the packet, and an answer other than zero drops the
+    // packet when that id was named with Packets::cancel and packet.cancel was granted; for a
+    // watched id the answer means nothing.
     //
     //   extern "C" std::int32_t terila_packet(std::int32_t id, std::uint32_t payload,
     //       std::uint32_t length);
