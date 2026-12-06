@@ -46,6 +46,7 @@ namespace terila::sdk::abi {
         kMessaging = 14,
         kConfig = 15,
         kRandom = 16,
+        kGui = 17,
     };
 
     // One line of the context directory. The host sorts the entries by id; a handle of zero

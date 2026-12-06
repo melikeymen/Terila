@@ -386,6 +386,28 @@ namespace terila::network {
                 });
                 // /kill from another player's connection arrives here; the health and the
                 // death screen belong to this one.
+                // A plugin's window: the frame, its slots and its clicks all belong to this
+                // connection, so the hub hands the three calls over here.
+                hub_->set_gui_access(entity_id_, PlayerHub::GuiAccess{
+                    [weak_self](std::int32_t rows, std::string_view title) {
+                        if (const auto connection = weak_self.lock()) {
+                            return connection->open_gui(rows, title);
+                        }
+                        return 0;
+                    },
+                    [weak_self](std::int32_t window, std::int32_t slot,
+                        std::int32_t item_id, std::int32_t count) {
+                        if (const auto connection = weak_self.lock()) {
+                            return connection->set_gui_slot(window, slot, item_id, count);
+                        }
+                        return false;
+                    },
+                    [weak_self](std::int32_t window) {
+                        if (const auto connection = weak_self.lock()) {
+                            return connection->close_gui(window);
+                        }
+                        return false;
+                    }});
                 hub_->set_kicker(entity_id_, [weak_self](const std::string& reason) {
                     if (const auto connection = weak_self.lock()) {
                         connection->kick(reason);

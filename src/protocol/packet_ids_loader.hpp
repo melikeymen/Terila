@@ -121,6 +121,7 @@ namespace terila::protocol {
         set(ids.play_change_game_mode, find("play", "serverbound", "minecraft:change_game_mode"), "play_change_game_mode");
         set(ids.play_container_click, find("play", "serverbound", "minecraft:container_click"), "play_container_click");
         set(ids.play_container_close_serverbound, find("play", "serverbound", "minecraft:container_close"), "play_container_close_serverbound");
+        set(ids.play_container_close, find("play", "clientbound", "minecraft:container_close"), "play_container_close");
 
         // Inventory and dropped items
         set(ids.play_container_set_slot, find("play", "clientbound", "minecraft:container_set_slot"), "play_container_set_slot");

@@ -118,6 +118,15 @@ namespace terila::network {
             return;
         }
 
+        // A plugin's window is the plugin's to keep or drop, so the client is told the frame is
+        // gone instead of being left with a window whose contents no longer arrive.
+        if (menu_kind_ == kMenuPlugin) {
+            std::vector<std::uint8_t> out;
+            if (terila::protocol::write_container_close(out, menu_id_)) {
+                send(out);
+            }
+        }
+
         const std::int32_t offset = menu_player_offset();
         for (std::int32_t i = 0; i < kInventorySlots; ++i) {
             const auto& entry = menu_slots_[static_cast<std::size_t>(offset + i)];
@@ -128,6 +137,7 @@ namespace terila::network {
         menu_open_ = false;
         menu_kind_ = kMenuNone;
         menu_slots_.clear();
+        gui_rows_ = 0;
 
         const MenuSlot pending = cursor_;
         cursor_ = MenuSlot{};
@@ -181,6 +191,16 @@ namespace terila::network {
         const bool outside = click->slot == -999;
         if (!outside && (click->slot < 0 ||
                 click->slot >= static_cast<std::int32_t>(menu_slots_.size()))) {
+            return;
+        }
+
+        if (menu_kind_ == kMenuPlugin) {
+            if (!outside) {
+                handle_gui_click(click->slot, click->button, click->click_type);
+            }
+            else {
+                send_menu_content();
+            }
             return;
         }
 

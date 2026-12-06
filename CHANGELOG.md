@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can draw a window for a player: `gui.open` opens one of the client's generic
+  containers one to six rows tall, lets the plugin write the slots above the player's own, and
+  delivers every click on those slots back as `terila_gui_click`, so a menu is a plugin's own
+  screen rather than a chat line. A plugin's window id is the host's counter, never the
+  connection's window number, so one plugin cannot name another's frame
 - A plugin can remove a player: `player.kick` gives the players service a `Players::kick`
   that takes the entity and the reason, and the reason is what that client is shown as it is
   disconnected. An empty reason is replaced with a line of the host's own, so a disconnect

@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -91,6 +92,42 @@ namespace terila::plugin {
         PlayerKick& kick_sink() {
             static PlayerKick sink;
             return sink;
+        }
+
+        // And the window a plugin draws for a player: the connection that owns that player
+        // shows it and reports every click back through the same path.
+        GuiOpen& gui_open_sink() {
+            static GuiOpen sink;
+            return sink;
+        }
+
+        GuiSet& gui_set_sink() {
+            static GuiSet sink;
+            return sink;
+        }
+
+        GuiClose& gui_close_sink() {
+            static GuiClose sink;
+            return sink;
+        }
+
+        // The windows plugins have open, under the id each plugin was given. The connection's
+        // own window number is per player, so the id and the entity together name one window.
+        struct OpenGui {
+            std::string plugin;
+            std::int32_t entity = 0;
+            std::int32_t window = 0;
+            std::int32_t slots = 0;
+        };
+
+        std::unordered_map<std::int32_t, OpenGui>& open_guis() {
+            static std::unordered_map<std::int32_t, OpenGui> windows;
+            return windows;
+        }
+
+        std::int32_t& next_gui_id() {
+            static std::int32_t next = 0;
+            return next;
         }
 
         // The command names the plugins registered, each with the plugin that owns it, in the
@@ -292,6 +329,12 @@ namespace terila::plugin {
         constexpr const char* kEntryPoint = "terila_main";
         constexpr std::int32_t kMaxLogLine = 1024;
         constexpr std::int32_t kMaxChatLine = 256;
+
+        // A plugin window is a generic container: one to six rows of nine slots above the
+        // player's own, and a title short enough for the client's frame.
+        constexpr std::int32_t kGuiMaxRows = 6;
+        constexpr std::int32_t kGuiColumns = 9;
+        constexpr std::int32_t kMaxGuiTitle = 64;
         // Long enough for every vanilla command name and short enough that the tree a client
         // has to hold stays small.
         constexpr std::int32_t kMaxCommandName = 32;
@@ -313,6 +356,7 @@ namespace terila::plugin {
         constexpr const char* kChatHandler = "terila_chat";
         constexpr const char* kJoinHandler = "terila_join";
         constexpr const char* kLeaveHandler = "terila_leave";
+        constexpr const char* kGuiClickHandler = "terila_gui_click";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;
 
@@ -652,6 +696,121 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_gui_open(handle, entity, rows, title, length) -> the window id, or -1 a row
+        // count or title the client cannot draw, -2 over the budget, -3 nothing is listening,
+        // -4 the player is not online. The id names the window for every later call and is what
+        // a click event carries back.
+        wasm_trap_t* gui_open(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 5 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kGui)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!gui_open_sink()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const std::int32_t rows = args[2].of.i32;
+            if (rows < 1 || rows > kGuiMaxRows) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            std::string title;
+            if (args[4].of.i32 > 0) {
+                const std::int32_t read = read_argument(call, caller, args + 3, kMaxGuiTitle,
+                    title);
+                if (read != 0) {
+                    results[0].of.i32 = read;
+                    return nullptr;
+                }
+            }
+            if (title.empty()) title = "Menu";
+            const std::int32_t entity = args[1].of.i32;
+            const std::int32_t window = gui_open_sink()(entity, rows, title);
+            if (window <= 0) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            const std::int32_t id = ++next_gui_id();
+            open_guis()[id] = OpenGui{ call->id, entity, window, rows * kGuiColumns };
+            results[0].of.i32 = id;
+            return nullptr;
+        }
+
+        // terila_gui_set(handle, window, slot, item, count) -> status. Only the container
+        // section is writable; the player's own slots stay the host's. -1 no such window of
+        // this plugin, -2 over the budget, -3 nothing is listening, -4 a slot or a stack the
+        // client would not draw.
+        wasm_trap_t* gui_set(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 5 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kGui)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            const auto it = open_guis().find(args[1].of.i32);
+            if (it == open_guis().end() || it->second.plugin != call->id) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!gui_set_sink()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const std::int32_t slot = args[2].of.i32;
+            const std::int32_t item = args[3].of.i32;
+            const std::int32_t count = args[4].of.i32;
+            if (slot < 0 || slot >= it->second.slots || item < 0 || count < 0 || count > 64) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            const OpenGui& gui = it->second;
+            results[0].of.i32 = gui_set_sink()(gui.entity, gui.window, slot, item, count)
+                ? 0
+                : -1;
+            return nullptr;
+        }
+
+        // terila_gui_close(handle, window) -> status. The frame goes away and the plugin's id
+        // with it, so a later call naming it answers -1 instead of reaching another window.
+        wasm_trap_t* gui_close(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 2 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kGui)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            const auto it = open_guis().find(args[1].of.i32);
+            if (it == open_guis().end() || it->second.plugin != call->id) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            const OpenGui gui = it->second;
+            open_guis().erase(it);
+            if (!gui_close_sink()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            results[0].of.i32 = gui_close_sink()(gui.entity, gui.window) ? 0 : -1;
+            return nullptr;
+        }
+
         // terila_player_teleport(handle, entity, position) -> status. The guest wrote five
         // doubles at the address it passes and the host reads the same fixed layout back.
         // -1 no such player, -2 over the budget, -3 nothing is listening, -4 a position the
@@ -787,6 +946,18 @@ namespace terila::plugin {
                     return false;
                 }
             }
+            if (holds("gui.open")) {
+                // A window is a service of its own: the frame, the title and the player's own
+                // slots belong to the host, and only what sits above them is the plugin's.
+                open(abi::kGui);
+                if (!define_function(linker, "terila_gui_open", 5, &gui_open, call.get(),
+                        error) ||
+                    !define_function(linker, "terila_gui_set", 5, &gui_set, call.get(), error) ||
+                    !define_function(linker, "terila_gui_close", 2, &gui_close, call.get(),
+                        error)) {
+                    return false;
+                }
+            }
             if (holds("player.kick")) {
                 // The players service carries this too, the same handle either way.
                 open(abi::kPlayers);
@@ -912,6 +1083,12 @@ namespace terila::plugin {
         return names;
     }
 
+    void PluginHost::set_gui_sinks(GuiOpen open, GuiSet set, GuiClose close) {
+        gui_open_sink() = std::move(open);
+        gui_set_sink() = std::move(set);
+        gui_close_sink() = std::move(close);
+    }
+
     void PluginHost::set_player_kick(PlayerKick sink) {
         kick_sink() = std::move(sink);
     }
@@ -937,6 +1114,15 @@ namespace terila::plugin {
         registry.erase(std::remove_if(registry.begin(), registry.end(),
                            [id](const auto& entry) { return entry.first == id; }),
             registry.end());
+        auto& windows = open_guis();
+        for (auto it = windows.begin(); it != windows.end();) {
+            if (it->second.plugin == id) {
+                it = windows.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
         LOG_WARN(Plugin, "{} was disabled after {} traps", id, traps);
     }
 
@@ -953,6 +1139,7 @@ namespace terila::plugin {
 #endif
         plugins_.clear();
         registered_commands().clear();
+        open_guis().clear();
     }
 
     void PluginHost::load_all(const std::filesystem::path& packs,
@@ -1275,6 +1462,19 @@ namespace terila::plugin {
     }
 
     void PluginHost::dispatch_player_event(std::int32_t entity, bool joined) {
+        // A player who left takes their windows with them, so a later player who happens to
+        // receive the same entity id never inherits them.
+        if (!joined) {
+            auto& windows = open_guis();
+            for (auto it = windows.begin(); it != windows.end();) {
+                if (it->second.entity == entity) {
+                    it = windows.erase(it);
+                }
+                else {
+                    ++it;
+                }
+            }
+        }
 #if defined(TERILA_HAVE_WASMTIME)
         // News rather than a claim: every holder hears it, and there is nothing to answer. The
         // ids are collected first because a plugin that traps is released mid-loop.
@@ -1310,6 +1510,58 @@ namespace terila::plugin {
 #else
         (void)entity;
         (void)joined;
+#endif
+    }
+
+    void PluginHost::dispatch_gui_click(std::int32_t entity, std::int32_t window,
+        std::int32_t slot, std::int32_t button) {
+#if defined(TERILA_HAVE_WASMTIME)
+        // A click names a window by the connection's number, so it is matched against the
+        // ids this host handed out rather than trusted on its own.
+        std::vector<std::pair<std::int32_t, std::string>> matches;
+        for (const auto& entry : open_guis()) {
+            if (entry.second.entity != entity || entry.second.window != window) continue;
+            if (slot < 0 || slot >= entry.second.slots) continue;
+            matches.emplace_back(entry.first, entry.second.plugin);
+        }
+
+        for (const auto& [gui, id] : matches) {
+            const auto plugin = std::find_if(plugins_.begin(), plugins_.end(),
+                [&id](const Plugin& candidate) { return candidate.manifest.id == id; });
+            if (plugin == plugins_.end() || !plugin->enabled) continue;
+            if (std::find(plugin->effective.begin(), plugin->effective.end(),
+                    std::string("gui.open")) == plugin->effective.end()) {
+                continue;
+            }
+            const auto found = slots().find(id);
+            if (found == slots().end()) continue;
+
+            Slot& held = found->second;
+            wasmtime_context_t* context = wasm().store_context(held.store);
+
+            wasmtime_val_t args[3]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = gui;
+            args[1].kind = WASMTIME_I32;
+            args[1].of.i32 = slot;
+            args[2].kind = WASMTIME_I32;
+            args[2].of.i32 = button;
+
+            set_fuel(context, held.fuel);
+            std::int32_t result = 0;
+            std::string error;
+            if (!call_function(context, held.instance, kGuiClickHandler, args, 3, result,
+                    error)) {
+                // A module without the export does not listen for clicks; a trap counts, as it
+                // does for any other call into the plugin.
+                if (error == "trapped" && ++held.traps >= kMaxTraps) disable(id, held.traps);
+            }
+        }
+#else
+        (void)entity;
+        (void)window;
+        (void)slot;
+        (void)button;
 #endif
     }
 

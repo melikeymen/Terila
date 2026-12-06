@@ -367,6 +367,59 @@ namespace terila::network {
             return any;
         }
 
+        // A window a plugin draws for one player: only the connection that owns that player
+        // can put a frame on the client's screen, so the three calls travel to it.
+        using GuiOpener = std::function<std::int32_t(std::int32_t rows,
+            std::string_view title)>;
+        using GuiSetter = std::function<bool(std::int32_t window, std::int32_t slot,
+            std::int32_t item_id, std::int32_t count)>;
+        using GuiCloser = std::function<bool(std::int32_t window)>;
+
+        struct GuiAccess {
+            GuiOpener open;
+            GuiSetter set;
+            GuiCloser close;
+        };
+
+        void set_gui_access(std::int32_t entity_id, GuiAccess access) {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.gui = std::move(access);
+            }
+        }
+
+        std::int32_t open_gui(std::int32_t entity_id, std::int32_t rows,
+            std::string_view title) {
+            const auto it = players_.find(entity_id);
+            if (it == players_.end() || !it->second.gui.open) return 0;
+            return it->second.gui.open(rows, title);
+        }
+
+        bool set_gui_slot(std::int32_t entity_id, std::int32_t window, std::int32_t slot,
+            std::int32_t item_id, std::int32_t count) {
+            const auto it = players_.find(entity_id);
+            if (it == players_.end() || !it->second.gui.set) return false;
+            return it->second.gui.set(window, slot, item_id, count);
+        }
+
+        bool close_gui(std::int32_t entity_id, std::int32_t window) {
+            const auto it = players_.find(entity_id);
+            if (it == players_.end() || !it->second.gui.close) return false;
+            return it->second.gui.close(window);
+        }
+
+        // The click hop: the connection that owns the window reports it here, and the hub
+        // carries it out to whoever listens for plugin windows.
+        using GuiClickHook = std::function<void(std::int32_t entity, std::int32_t window,
+            std::int32_t slot, std::int32_t button)>;
+
+        void set_gui_click_hook(GuiClickHook hook) { gui_click_ = std::move(hook); }
+
+        void dispatch_gui_click(std::int32_t entity, std::int32_t window, std::int32_t slot,
+            std::int32_t button) {
+            if (gui_click_) gui_click_(entity, window, slot, button);
+        }
+
         void set_kicker(std::int32_t entity_id, Kicker kicker)
         {
             const auto it = players_.find(entity_id);
@@ -650,6 +703,7 @@ namespace terila::network {
             Kicker kick;
             SpawnSetter set_spawn;
             Teleporter teleport;
+            GuiAccess gui;
             Traveler travel;
             Messenger message;
             ModeSetter set_mode;
@@ -796,6 +850,7 @@ namespace terila::network {
 
         std::function<bool()> stop_;
         ChatHook chat_hook_;
+        GuiClickHook gui_click_;
         PlayerEventHook player_event_hook_;
         std::vector<std::string> plugin_commands_;
         int view_distance_ = 10;

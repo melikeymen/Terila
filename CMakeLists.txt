@@ -131,6 +131,7 @@ target_sources(terila PRIVATE
     "src/network/connection_boats.cpp"
     "src/network/connection_inventory.cpp"
     "src/network/connection_menu.cpp"
+    "src/network/connection_gui.cpp"
     "src/network/connection_player.cpp"
     "src/network/connection_advancements.cpp"
     "src/network/connection_suggestions.cpp"

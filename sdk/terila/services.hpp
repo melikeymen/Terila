@@ -135,6 +135,47 @@ namespace terila::sdk {
         Service service_;
     };
 
+    // A window the plugin draws itself. The host owns the frame, the title and the player's
+    // own slots; everything above them is whatever the plugin last wrote, and the client
+    // clicks come back as events rather than as item moves.
+    class Gui {
+    public:
+        static constexpr std::int32_t kMaxRows = 6;
+
+        constexpr Gui() = default;
+        explicit constexpr Gui(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // Rows are one to six, which is what the client's generic container offers. The id
+        // that comes back names this window for every later call, and it is the id the click
+        // event carries, so a plugin with two windows open can tell them apart.
+        [[nodiscard]] Status open(std::int32_t entity, std::int32_t rows,
+            std::string_view title, std::int32_t& id) const {
+            if (!service_) return Status::skipped();
+            id = terila_gui_open(service_.handle, entity, rows,
+                reinterpret_cast<Pointer>(title.data()),
+                static_cast<std::uint32_t>(title.size()));
+            return Status{ id > 0 ? 0 : id };
+        }
+
+        // Writes one slot of the container section; the player's own slots are the host's and
+        // cannot be written here. A count of zero empties the slot.
+        [[nodiscard]] Status set_slot(std::int32_t id, std::int32_t slot,
+            std::int32_t item_id, std::int32_t count) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_gui_set(service_.handle, id, slot, item_id, count) };
+        }
+
+        [[nodiscard]] Status close(std::int32_t id) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_gui_close(service_.handle, id) };
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
     // The host truncates the name to 31 bytes, so this is a view into the record and never
     // allocates.
     inline std::string_view player_name(const abi::PlayerView& view) noexcept {

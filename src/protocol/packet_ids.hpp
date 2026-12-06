@@ -61,6 +61,7 @@ namespace terila::protocol {
         std::int32_t play_change_game_mode = -1;
         std::int32_t play_container_click = -1;
         std::int32_t play_container_close_serverbound = -1;
+        std::int32_t play_container_close = -1;
 
         // Play — entity tracking
         std::int32_t play_add_entity = -1;

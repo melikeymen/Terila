@@ -496,7 +496,7 @@ namespace terila::network {
             terila::item::ComponentsPtr components;
         };
 
-        enum MenuKind { kMenuNone = 0, kMenuCrafting = 1, kMenuFurnace = 2 };
+        enum MenuKind { kMenuNone = 0, kMenuCrafting = 1, kMenuFurnace = 2, kMenuPlugin = 3 };
 
         void open_menu(int kind, std::string_view title);
         void close_menu();
@@ -517,8 +517,17 @@ namespace terila::network {
         void send_furnace_data(std::int32_t data_id, std::int32_t value);
         int menu_kind_for_state(std::int32_t state) const;
         std::int32_t menu_player_offset() const {
-            return menu_kind_ == kMenuCrafting ? 10 : 3;
+            if (menu_kind_ == kMenuCrafting) return 10;
+            if (menu_kind_ == kMenuPlugin) return gui_rows_ * 9;
+            return 3;
         }
+
+        // --- connection_gui.cpp: a window a plugin owns -----------------------------
+        std::int32_t open_gui(std::int32_t rows, std::string_view title);
+        bool set_gui_slot(std::int32_t window, std::int32_t slot, std::int32_t item_id,
+            std::int32_t count);
+        bool close_gui(std::int32_t window);
+        void handle_gui_click(std::int32_t slot, std::int32_t button, std::int32_t click_type);
 
         // --- connection_health.cpp -------------------------------------------------
         void handle_client_command(std::int32_t action);
@@ -712,6 +721,9 @@ namespace terila::network {
         std::int32_t menu_id_ = 0;
         std::int32_t menu_state_id_ = 0;
         std::vector<MenuSlot> menu_slots_;
+        // How many rows the plugin's window has; the container section is that many rows of
+        // nine and the player's own slots follow it.
+        std::int32_t gui_rows_ = 0;
         MenuSlot cursor_{};
         bool dragging_ = false;
         int drag_mode_ = 0;
