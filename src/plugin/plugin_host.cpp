@@ -563,7 +563,8 @@ namespace terila::plugin {
         constexpr const char* kPacketHandler = "terila_packet";
         constexpr const char* kTimerHandler = "terila_tick";
         // Enough for the packets a plugin realistically inspects and few enough that one
-        // plugin cannot turn every packet of every connection into a call.
+        // plugin cannot turn every packet of every connection into a call. The watch and the
+        // cancel list are bounded apart, the same way.
         constexpr std::size_t kMaxPacketWatch = 64;
         // A plugin's own timers are few, because each one is a call on every tick it comes
         // due and the tick loop belongs to the whole server.
@@ -576,6 +577,10 @@ namespace terila::plugin {
         constexpr const char* kGuiClickHandler = "terila_gui_click";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;
+        // A packet gets a window of its own: the text window is sized for a chat line and most
+        // of what a client sends in play is longer than one.
+        constexpr std::uint32_t kPacketText = abi::kPacketAddress;
+        constexpr std::size_t kMaxPacketBytes = abi::kMaxPacketBytes;
 
         // The directory sits at the bottom of the guest's reserved host window, past a zero
         // page so the address the entry point receives is never read as "there is no
@@ -2154,28 +2159,42 @@ namespace terila::plugin {
 #endif
     }
 
-    void PluginHost::dispatch_packet(std::int32_t id, const std::uint8_t* data,
+    bool PluginHost::dispatch_packet(std::int32_t id, const std::uint8_t* data,
         std::size_t size) {
 #if defined(TERILA_HAVE_WASMTIME)
-        if (data == nullptr) return;
+        if (data == nullptr) return false;
         // A packet longer than the window still reaches its watchers, cut to the window,
         // because staying silent would look like the packet never arrived.
-        if (size > kMaxEventText) size = kMaxEventText;
+        if (size > kMaxPacketBytes) size = kMaxPacketBytes;
+
+        // True when the plugin named this id in one of its two lists.
+        const auto names = [id](const std::map<std::string, std::vector<std::int32_t>>& lists,
+                                const std::string& plugin_id) {
+            const auto found = lists.find(plugin_id);
+            return found != lists.end() &&
+                std::find(found->second.begin(), found->second.end(), id) != found->second.end();
+        };
+
+        struct Listener {
+            std::string id;
+            bool may_cancel = false;
+        };
 
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
-        // iterating is its own.
-        std::vector<std::string> listeners;
-        for (const auto& [plugin_id, ids] : packet_watches()) {
-            if (std::find(ids.begin(), ids.end(), id) == ids.end()) continue;
-            const bool live = std::any_of(plugins_.begin(), plugins_.end(),
-                [&plugin_id](const Plugin& plugin) {
-                    return plugin.enabled && plugin.manifest.id == plugin_id;
-                });
-            if (live) listeners.push_back(plugin_id);
+        // iterating is its own. Naming an id to cancel is also naming it to see, so a plugin
+        // appears once with the answer that counts.
+        std::vector<Listener> listeners;
+        for (const Plugin& plugin : plugins_) {
+            if (!plugin.enabled) continue;
+            const bool watching = names(packet_watches(), plugin.manifest.id);
+            const bool cancelling = names(packet_vetoes(), plugin.manifest.id);
+            if (watching || cancelling) {
+                listeners.push_back(Listener{ plugin.manifest.id, cancelling });
+            }
         }
 
-        for (const std::string& plugin_id : listeners) {
-            const auto found = slots().find(plugin_id);
+        for (const Listener& listener : listeners) {
+            const auto found = slots().find(listener.id);
             if (found == slots().end()) continue;
             Slot& slot = found->second;
             // The same per-plugin window every host call draws from, so a flood of packets
@@ -2185,14 +2204,14 @@ namespace terila::plugin {
             std::uint8_t* memory = nullptr;
             std::size_t memory_size = 0;
             if (!guest_memory(context, slot.instance, memory, memory_size)) continue;
-            if (static_cast<std::size_t>(kEventText) + size > memory_size) continue;
-            if (size > 0) std::memcpy(memory + kEventText, data, size);
+            if (static_cast<std::size_t>(kPacketText) + size > memory_size) continue;
+            if (size > 0) std::memcpy(memory + kPacketText, data, size);
 
             wasmtime_val_t args[3]{};
             args[0].kind = WASMTIME_I32;
             args[0].of.i32 = id;
             args[1].kind = WASMTIME_I32;
-            args[1].of.i32 = static_cast<std::int32_t>(kEventText);
+            args[1].of.i32 = static_cast<std::int32_t>(kPacketText);
             args[2].kind = WASMTIME_I32;
             args[2].of.i32 = static_cast<std::int32_t>(size);
 
@@ -2202,13 +2221,22 @@ namespace terila::plugin {
             if (!call_function(context, slot.instance, kPacketHandler, args, 3, result, error)) {
                 // A plugin without the export simply does not handle the packet; a trap counts
                 // as it does for any other call into the plugin.
-                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(plugin_id, slot.traps);
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(listener.id, slot.traps);
+                continue;
+            }
+            // Only a plugin that named the id to cancel holds that answer. A watcher's return
+            // value says nothing about the packet, so it can never drop one by accident.
+            if (result != 0 && listener.may_cancel) {
+                LOG_TRACE(Plugin, "{} cancelled client packet {}", listener.id, id);
+                return true;
             }
         }
+        return false;
 #else
         (void)id;
         (void)data;
         (void)size;
+        return false;
 #endif
     }
 

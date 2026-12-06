@@ -115,8 +115,9 @@ namespace terila::plugin {
 
         // Hands one client packet to the plugins that asked for that id, before the server
         // acts on it. The payload is copied into each plugin's event window, so a plugin
-        // never holds a pointer into the connection.
-        void dispatch_packet(std::int32_t id, const std::uint8_t* data, std::size_t size);
+        // never holds a pointer into the connection. True means a plugin that holds
+        // packet.cancel named this id and asked for the packet to be dropped.
+        bool dispatch_packet(std::int32_t id, const std::uint8_t* data, std::size_t size);
 
         // One game tick: moves every timer's countdown and calls the terila_tick export of a
         // plugin whose timer came due. Timers belong to the plugin that started them and leave

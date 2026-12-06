@@ -2421,7 +2421,8 @@ TEST(PluginHostRuntime, APacketWatchReceivesOnlyTheWatchedId) {
     EXPECT_EQ(result, 0);
 
     const std::uint8_t payload[2] = { 0xAB, 0xCD };
-    host.dispatch_packet(3, payload, 2);
+    // Seeing a packet is not being allowed to drop it.
+    EXPECT_FALSE(host.dispatch_packet(3, payload, 2));
     ASSERT_TRUE(host.call("peek", "last_id", 0, 0, result, error)) << error;
     EXPECT_EQ(result, 3);
     ASSERT_TRUE(host.call("peek", "last_length", 0, 0, result, error)) << error;
@@ -2435,6 +2436,66 @@ TEST(PluginHostRuntime, APacketWatchReceivesOnlyTheWatchedId) {
     host.dispatch_packet(4, payload, 2);
     ASSERT_TRUE(host.call("peek", "count", 0, 0, result, error)) << error;
     EXPECT_EQ(result, 1);
+
+    // A play-sized packet arrives whole instead of cut to the chat window.
+    const std::vector<std::uint8_t> large(700, 0x5A);
+    host.dispatch_packet(3, large.data(), large.size());
+    ASSERT_TRUE(host.call("peek", "last_length", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 700);
+    host.unload_all();
+}
+
+// An id a plugin named to cancel stops at that plugin: the server never handles the packet.
+TEST(PluginHostRuntime, APacketCancelKeepsTheServerFromHandlingIt) {
+    TempTree tree;
+    tree.write("packs/guard/plugin.json", manifest_of("guard"));
+    tree.write("packs/guard/permissions.json",
+        request_of("guard", { "packet.read", "packet.cancel" }));
+    tree.write("grants/guard.json", grant_of("guard", { "packet.read", "packet.cancel" }));
+    tree.write_text("packs/guard/plugin.wasm", module_packet_vetoer());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("guard");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("guard", "arm", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+
+    const std::uint8_t payload[1] = { 0x7F };
+    EXPECT_TRUE(host.dispatch_packet(3, payload, 1));
+
+    // An id the plugin never named is not its to drop.
+    EXPECT_FALSE(host.dispatch_packet(4, payload, 1));
+    host.unload_all();
+}
+
+// Cancelling is its own grant: without it the import is not defined and the module cannot
+// link, so a watch alone can never keep a packet from arriving.
+TEST(PluginHostRuntime, APacketCancelWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/guard/plugin.json", manifest_of("guard"));
+    tree.write("packs/guard/permissions.json",
+        request_of("guard", { "packet.read", "packet.cancel" }));
+    tree.write("grants/guard.json", grant_of("guard", { "packet.read" }));
+    tree.write_text("packs/guard/plugin.wasm", module_packet_vetoer());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("guard");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
     host.unload_all();
 }
 

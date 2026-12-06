@@ -241,6 +241,14 @@ namespace terila::sdk {
             return Status{ terila_packet_watch(service_.handle, packet_id) };
         }
 
+        // Names one client packet id the plugin may drop. The id is delivered like a watched
+        // one, and answering anything but zero from `terila_packet` keeps the server from
+        // handling that packet. An id that was only watched is seen and still handled.
+        [[nodiscard]] Status cancel(std::int32_t packet_id) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_packet_cancel(service_.handle, packet_id) };
+        }
+
         [[nodiscard]] constexpr Service service() const noexcept { return service_; }
 
     private:
