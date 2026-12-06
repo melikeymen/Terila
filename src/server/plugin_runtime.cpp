@@ -155,6 +155,13 @@ namespace terila::server {
                 return true;
             } });
 
+        // Every client packet passes the hub once, and the host copies it to the plugins that
+        // named its id.
+        hub.set_packet_hook([&host](std::int32_t id, const std::uint8_t* data,
+                                std::size_t size) {
+            host.dispatch_packet(id, data, size);
+        });
+
         // A plugin's edit goes the way a command's does: the connection that holds the world
         // applies it, and every other player in that dimension is told about the cell.
         host.set_world_write([&hub, kind_of](std::int32_t dimension, std::int32_t x,

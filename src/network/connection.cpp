@@ -175,6 +175,12 @@ namespace terila::network {
         LOG_TRACE(Network, "packet id=0x{:02X} payload={} bytes in state {}",
             id, payload.size(), state_name(state_));
 
+        // A plugin that watches this id sees the packet before the server acts on it, so an
+        // observer and the handler always agree on the order they saw it in.
+        if (hub_ != nullptr && state_ == State::Play) {
+            hub_->packet_seen(id, payload.data(), payload.size());
+        }
+
         switch (state_) {
         case State::Handshake:     handle_handshake(id, payload); break;
         case State::Status:        handle_status(id, payload); break;

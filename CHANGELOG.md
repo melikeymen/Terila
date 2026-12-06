@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can see a client packet: `packet.read` opens a `packets` service whose
+  `watch` names the packet ids the plugin cares about, and the host calls its
+  `terila_packet` export with one of them before the server handles it. The payload is
+  copied into the host's event window for that call, cut to the window when it does not
+  fit, so the plugin never holds a pointer into a connection. The list is bounded per
+  plugin and leaves with it, and every delivery draws from the same per-plugin budget
 - A plugin can change the world: `world.write` gives the `world` service a
   `World::set_block_at` that puts a registry state id at a cell. The edit travels the way a
   command's does — the connection that holds the world writes the overlay, tells the physics

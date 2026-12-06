@@ -1954,6 +1954,92 @@ namespace {
         return bytes;
     }
 
+    // A module that watches one packet id and keeps the last packet it was given in its own
+    // memory, so the host's delivery can be read back through exports.
+    std::string module_packet_watcher() {
+        constexpr std::int32_t kId = 100;
+        constexpr std::int32_t kLength = 104;
+        constexpr std::int32_t kFirst = 108;
+        constexpr std::int32_t kCount = 112;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+
+        std::string imports(std::string("\x01", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(19));  // "terila_packet_watch"
+        imports += "terila_packet_watch";
+        imports.push_back('\x00');
+        imports.push_back('\x01');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x07\x00\x01\x01\x01\x01\x01\x02", 8));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x08", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("watched", 2);
+        exports += export_of("last_id", 3);
+        exports += export_of("last_length", 4);
+        exports += export_of("last_first", 5);
+        exports += export_of("count", 6);
+        exports += export_of("terila_packet", 7);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string watched(std::string("\x00", 1));
+        watched += i32_const(kFirstHandle);
+        watched += std::string("\x28\x02\x00", 3);
+        watched += i32_const(3);
+        watched += std::string("\x10\x00", 2);      // terila_packet_watch
+        watched += std::string("\x0b", 1);
+
+        std::string packet(std::string("\x00", 1));
+        packet += i32_const(kId);
+        packet += std::string("\x20\x00", 2);      // local.get: the id
+        packet += std::string("\x36\x02\x00", 3);  // i32.store
+        packet += i32_const(kLength);
+        packet += std::string("\x20\x02", 2);      // local.get: the length
+        packet += std::string("\x36\x02\x00", 3);
+        packet += i32_const(kFirst);
+        packet += std::string("\x20\x01", 2);      // local.get: the payload
+        packet += std::string("\x2d\x00\x00", 3);  // i32.load8_u
+        packet += std::string("\x36\x02\x00", 3);
+        packet += i32_const(kCount);
+        packet += i32_const(kCount);
+        packet += std::string("\x28\x02\x00", 3);
+        packet += i32_const(1);
+        packet += std::string("\x6a", 1);          // i32.add
+        packet += std::string("\x36\x02\x00", 3);
+        packet += i32_const(0);
+        packet += std::string("\x0b", 1);
+
+        std::vector<std::string> readers;
+        for (const std::int32_t cell : { kId, kLength, kFirst, kCount }) {
+            std::string read(std::string("\x00", 1));
+            read += i32_const(cell);
+            read += std::string("\x28\x02\x00", 3);
+            read += std::string("\x0b", 1);
+            readers.push_back(std::move(read));
+        }
+
+        std::string code(std::string("\x07", 1));
+        const std::vector<std::string*> bodies{ &entry, &watched, &readers[0], &readers[1],
+            &readers[2], &readers[3], &packet };
+        for (const std::string* body : bodies) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
     // A module that asks the world service to put one state at one cell.
     std::string module_world_writer() {
         std::string bytes("\0asm\1\0\0\0", 8);
@@ -2220,6 +2306,67 @@ TEST(PluginHostRuntime, AWorldReadOutsideTheWorldAnswersNothing) {
     ASSERT_TRUE(host.call("seer", "biome", 0, 0, result, error)) << error;
     EXPECT_EQ(result, -1);
     host.unload_all();
+}
+
+// Only the id the plugin named reaches it, and the payload arrives in the host's window.
+TEST(PluginHostRuntime, APacketWatchReceivesOnlyTheWatchedId) {
+    TempTree tree;
+    tree.write("packs/peek/plugin.json", manifest_of("peek"));
+    tree.write("packs/peek/permissions.json", request_of("peek", { "packet.read" }));
+    tree.write("grants/peek.json", grant_of("peek", { "packet.read" }));
+    tree.write_text("packs/peek/plugin.wasm", module_packet_watcher());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("peek");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("peek", "watched", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+
+    const std::uint8_t payload[2] = { 0xAB, 0xCD };
+    host.dispatch_packet(3, payload, 2);
+    ASSERT_TRUE(host.call("peek", "last_id", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 3);
+    ASSERT_TRUE(host.call("peek", "last_length", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 2);
+    ASSERT_TRUE(host.call("peek", "last_first", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0xAB);
+    ASSERT_TRUE(host.call("peek", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 1);
+
+    // A packet the plugin did not name is not delivered at all.
+    host.dispatch_packet(4, payload, 2);
+    ASSERT_TRUE(host.call("peek", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 1);
+    host.unload_all();
+}
+
+// Without the grant the import is not defined, so the module cannot link at all.
+TEST(PluginHostRuntime, APacketWatchWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/peek/plugin.json", manifest_of("peek"));
+    tree.write("packs/peek/permissions.json",
+        request_of("peek", { "log.write", "packet.read" }));
+    tree.write("grants/peek.json", grant_of("peek", { "log.write" }));
+    tree.write_text("packs/peek/plugin.wasm", module_packet_watcher());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("peek");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
 }
 
 // The write hands the server's sink the dimension, the cell and the state a state id names.
