@@ -17,7 +17,8 @@ namespace terila::server {
 
     void PluginRuntime::load(const std::filesystem::path& install_root) {
         auto& host = plugin::PluginHost::instance();
-        host.load_all(install_root / "plugins", install_root / "config" / "plugin-grants");
+        host.load_all(install_root / "plugins", install_root / "config" / "plugin-grants",
+            install_root / "plugins-data");
         LOG_INFO(Plugin, "plugins: {} package(s), runtime {}", host.plugins().size(),
             host.has_runtime() ? host.runtime_name() : std::string("none"));
         // A package that did not start is reported, never dropped: an operator sees why.

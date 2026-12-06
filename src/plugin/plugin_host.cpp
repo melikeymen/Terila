@@ -130,6 +130,170 @@ namespace terila::plugin {
             return next;
         }
 
+        // A plugin's own key/value store. The host owns the file next to the grants, so the
+        // plugin id is the namespace and one plugin's keys can never name another's data.
+        struct StorageStore {
+            std::filesystem::path path;
+            std::map<std::string, std::string> entries;
+            std::size_t total = 0;
+            bool dirty = false;
+        };
+
+        std::map<std::string, StorageStore>& storage_stores() {
+            static std::map<std::string, StorageStore> stores;
+            return stores;
+        }
+
+        // Where the stores live; load_all sets it before the first package is read.
+        std::filesystem::path& storage_root() {
+            static std::filesystem::path root;
+            return root;
+        }
+
+        constexpr char kStorageMagic[4] = { 'T', 'K', 'V', 'S' };
+        constexpr std::uint32_t kStorageVersion = 1;
+
+        std::uint32_t storage_u32(const std::uint8_t* in) {
+            return static_cast<std::uint32_t>(in[0]) |
+                (static_cast<std::uint32_t>(in[1]) << 8) |
+                (static_cast<std::uint32_t>(in[2]) << 16) |
+                (static_cast<std::uint32_t>(in[3]) << 24);
+        }
+
+        void storage_u32_out(std::string& out, std::uint32_t value) {
+            for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(value >> (8 * i)));
+        }
+
+        // Writes one store, length-prefixed records after a short header. The bytes go to a
+        // temporary file that is then renamed, so a crash leaves the old store or the new one
+        // and never half of each.
+        void write_storage(StorageStore& store, std::string_view id) {
+            std::error_code ec;
+            std::filesystem::create_directories(store.path.parent_path(), ec);
+            std::string bytes(kStorageMagic, 4);
+            storage_u32_out(bytes, kStorageVersion);
+            storage_u32_out(bytes, static_cast<std::uint32_t>(store.entries.size()));
+            for (const auto& [key, value] : store.entries) {
+                storage_u32_out(bytes, static_cast<std::uint32_t>(key.size()));
+                bytes += key;
+                storage_u32_out(bytes, static_cast<std::uint32_t>(value.size()));
+                bytes += value;
+            }
+            const auto temporary = store.path.string() + ".tmp";
+            {
+                std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+                if (!out) {
+                    LOG_WARN(Plugin, "{}: cannot write its store at {}", id, store.path.string());
+                    return;
+                }
+                out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                if (!out) {
+                    LOG_WARN(Plugin, "{}: its store was only partly written", id);
+                    return;
+                }
+            }
+            std::filesystem::remove(store.path, ec);
+            std::filesystem::rename(temporary, store.path, ec);
+            if (ec) {
+                LOG_WARN(Plugin, "{}: cannot install its store at {}", id, store.path.string());
+                return;
+            }
+            store.dirty = false;
+        }
+
+        // A store the host cannot parse is set aside rather than deleted, so an operator still
+        // has the bytes the plugin wrote; the plugin starts empty instead of failing to load.
+        void discard_storage(StorageStore& store, std::string_view id) {
+            std::error_code ec;
+            const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const auto aside = store.path.string() + ".corrupt-" + std::to_string(stamp);
+            std::filesystem::rename(store.path, aside, ec);
+            LOG_WARN(Plugin, "{}: its store at {} is not readable and was set aside as {}", id,
+                store.path.string(), aside);
+            store.entries.clear();
+            store.total = 0;
+            store.dirty = false;
+        }
+
+        void read_storage(StorageStore& store, std::string_view id) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(store.path, ec)) return;
+            std::ifstream in(store.path, std::ios::binary);
+            if (!in) {
+                discard_storage(store, id);
+                return;
+            }
+            const std::string bytes{ std::istreambuf_iterator<char>(in),
+                std::istreambuf_iterator<char>() };
+            // Windows will not rename a file that is still open, and a corrupt store is
+            // renamed aside below.
+            in.close();
+            const auto* raw = reinterpret_cast<const std::uint8_t*>(bytes.data());
+            if (bytes.size() < 12 || std::memcmp(raw, kStorageMagic, 4) != 0 ||
+                storage_u32(raw + 4) != kStorageVersion) {
+                discard_storage(store, id);
+                return;
+            }
+
+            const std::uint32_t count = storage_u32(raw + 8);
+            std::size_t offset = 12;
+            std::map<std::string, std::string> entries;
+            std::size_t total = 0;
+            bool good = true;
+            for (std::uint32_t i = 0; i < count && good; ++i) {
+                good = offset + 4 <= bytes.size();
+                if (!good) break;
+                const std::uint32_t key_length = storage_u32(raw + offset);
+                offset += 4;
+                good = key_length >= 1 && key_length <= abi::kMaxStorageKey &&
+                    offset + key_length + 4 <= bytes.size();
+                if (!good) break;
+                const std::string key(bytes.data() + offset, key_length);
+                offset += key_length;
+                const std::uint32_t value_length = storage_u32(raw + offset);
+                offset += 4;
+                good = value_length <= abi::kMaxStorageValue &&
+                    offset + value_length <= bytes.size() &&
+                    total + value_length <= abi::kMaxStorageTotal;
+                if (!good) break;
+                total += value_length;
+                entries[key] = std::string(bytes.data() + offset, value_length);
+                offset += value_length;
+            }
+            if (!good || offset != bytes.size() || entries.size() != count) {
+                discard_storage(store, id);
+                return;
+            }
+            store.entries = std::move(entries);
+            store.total = total;
+            store.dirty = false;
+        }
+
+        void flush_storage(StorageStore& store, std::string_view id) {
+            if (!store.dirty) return;
+            write_storage(store, id);
+        }
+
+        // At most one pass every thirty seconds, checked when a store changes, so a plugin that
+        // never writes never causes a write and a busy one does not write on every call.
+        void flush_dirty_storage() {
+            static auto last = std::chrono::steady_clock::now() - std::chrono::seconds(30);
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last < std::chrono::seconds(30)) return;
+            last = now;
+            for (auto& [id, store] : storage_stores()) {
+                flush_storage(store, id);
+            }
+        }
+
+        void close_storage(std::string_view id) {
+            const auto it = storage_stores().find(std::string(id));
+            if (it == storage_stores().end()) return;
+            flush_storage(it->second, id);
+            storage_stores().erase(it);
+        }
+
         // The command names the plugins registered, each with the plugin that owns it, in the
         // order the host accepted them. A name outlives nothing: it leaves with the plugin that
         // registered it, so a connection that asks later sees the set still answerable.
@@ -855,6 +1019,182 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // A storage key: 1 to 64 bytes, copied out of the guest. -1 for a length the store
+        // will not take, -5 for a range that is not inside the guest's memory.
+        std::int32_t read_storage_key(wasmtime_caller_t* caller, std::int32_t pointer,
+            std::int32_t length, std::string& key) {
+            if (length <= 0 || length > static_cast<std::int32_t>(abi::kMaxStorageKey)) return -1;
+            const std::uint8_t* data = guest_buffer(caller, pointer, length);
+            if (data == nullptr) return -5;
+            key.assign(reinterpret_cast<const char*>(data), static_cast<std::size_t>(length));
+            return 0;
+        }
+
+        // terila_storage_get(handle, key, key_len, out, capacity, out_size) -> the bytes
+        // written, zero for an absent key, or a negative status: -1 a key the store will not
+        // take, -2 over the budget, -3 no store for this plugin, -4 the caller's buffer is too
+        // small and out_size holds the length it needs, -5 a range outside guest memory.
+        wasm_trap_t* storage_get(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 6 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kStorage)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            std::string key;
+            const std::int32_t read = read_storage_key(caller, args[1].of.i32, args[2].of.i32,
+                key);
+            if (read != 0) {
+                results[0].of.i32 = read;
+                return nullptr;
+            }
+            const auto store = storage_stores().find(call->id);
+            if (store == storage_stores().end()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const auto it = store->second.entries.find(key);
+            const std::size_t needed = it == store->second.entries.end()
+                ? 0
+                : it->second.size();
+
+            // The length is reported whenever the caller asked for it, so a buffer that was
+            // too small tells the plugin how big one has to be. A zero pointer means the
+            // caller does not want the length.
+            if (args[5].of.i32 > 0) {
+                if (std::uint8_t* size_out = guest_buffer(caller, args[5].of.i32, 4)) {
+                    put_u32(size_out, static_cast<std::uint32_t>(needed));
+                }
+            }
+            if (needed == 0) {
+                results[0].of.i32 = 0;
+                return nullptr;
+            }
+            const std::int32_t capacity = args[4].of.i32;
+            if (capacity < 0 || static_cast<std::size_t>(capacity) < needed) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            std::uint8_t* out = guest_buffer(caller, args[3].of.i32, capacity);
+            if (out == nullptr) {
+                results[0].of.i32 = -5;
+                return nullptr;
+            }
+            std::memcpy(out, it->second.data(), needed);
+            results[0].of.i32 = static_cast<std::int32_t>(needed);
+            return nullptr;
+        }
+
+        // terila_storage_set(handle, key, key_len, value, value_len) -> status. The stored
+        // total is the one the host enforces, so a plugin replacing a key pays only for the
+        // difference. -1 a key or value the store will not take, -2 over the budget, -3 no
+        // store, -4 the store is full, -5 a range outside guest memory.
+        wasm_trap_t* storage_set(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 5 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kStorage)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            std::string key;
+            const std::int32_t read = read_storage_key(caller, args[1].of.i32, args[2].of.i32,
+                key);
+            if (read != 0) {
+                results[0].of.i32 = read;
+                return nullptr;
+            }
+            const std::int32_t value_length = args[4].of.i32;
+            if (value_length < 0 ||
+                static_cast<std::uint32_t>(value_length) > abi::kMaxStorageValue) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            std::string value;
+            if (value_length > 0) {
+                const std::uint8_t* raw = guest_buffer(caller, args[3].of.i32, value_length);
+                if (raw == nullptr) {
+                    results[0].of.i32 = -5;
+                    return nullptr;
+                }
+                value.assign(reinterpret_cast<const char*>(raw),
+                    static_cast<std::size_t>(value_length));
+            }
+            const auto store = storage_stores().find(call->id);
+            if (store == storage_stores().end()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            std::size_t total = store->second.total;
+            const auto existing = store->second.entries.find(key);
+            if (existing != store->second.entries.end()) total -= existing->second.size();
+            if (total + value.size() > abi::kMaxStorageTotal) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            store->second.total = total + value.size();
+            store->second.entries[key] = std::move(value);
+            store->second.dirty = true;
+            flush_dirty_storage();
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
+        // terila_storage_delete(handle, key, key_len) -> status. -1 a key the store will not
+        // take, -2 over the budget, -3 no store, -4 the key is not there, -5 a range outside
+        // guest memory.
+        wasm_trap_t* storage_delete(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 3 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kStorage)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            std::string key;
+            const std::int32_t read = read_storage_key(caller, args[1].of.i32, args[2].of.i32,
+                key);
+            if (read != 0) {
+                results[0].of.i32 = read;
+                return nullptr;
+            }
+            const auto store = storage_stores().find(call->id);
+            if (store == storage_stores().end()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const auto entry = store->second.entries.find(key);
+            if (entry == store->second.entries.end()) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            store->second.total -= entry->second.size();
+            store->second.entries.erase(entry);
+            store->second.dirty = true;
+            flush_dirty_storage();
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -971,6 +1311,19 @@ namespace terila::plugin {
                 // the same handle it would have been given for reading.
                 if (!reads_players) open(abi::kPlayers);
                 if (!define_function(linker, "terila_player_teleport", 3, &player_teleport,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("storage.kv")) {
+                // The store is the plugin's own file, named by the id the host already trusts;
+                // the handle is what a call must name before any key is touched.
+                open(abi::kStorage);
+                if (!define_function(linker, "terila_storage_get", 6, &storage_get, call.get(),
+                        error) ||
+                    !define_function(linker, "terila_storage_set", 5, &storage_set, call.get(),
+                        error) ||
+                    !define_function(linker, "terila_storage_delete", 3, &storage_delete,
                         call.get(), error)) {
                     return false;
                 }
@@ -1123,6 +1476,9 @@ namespace terila::plugin {
                 ++it;
             }
         }
+        // The store goes with the instance: a plugin that is released mid-run still keeps
+        // what it wrote before it trapped out.
+        close_storage(id);
         LOG_WARN(Plugin, "{} was disabled after {} traps", id, traps);
     }
 
@@ -1137,14 +1493,24 @@ namespace terila::plugin {
             engine_ = nullptr;
         }
 #endif
+        // Every store is written before its plugin stops existing, so nothing a plugin did
+        // during this run is lost with the instance.
+        for (auto& entry : storage_stores()) {
+            flush_storage(entry.second, entry.first);
+        }
+        storage_stores().clear();
         plugins_.clear();
         registered_commands().clear();
         open_guis().clear();
     }
 
     void PluginHost::load_all(const std::filesystem::path& packs,
-        const std::filesystem::path& grants) {
+        const std::filesystem::path& grants, const std::filesystem::path& data) {
         unload_all();
+
+        // The store root is decided before any package is read: an explicit directory wins,
+        // and otherwise it sits next to the packs, where an operator already looks.
+        storage_root() = data.empty() ? packs.parent_path() / "plugins-data" : data;
 
 #if defined(TERILA_HAVE_WASMTIME)
         // Candidate list, in the same shape as the OpenCL loader: an environment override
@@ -1216,6 +1582,9 @@ namespace terila::plugin {
         // Every path below either enables the plugin or records one printable line saying why
         // it did not: a package is never silently dropped.
         const auto stop = [&](std::string status) {
+            // A store opened for a package that then refuses to start leaves with it, so a
+            // failed load never leaves a file behind that says it ran.
+            storage_stores().erase(plugin.manifest.id);
             plugin.status = std::move(status);
             plugins_.push_back(std::move(plugin));
         };
@@ -1296,6 +1665,16 @@ namespace terila::plugin {
         if (library_ == nullptr || engine_ == nullptr) {
             stop("disabled: no WebAssembly runtime was found");
             return;
+        }
+
+        // A plugin that asked for a store gets its own file before the entry point runs, so a
+        // read from terila_main already sees what the previous run left there.
+        if (std::find(plugin.effective.begin(), plugin.effective.end(),
+                std::string("storage.kv")) != plugin.effective.end()) {
+            StorageStore store;
+            store.path = storage_root() / plugin.manifest.id / "kv.bin";
+            read_storage(store, plugin.manifest.id);
+            storage_stores()[plugin.manifest.id] = std::move(store);
         }
 
         const auto module_path = directory / plugin.manifest.module;

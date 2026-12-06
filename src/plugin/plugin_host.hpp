@@ -55,8 +55,11 @@ namespace terila::plugin {
         static PluginHost& instance();
 
         // Scans `packs` for packages, reads `grants` (one file per plugin id) and loads what
-        // survived. A missing directory is not an error: plugins are optional.
-        void load_all(const std::filesystem::path& packs, const std::filesystem::path& grants);
+        // survived. A missing directory is not an error: plugins are optional. `data` is where
+        // a plugin's own store lives, one directory per id; empty means `plugins-data` next to
+        // the packs, so a caller that only knows the two usual directories needs no third.
+        void load_all(const std::filesystem::path& packs, const std::filesystem::path& grants,
+            const std::filesystem::path& data = {});
         void unload_all();
 
         // The server's one way out to the players: target 0 is everyone, a positive id is one

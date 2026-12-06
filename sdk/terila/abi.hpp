@@ -102,4 +102,10 @@ namespace terila::sdk::abi {
 
     static_assert(sizeof(Position) == 40, "the position crosses the boundary at 40 bytes");
 
+    // The shape of a plugin's own store. The host owns the file and the plugin only names a
+    // key and passes a blob, so these are the only sizes a plugin has to plan its data around.
+    inline constexpr std::uint32_t kMaxStorageKey = 64;
+    inline constexpr std::uint32_t kMaxStorageValue = 4096;
+    inline constexpr std::uint32_t kMaxStorageTotal = 65536;
+
 } // namespace terila::sdk::abi

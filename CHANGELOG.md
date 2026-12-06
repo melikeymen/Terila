@@ -7,6 +7,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can keep a store of its own across restarts: `storage.kv` opens a `storage`
+  service whose `set`, `get` and `erase` work on keys the host scopes to the plugin id, so one
+  plugin's data never answers another's. The host keeps it in `plugins-data/<id>/kv.bin`, writes
+  it when the plugin unloads or thirty seconds after a change, and sets aside a file it cannot
+  read as corrupt rather than refusing to start. A key is 1 to 64 bytes, a value up to 4 KiB and
+  the whole store up to 64 KiB, and the first read after a restart already sees what the last
+  run left
 - A plugin can draw a window for a player: `gui.open` opens one of the client's generic
   containers one to six rows tall, lets the plugin write the slots above the player's own, and
   delivers every click on those slots back as `terila_gui_click`, so a menu is a plugin's own
