@@ -227,6 +227,26 @@ namespace terila::sdk {
         Service service_;
     };
 
+    // The client packets a plugin asked to see. The host calls the plugin's `terila_packet`
+    // export with one the plugin named, so a plugin never holds a pointer into a connection.
+    class Packets {
+    public:
+        constexpr Packets() = default;
+        explicit constexpr Packets(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // Names one client packet id the plugin wants to see. Watching the same id twice is
+        // one subscription; the host keeps a bounded list per plugin.
+        [[nodiscard]] Status watch(std::int32_t packet_id) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_packet_watch(service_.handle, packet_id) };
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
     // A small store of the plugin's own. The host keeps it under the plugin id, so the plugin
     // never sees a path and one plugin's keys can never reach another's data.
     class Storage {

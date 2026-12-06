@@ -113,6 +113,11 @@ namespace terila::plugin {
         // the line is still the server's own command.
         bool dispatch_chat(std::int32_t sender, std::string_view text);
 
+        // Hands one client packet to the plugins that asked for that id, before the server
+        // acts on it. The payload is copied into each plugin's event window, so a plugin
+        // never holds a pointer into the connection.
+        void dispatch_packet(std::int32_t id, const std::uint8_t* data, std::size_t size);
+
         // Tells every plugin that holds player.events that a player joined or left. The id is
         // the entity id the players service reports, so a listener can read the record of a
         // player who just arrived; on a leave the record is already gone.

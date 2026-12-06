@@ -32,6 +32,28 @@ namespace terila::sdk {
     //   extern "C" std::int32_t terila_chat(std::int32_t sender, std::uint32_t text,
     //       std::uint32_t length);
 
+    // One client packet the plugin asked to see. The payload lives in the host's event window
+    // for the call that delivers it, and a packet longer than the window arrives cut to
+    // abi::kMaxEventText bytes; length is what the host actually copied.
+    struct PacketView {
+        std::int32_t id = 0;
+        std::uint32_t length = 0;
+        const std::uint8_t* payload = nullptr;
+    };
+
+    [[nodiscard]] inline PacketView packet_view(std::int32_t id, std::uint32_t address,
+        std::uint32_t length) noexcept {
+        if (length > abi::kMaxEventText) length = abi::kMaxEventText;
+        return PacketView{ id, length, reinterpret_cast<const std::uint8_t*>(
+            static_cast<std::uintptr_t>(address)) };
+    }
+
+    // The export a plugin declares to see the ids it watched, granted as packet.read. It is
+    // called before the server acts on the packet, and its answer is ignored.
+    //
+    //   extern "C" std::int32_t terila_packet(std::int32_t id, std::uint32_t payload,
+    //       std::uint32_t length);
+
     // The exports a plugin declares to hear about players arriving and leaving, granted as
     // player.events. The argument is the entity id the players service reports: on a join the
     // record can still be read, on a leave it is already gone. Neither answers anything, so

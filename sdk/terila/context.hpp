@@ -23,6 +23,7 @@ namespace terila::sdk {
             gui = Gui{ handle(abi::kGui) };
             storage = Storage{ handle(abi::kStorage) };
             world = World{ handle(abi::kWorld) };
+            packets = Packets{ handle(abi::kPackets) };
         }
 
         [[nodiscard]] bool valid() const noexcept {
@@ -62,6 +63,7 @@ namespace terila::sdk {
         Gui gui;
         Storage storage;
         World world;
+        Packets packets;
 
     private:
         // A count from guest memory is not trusted further than this; the host writes far

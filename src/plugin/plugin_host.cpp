@@ -309,6 +309,13 @@ namespace terila::plugin {
         // The command names the plugins registered, each with the plugin that owns it, in the
         // order the host accepted them. A name outlives nothing: it leaves with the plugin that
         // registered it, so a connection that asks later sees the set still answerable.
+        // The packet ids each plugin asked to see. One list per plugin, dropped with it, so a
+        // released plugin hears nothing more.
+        std::map<std::string, std::vector<std::int32_t>>& packet_watches() {
+            static std::map<std::string, std::vector<std::int32_t>> watches;
+            return watches;
+        }
+
         std::vector<std::pair<std::string, std::string>>& registered_commands() {
             static std::vector<std::pair<std::string, std::string>> list;
             return list;
@@ -530,6 +537,10 @@ namespace terila::plugin {
         // The event export a plugin declares to be given chat lines, and the address in the
         // same window its text arrives at. Answering 1 means the plugin took the line.
         constexpr const char* kChatHandler = "terila_chat";
+        constexpr const char* kPacketHandler = "terila_packet";
+        // Enough for the packets a plugin realistically inspects and few enough that one
+        // plugin cannot turn every packet of every connection into a call.
+        constexpr std::size_t kMaxPacketWatch = 64;
         constexpr const char* kJoinHandler = "terila_join";
         constexpr const char* kLeaveHandler = "terila_leave";
         constexpr const char* kGuiClickHandler = "terila_gui_click";
@@ -1316,6 +1327,44 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_packet_watch(handle, packet_id) -> status. The plugin names one client
+        // packet id it wants to see; the host copies each matching packet into the guest's
+        // event window and calls terila_packet before the server handles it. -1 a negative
+        // id, -2 over the budget, -4 the list is already at its bound.
+        wasm_trap_t* packet_watch(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 2 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPackets)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            const std::int32_t id = args[1].of.i32;
+            if (id < 0) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            auto& watched = packet_watches()[call->id];
+            if (std::find(watched.begin(), watched.end(), id) != watched.end()) {
+                results[0].of.i32 = 0;
+                return nullptr;
+            }
+            if (watched.size() >= kMaxPacketWatch) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            watched.push_back(id);
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -1432,6 +1481,14 @@ namespace terila::plugin {
                 // the same handle it would have been given for reading.
                 if (!reads_players) open(abi::kPlayers);
                 if (!define_function(linker, "terila_player_teleport", 3, &player_teleport,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("packet.read")) {
+                // Watching is one service: the ids are the plugin's whole subscription.
+                open(abi::kPackets);
+                if (!define_function(linker, "terila_packet_watch", 2, &packet_watch,
                         call.get(), error)) {
                     return false;
                 }
@@ -1623,6 +1680,7 @@ namespace terila::plugin {
                 ++it;
             }
         }
+        packet_watches().erase(std::string(id));
         // The store goes with the instance: a plugin that is released mid-run still keeps
         // what it wrote before it trapped out.
         close_storage(id);
@@ -1648,6 +1706,7 @@ namespace terila::plugin {
         storage_stores().clear();
         plugins_.clear();
         registered_commands().clear();
+        packet_watches().clear();
         open_guis().clear();
     }
 
@@ -1984,6 +2043,64 @@ namespace terila::plugin {
         (void)sender;
         (void)text;
         return false;
+#endif
+    }
+
+    void PluginHost::dispatch_packet(std::int32_t id, const std::uint8_t* data,
+        std::size_t size) {
+#if defined(TERILA_HAVE_WASMTIME)
+        if (data == nullptr) return;
+        // A packet longer than the window still reaches its watchers, cut to the window,
+        // because staying silent would look like the packet never arrived.
+        if (size > kMaxEventText) size = kMaxEventText;
+
+        // The ids first: a plugin that traps is released mid-loop, and the list the host is
+        // iterating is its own.
+        std::vector<std::string> listeners;
+        for (const auto& [plugin_id, ids] : packet_watches()) {
+            if (std::find(ids.begin(), ids.end(), id) == ids.end()) continue;
+            const bool live = std::any_of(plugins_.begin(), plugins_.end(),
+                [&plugin_id](const Plugin& plugin) {
+                    return plugin.enabled && plugin.manifest.id == plugin_id;
+                });
+            if (live) listeners.push_back(plugin_id);
+        }
+
+        for (const std::string& plugin_id : listeners) {
+            const auto found = slots().find(plugin_id);
+            if (found == slots().end()) continue;
+            Slot& slot = found->second;
+            // The same per-plugin window every host call draws from, so a flood of packets
+            // cannot turn one connection into unlimited calls.
+            if (slot.call && !slot.call->take()) continue;
+            wasmtime_context_t* context = wasm().store_context(slot.store);
+            std::uint8_t* memory = nullptr;
+            std::size_t memory_size = 0;
+            if (!guest_memory(context, slot.instance, memory, memory_size)) continue;
+            if (static_cast<std::size_t>(kEventText) + size > memory_size) continue;
+            if (size > 0) std::memcpy(memory + kEventText, data, size);
+
+            wasmtime_val_t args[3]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = id;
+            args[1].kind = WASMTIME_I32;
+            args[1].of.i32 = static_cast<std::int32_t>(kEventText);
+            args[2].kind = WASMTIME_I32;
+            args[2].of.i32 = static_cast<std::int32_t>(size);
+
+            set_fuel(context, slot.fuel);
+            std::int32_t result = 0;
+            std::string error;
+            if (!call_function(context, slot.instance, kPacketHandler, args, 3, result, error)) {
+                // A plugin without the export simply does not handle the packet; a trap counts
+                // as it does for any other call into the plugin.
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(plugin_id, slot.traps);
+            }
+        }
+#else
+        (void)id;
+        (void)data;
+        (void)size;
 #endif
     }
 

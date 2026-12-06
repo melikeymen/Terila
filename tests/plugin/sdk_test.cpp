@@ -82,6 +82,12 @@ namespace {
         std::uint32_t state = 0;
     };
 
+    struct PacketCall {
+        std::uint32_t handle = 0;
+        std::int32_t id = 0;
+    };
+
+    std::vector<PacketCall> packet_calls;
     std::vector<WorldCall> world_calls;
     std::vector<LogCall> log_calls;
     std::vector<CommandCall> command_calls;
@@ -104,7 +110,7 @@ namespace {
             header->magic = terila::sdk::abi::kContextMagic;
             header->abi_version = terila::sdk::abi::kAbiVersion;
             header->flags = terila::sdk::abi::kFlagTrustLocal;
-            header->api_count = 7;
+            header->api_count = 8;
             auto* entries = reinterpret_cast<ApiEntry*>(header + 1);
             entries[0] = ApiEntry{ terila::sdk::abi::kLog, 1, 7 };
             entries[1] = ApiEntry{ terila::sdk::abi::kChat, 1, 9 };
@@ -113,6 +119,7 @@ namespace {
             entries[4] = ApiEntry{ terila::sdk::abi::kGui, 1, 0 };
             entries[5] = ApiEntry{ terila::sdk::abi::kStorage, 1, 0 };
             entries[6] = ApiEntry{ terila::sdk::abi::kWorld, 1, 0 };
+            entries[7] = ApiEntry{ terila::sdk::abi::kPackets, 1, 0 };
         }
 
         terila::sdk::Context context() const {
@@ -126,7 +133,7 @@ namespace {
 
     private:
         static std::size_t size() {
-            return sizeof(ContextHeader) + 7 * sizeof(ApiEntry);
+            return sizeof(ContextHeader) + 8 * sizeof(ApiEntry);
         }
 
         std::vector<std::byte> bytes_;
@@ -143,6 +150,7 @@ namespace {
             gui_calls.clear();
             storage_calls.clear();
             world_calls.clear();
+            packet_calls.clear();
             storage_values.clear();
             gui_next_id = 7;
             players.clear();
@@ -256,6 +264,12 @@ extern "C" std::int32_t terila_storage_delete(std::uint32_t storage_handle, Poin
     call.handle = storage_handle;
     call.key = text_at(key, key_len);
     storage_calls.push_back(call);
+    return 0;
+}
+
+extern "C" std::int32_t terila_packet_watch(std::uint32_t packets_handle,
+    std::int32_t packet_id) {
+    packet_calls.push_back(PacketCall{ packets_handle, packet_id });
     return 0;
 }
 
@@ -579,6 +593,28 @@ TEST_F(SdkTest, StorageWithoutTheGrantNeverCallsTheHost) {
     EXPECT_FALSE(erased.service_present());
     EXPECT_EQ(read, terila::sdk::kStatusMissingService);
     EXPECT_TRUE(storage_calls.empty());
+}
+
+TEST_F(SdkTest, APacketWatchNamesTheId) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[7].handle = 51;
+
+    const terila::sdk::Context ctx = directory.context();
+    EXPECT_TRUE(ctx.packets.watch(0x0C).is_ok());
+
+    ASSERT_EQ(packet_calls.size(), 1u);
+    EXPECT_EQ(packet_calls[0].handle, 51u);
+    EXPECT_EQ(packet_calls[0].id, 0x0C);
+}
+
+TEST_F(SdkTest, PacketsWithoutTheGrantNeverCallTheHost) {
+    const terila::sdk::Context ctx{ nullptr };
+    const terila::sdk::Status status = ctx.packets.watch(0x0C);
+
+    EXPECT_FALSE(status.is_ok());
+    EXPECT_FALSE(status.service_present());
+    EXPECT_TRUE(packet_calls.empty());
 }
 
 TEST_F(SdkTest, AWorldReadAnswersTheBlockAndTheBiome) {
