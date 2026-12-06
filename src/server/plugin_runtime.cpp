@@ -156,10 +156,10 @@ namespace terila::server {
             } });
 
         // Every client packet passes the hub once, and the host copies it to the plugins that
-        // named its id.
+        // named its id. Its answer says whether one of them asked for the packet to be dropped.
         hub.set_packet_hook([&host](std::int32_t id, const std::uint8_t* data,
                                 std::size_t size) {
-            host.dispatch_packet(id, data, size);
+            return host.dispatch_packet(id, data, size);
         });
 
         // A plugin's edit goes the way a command's does: the connection that holds the world

@@ -2040,6 +2040,58 @@ namespace {
         return bytes;
     }
 
+    // A module that names one packet id it may drop and answers every delivery with 1, so the
+    // host's decision about the packet can be read back.
+    std::string module_packet_vetoer() {
+        constexpr std::int32_t kId = 3;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+
+        std::string imports(std::string("\x01", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(20));  // "terila_packet_cancel"
+        imports += "terila_packet_cancel";
+        imports.push_back('\x00');
+        imports.push_back('\x01');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x03\x00\x01\x02", 4));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x04", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("arm", 2);
+        exports += export_of("terila_packet", 3);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string arm(std::string("\x00", 1));
+        arm += i32_const(kFirstHandle);
+        arm += std::string("\x28\x02\x00", 3);  // i32.load: the packets handle
+        arm += i32_const(kId);
+        arm += std::string("\x10\x00", 2);      // terila_packet_cancel
+        arm += std::string("\x0b", 1);
+
+        std::string packet(std::string("\x00", 1));
+        packet += i32_const(1);
+        packet += std::string("\x0b", 1);
+
+        std::string code(std::string("\x03", 1));
+        for (const std::string* body : { &entry, &arm, &packet }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
     // A module that asks the world service to put one state at one cell.
     std::string module_world_writer() {
         std::string bytes("\0asm\1\0\0\0", 8);
@@ -2332,7 +2384,8 @@ TEST(PluginHostRuntime, APacketWatchReceivesOnlyTheWatchedId) {
     EXPECT_EQ(result, 0);
 
     const std::uint8_t payload[2] = { 0xAB, 0xCD };
-    host.dispatch_packet(3, payload, 2);
+    // Seeing a packet is not being allowed to drop it.
+    EXPECT_FALSE(host.dispatch_packet(3, payload, 2));
     ASSERT_TRUE(host.call("peek", "last_id", 0, 0, result, error)) << error;
     EXPECT_EQ(result, 3);
     ASSERT_TRUE(host.call("peek", "last_length", 0, 0, result, error)) << error;
@@ -2352,6 +2405,60 @@ TEST(PluginHostRuntime, APacketWatchReceivesOnlyTheWatchedId) {
     host.dispatch_packet(3, large.data(), large.size());
     ASSERT_TRUE(host.call("peek", "last_length", 0, 0, result, error)) << error;
     EXPECT_EQ(result, 700);
+    host.unload_all();
+}
+
+// An id a plugin named to cancel stops at that plugin: the server never handles the packet.
+TEST(PluginHostRuntime, APacketCancelKeepsTheServerFromHandlingIt) {
+    TempTree tree;
+    tree.write("packs/guard/plugin.json", manifest_of("guard"));
+    tree.write("packs/guard/permissions.json",
+        request_of("guard", { "packet.read", "packet.cancel" }));
+    tree.write("grants/guard.json", grant_of("guard", { "packet.read", "packet.cancel" }));
+    tree.write_text("packs/guard/plugin.wasm", module_packet_vetoer());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("guard");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("guard", "arm", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+
+    const std::uint8_t payload[1] = { 0x7F };
+    EXPECT_TRUE(host.dispatch_packet(3, payload, 1));
+
+    // An id the plugin never named is not its to drop.
+    EXPECT_FALSE(host.dispatch_packet(4, payload, 1));
+    host.unload_all();
+}
+
+// Cancelling is its own grant: without it the import is not defined and the module cannot
+// link, so a watch alone can never keep a packet from arriving.
+TEST(PluginHostRuntime, APacketCancelWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/guard/plugin.json", manifest_of("guard"));
+    tree.write("packs/guard/permissions.json",
+        request_of("guard", { "packet.read", "packet.cancel" }));
+    tree.write("grants/guard.json", grant_of("guard", { "packet.read" }));
+    tree.write_text("packs/guard/plugin.wasm", module_packet_vetoer());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("guard");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
     host.unload_all();
 }
 

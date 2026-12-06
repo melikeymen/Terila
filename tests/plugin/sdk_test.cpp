@@ -88,6 +88,7 @@ namespace {
     };
 
     std::vector<PacketCall> packet_calls;
+    std::vector<PacketCall> cancel_calls;
     std::vector<WorldCall> world_calls;
     std::vector<LogCall> log_calls;
     std::vector<CommandCall> command_calls;
@@ -151,6 +152,7 @@ namespace {
             storage_calls.clear();
             world_calls.clear();
             packet_calls.clear();
+            cancel_calls.clear();
             storage_values.clear();
             gui_next_id = 7;
             players.clear();
@@ -270,6 +272,12 @@ extern "C" std::int32_t terila_storage_delete(std::uint32_t storage_handle, Poin
 extern "C" std::int32_t terila_packet_watch(std::uint32_t packets_handle,
     std::int32_t packet_id) {
     packet_calls.push_back(PacketCall{ packets_handle, packet_id });
+    return 0;
+}
+
+extern "C" std::int32_t terila_packet_cancel(std::uint32_t packets_handle,
+    std::int32_t packet_id) {
+    cancel_calls.push_back(PacketCall{ packets_handle, packet_id });
     return 0;
 }
 
@@ -621,10 +629,13 @@ TEST_F(SdkTest, APacketViewIsCutToThePacketWindow) {
 TEST_F(SdkTest, PacketsWithoutTheGrantNeverCallTheHost) {
     const terila::sdk::Context ctx{ nullptr };
     const terila::sdk::Status status = ctx.packets.watch(0x0C);
+    const terila::sdk::Status cancel = ctx.packets.cancel(0x0C);
 
     EXPECT_FALSE(status.is_ok());
     EXPECT_FALSE(status.service_present());
+    EXPECT_FALSE(cancel.is_ok());
     EXPECT_TRUE(packet_calls.empty());
+    EXPECT_TRUE(cancel_calls.empty());
 }
 
 TEST_F(SdkTest, AWorldReadAnswersTheBlockAndTheBiome) {
