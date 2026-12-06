@@ -316,6 +316,13 @@ namespace terila::plugin {
             return watches;
         }
 
+        // The packet ids each plugin may drop. Separate from the watches, because seeing a
+        // packet and being allowed to keep the server from handling it are two grants.
+        std::map<std::string, std::vector<std::int32_t>>& packet_vetoes() {
+            static std::map<std::string, std::vector<std::int32_t>> vetoes;
+            return vetoes;
+        }
+
         // One timer a plugin asked the host for. The id is what its terila_tick export
         // receives; an interval of zero makes it a single call, and a repeating timer keeps
         // its interval instead of restarting from zero, so a late tick does not drift.
@@ -1400,6 +1407,44 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_packet_cancel(handle, packet_id) -> status. The plugin names one client
+        // packet id it may drop: that id is delivered like a watched one, and an answer other
+        // than zero from terila_packet keeps the server from handling it. -1 a negative id,
+        // -2 over the budget, -4 the list is already at its bound.
+        wasm_trap_t* packet_cancel(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 2 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPackets)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            const std::int32_t id = args[1].of.i32;
+            if (id < 0) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            auto& vetoed = packet_vetoes()[call->id];
+            if (std::find(vetoed.begin(), vetoed.end(), id) != vetoed.end()) {
+                results[0].of.i32 = 0;
+                return nullptr;
+            }
+            if (vetoed.size() >= kMaxPacketWatch) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            vetoed.push_back(id);
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
         // terila_timer_start(handle, ticks, repeat) -> id. The plugin asks to be called back
         // after that many server ticks, once or every interval; the id is what terila_tick
         // receives and what cancels it. -1 a count outside 1..kMaxTimerTicks, -2 over the
@@ -1590,6 +1635,15 @@ namespace terila::plugin {
                 // Watching is one service: the ids are the plugin's whole subscription.
                 open(abi::kPackets);
                 if (!define_function(linker, "terila_packet_watch", 2, &packet_watch,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("packet.cancel")) {
+                // The same service, and the same handle when a plugin also watches; the ids it
+                // names here are the only ones whose answer can keep a packet from arriving.
+                open(abi::kPackets);
+                if (!define_function(linker, "terila_packet_cancel", 2, &packet_cancel,
                         call.get(), error)) {
                     return false;
                 }
@@ -1792,6 +1846,7 @@ namespace terila::plugin {
             }
         }
         packet_watches().erase(std::string(id));
+        packet_vetoes().erase(std::string(id));
         plugin_timers().erase(std::string(id));
         // The store goes with the instance: a plugin that is released mid-run still keeps
         // what it wrote before it trapped out.
@@ -1819,6 +1874,7 @@ namespace terila::plugin {
         plugins_.clear();
         registered_commands().clear();
         packet_watches().clear();
+        packet_vetoes().clear();
         plugin_timers().clear();
         open_guis().clear();
     }

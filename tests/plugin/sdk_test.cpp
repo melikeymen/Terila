@@ -94,6 +94,7 @@ namespace {
     };
 
     std::vector<PacketCall> packet_calls;
+    std::vector<PacketCall> cancel_calls;
     std::vector<TimerCall> timer_calls;
     std::vector<PacketCall> timer_cancel_calls;
     std::int32_t next_timer = 1;
@@ -161,6 +162,7 @@ namespace {
             storage_calls.clear();
             world_calls.clear();
             packet_calls.clear();
+            cancel_calls.clear();
             timer_calls.clear();
             timer_cancel_calls.clear();
             next_timer = 1;
@@ -283,6 +285,12 @@ extern "C" std::int32_t terila_storage_delete(std::uint32_t storage_handle, Poin
 extern "C" std::int32_t terila_packet_watch(std::uint32_t packets_handle,
     std::int32_t packet_id) {
     packet_calls.push_back(PacketCall{ packets_handle, packet_id });
+    return 0;
+}
+
+extern "C" std::int32_t terila_packet_cancel(std::uint32_t packets_handle,
+    std::int32_t packet_id) {
+    cancel_calls.push_back(PacketCall{ packets_handle, packet_id });
     return 0;
 }
 

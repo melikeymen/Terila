@@ -2040,6 +2040,58 @@ namespace {
         return bytes;
     }
 
+    // A module that names one packet id it may drop and answers every delivery with 1, so the
+    // host's decision about the packet can be read back.
+    std::string module_packet_vetoer() {
+        constexpr std::int32_t kId = 3;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+
+        std::string imports(std::string("\x01", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(20));  // "terila_packet_cancel"
+        imports += "terila_packet_cancel";
+        imports.push_back('\x00');
+        imports.push_back('\x01');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x03\x00\x01\x02", 4));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x04", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("arm", 2);
+        exports += export_of("terila_packet", 3);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string arm(std::string("\x00", 1));
+        arm += i32_const(kFirstHandle);
+        arm += std::string("\x28\x02\x00", 3);  // i32.load: the packets handle
+        arm += i32_const(kId);
+        arm += std::string("\x10\x00", 2);      // terila_packet_cancel
+        arm += std::string("\x0b", 1);
+
+        std::string packet(std::string("\x00", 1));
+        packet += i32_const(1);
+        packet += std::string("\x0b", 1);
+
+        std::string code(std::string("\x03", 1));
+        for (const std::string* body : { &entry, &arm, &packet }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
     // A module that starts one timer from its arguments and counts every tick it is given, so
     // the host's clock can be read back through exports.
     std::string module_timer_plugin() {
