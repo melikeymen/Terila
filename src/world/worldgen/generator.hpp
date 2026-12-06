@@ -230,6 +230,14 @@ namespace terila::world::worldgen {
             return cached_column(x, z, cache).biome;
         }
 
+        // The registry id of the column's biome, which is what a client and a plugin outside
+        // this generator name it by. The table index biome_at answers is the generator's own.
+        int biome_registry_id_at(std::int32_t x, std::int32_t z) const {
+            const int index = biome_at(x, z);
+            if (index < 0 || index >= static_cast<int>(biomes_.size())) return -1;
+            return biomes_[static_cast<std::size_t>(index)].id;
+        }
+
         // The name the game gives one 4x4x4 cell. Terrain paints a column from the biome at its
         // surface; the cell a vein sits in belongs to the cave biome there, and the game names
         // that one by the nearest entry of its climate table.

@@ -15,7 +15,7 @@
 
 namespace terila::plugin {
 
-    inline constexpr std::array<std::string_view, 13> kCapabilities{
+    inline constexpr std::array<std::string_view, 14> kCapabilities{
         "log.write",
         "chat.send",
         "chat.receive",
@@ -25,6 +25,7 @@ namespace terila::plugin {
         "player.teleport",
         "player.kick",
         "gui.open",
+        "storage.kv",
         "world.read",
         "world.write",
         "packet.read",

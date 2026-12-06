@@ -63,6 +63,28 @@ extern "C" {
     std::int32_t terila_command_register(std::uint32_t commands_handle,
         terila::sdk::Pointer name, std::uint32_t len);
 
+    TERILA_IMPORT("terila_storage_get")
+    std::int32_t terila_storage_get(std::uint32_t storage_handle,
+        terila::sdk::Pointer key, std::uint32_t key_len,
+        terila::sdk::Pointer out, std::uint32_t capacity, terila::sdk::Pointer out_size);
+
+    TERILA_IMPORT("terila_storage_set")
+    std::int32_t terila_storage_set(std::uint32_t storage_handle,
+        terila::sdk::Pointer key, std::uint32_t key_len,
+        terila::sdk::Pointer value, std::uint32_t value_len);
+
+    TERILA_IMPORT("terila_storage_delete")
+    std::int32_t terila_storage_delete(std::uint32_t storage_handle,
+        terila::sdk::Pointer key, std::uint32_t key_len);
+
+    TERILA_IMPORT("terila_world_block_at")
+    std::int32_t terila_world_block_at(std::uint32_t world_handle, std::int32_t dimension,
+        std::int32_t x, std::int32_t y, std::int32_t z, terila::sdk::Pointer out_state);
+
+    TERILA_IMPORT("terila_world_biome_at")
+    std::int32_t terila_world_biome_at(std::uint32_t world_handle, std::int32_t dimension,
+        std::int32_t x, std::int32_t z, terila::sdk::Pointer out_biome);
+
 }
 
 #undef TERILA_IMPORT

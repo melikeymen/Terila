@@ -18,6 +18,10 @@ namespace terila::sdk {
         explicit constexpr operator bool() const noexcept { return handle != 0; }
     };
 
+    // The answer a call that returns a count rather than a Status gives when the grant did
+    // not open the service: the same code the host uses for a handle it never handed out.
+    inline constexpr std::int32_t kStatusMissingService = -6;
+
     class Log {
     public:
         constexpr Log() = default;
@@ -168,6 +172,92 @@ namespace terila::sdk {
         [[nodiscard]] Status close(std::int32_t id) const {
             if (!service_) return Status::skipped();
             return Status{ terila_gui_close(service_.handle, id) };
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
+    // What the world holds at one cell. Read-only: the generated world and the edits on top of
+    // it, exactly what a player standing there sees, and nothing a plugin can change.
+    class World {
+    public:
+        constexpr World() = default;
+        explicit constexpr World(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // The block state id at a cell, or nothing when the position is outside the world. The
+        // dimension is the number the players service reports: 0 overworld, 1 nether, 2 end.
+        [[nodiscard]] std::optional<std::uint32_t> block_at(std::int32_t dimension,
+            std::int32_t x, std::int32_t y, std::int32_t z) const {
+            if (!service_) return std::nullopt;
+            std::uint32_t state = 0;
+            const std::int32_t status = terila_world_block_at(service_.handle, dimension, x, y,
+                z, reinterpret_cast<Pointer>(&state));
+            if (status != 0) return std::nullopt;
+            return state;
+        }
+
+        // The biome the column belongs to, as the registry id the client knows. A biome is a
+        // property of a column, so there is no height.
+        [[nodiscard]] std::optional<std::uint32_t> biome_at(std::int32_t dimension,
+            std::int32_t x, std::int32_t z) const {
+            if (!service_) return std::nullopt;
+            std::uint32_t biome = 0;
+            const std::int32_t status = terila_world_biome_at(service_.handle, dimension, x, z,
+                reinterpret_cast<Pointer>(&biome));
+            if (status != 0) return std::nullopt;
+            return biome;
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
+    // A small store of the plugin's own. The host keeps it under the plugin id, so the plugin
+    // never sees a path and one plugin's keys can never reach another's data.
+    class Storage {
+    public:
+        static constexpr std::uint32_t kMaxKey = abi::kMaxStorageKey;
+        static constexpr std::uint32_t kMaxValue = abi::kMaxStorageValue;
+        static constexpr std::uint32_t kMaxTotal = abi::kMaxStorageTotal;
+
+        constexpr Storage() = default;
+        explicit constexpr Storage(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // Copies the value into the caller's buffer and answers the bytes written, zero when
+        // the key is absent. A buffer that is too small answers -4 and writes the length the
+        // value needs to `needed` when it was given. A key the store will not take is -1, the
+        // event budget is -2, a missing store is -3, and a buffer outside the guest's memory
+        // is -5.
+        [[nodiscard]] std::int32_t get(std::string_view key, void* out, std::uint32_t capacity,
+            std::uint32_t* needed = nullptr) const {
+            if (!service_) return kStatusMissingService;
+            return terila_storage_get(service_.handle,
+                reinterpret_cast<Pointer>(key.data()), static_cast<std::uint32_t>(key.size()),
+                reinterpret_cast<Pointer>(out), capacity,
+                reinterpret_cast<Pointer>(needed));
+        }
+
+        // Writes one key, replacing what it held. A key is 1 to 64 bytes, a value at most
+        // 4 KiB, and the whole store at most 64 KiB; anything else is refused rather than
+        // truncated.
+        [[nodiscard]] Status set(std::string_view key, std::string_view value) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_storage_set(service_.handle,
+                reinterpret_cast<Pointer>(key.data()), static_cast<std::uint32_t>(key.size()),
+                reinterpret_cast<Pointer>(value.data()),
+                static_cast<std::uint32_t>(value.size())) };
+        }
+
+        [[nodiscard]] Status erase(std::string_view key) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_storage_delete(service_.handle,
+                reinterpret_cast<Pointer>(key.data()),
+                static_cast<std::uint32_t>(key.size())) };
         }
 
         [[nodiscard]] constexpr Service service() const noexcept { return service_; }

@@ -1134,7 +1134,7 @@ int main() {
         player_hub->set_player_type_id(it->second);
     }
 
-    plugins.attach(*player_hub);
+    plugins.attach(*player_hub, world);
 
     // Boat items put a hull in the world instead of a block. The chest variants are left out
     // for now: a boat with a chest wants a container this server does not open yet.

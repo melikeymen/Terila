@@ -1812,6 +1812,408 @@ TEST(PluginHostRuntime, AGuiWithoutTheGrantNeverLinks) {
     EXPECT_TRUE(frames.empty());
 }
 
+namespace {
+
+    // A module that writes one record from its own data segment, so the bytes the host keeps
+    // are the bytes a plugin would have written.
+    std::string module_storage_writer() {
+        constexpr std::int32_t kKey = 32;
+        constexpr std::int32_t kValue = 40;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f", 9));
+
+        std::string imports(std::string("\x01", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(18));  // "terila_storage_set"
+        imports += "terila_storage_set";
+        imports.push_back('\x00');
+        imports.push_back('\x02');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x02\x00\x01", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("write", 2);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string write(std::string("\x00", 1));
+        write += i32_const(kFirstHandle);
+        write += std::string("\x28\x02\x00", 3);  // i32.load: the storage handle
+        write += i32_const(kKey);
+        write += i32_const(5);
+        write += i32_const(kValue);
+        write += i32_const(2);
+        write += std::string("\x10\x00", 2);      // terila_storage_set
+        write += std::string("\x0b", 1);
+
+        std::string code(std::string("\x02", 1));
+        for (const std::string* body : { &entry, &write }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x02", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kKey);
+        data += std::string("\x0b", 1);
+        data.push_back('\x05');
+        data += "level";
+        data += std::string("\x00", 1);
+        data += i32_const(kValue);
+        data += std::string("\x0b", 1);
+        data.push_back('\x02');
+        data += "42";
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+    // The other half: reads the key the writer stored into a fixed cell and answers its
+    // length, with `first` handing back the first byte so a test can check the content too.
+    // A module that asks the world service for one cell and one column's biome, so the
+    // values the host answered are the bytes a plugin would have read.
+    std::string module_world_reader() {
+        constexpr std::int32_t kOut = 64;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x04", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f", 10) +
+            std::string("\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f", 9));
+
+        std::string imports(std::string("\x02", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(21));  // "terila_world_block_at"
+        imports += "terila_world_block_at";
+        imports.push_back('\x00');
+        imports.push_back('\x02');
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(21));  // "terila_world_biome_at"
+        imports += "terila_world_biome_at";
+        imports.push_back('\x00');
+        imports.push_back('\x03');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x04\x00\x01\x01\x01", 5));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x05", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 2);
+        exports += export_of("block", 3);
+        exports += export_of("biome", 4);
+        exports += export_of("value", 5);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string block(std::string("\x00", 1));
+        block += i32_const(kFirstHandle);
+        block += std::string("\x28\x02\x00", 3);  // i32.load: the world handle
+        block += i32_const(0);
+        block += i32_const(5);
+        block += i32_const(64);
+        block += i32_const(7);
+        block += i32_const(kOut);
+        block += std::string("\x10\x00", 2);      // terila_world_block_at
+        block += std::string("\x0b", 1);
+
+        std::string biome(std::string("\x00", 1));
+        biome += i32_const(kFirstHandle);
+        biome += std::string("\x28\x02\x00", 3);
+        biome += i32_const(1);
+        biome += i32_const(5);
+        biome += i32_const(7);
+        biome += i32_const(kOut);
+        biome += std::string("\x10\x01", 2);      // terila_world_biome_at
+        biome += std::string("\x0b", 1);
+
+        std::string value(std::string("\x00", 1));
+        value += i32_const(kOut);
+        value += std::string("\x28\x02\x00", 3);
+        value += std::string("\x0b", 1);
+
+        std::string code(std::string("\x04", 1));
+        for (const std::string* body : { &entry, &block, &biome, &value }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
+    std::string module_storage_reader() {
+        constexpr std::int32_t kKey = 32;
+        constexpr std::int32_t kOut = 64;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f", 10));
+
+        std::string imports(std::string("\x01", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(18));  // "terila_storage_get"
+        imports += "terila_storage_get";
+        imports.push_back('\x00');
+        imports.push_back('\x02');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x03\x00\x01\x01", 4));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x04", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("read", 2);
+        exports += export_of("first", 3);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string read(std::string("\x00", 1));
+        read += i32_const(kFirstHandle);
+        read += std::string("\x28\x02\x00", 3);  // i32.load: the storage handle
+        read += i32_const(kKey);
+        read += i32_const(5);
+        read += i32_const(kOut);
+        read += i32_const(32);
+        read += i32_const(0);
+        read += std::string("\x10\x00", 2);      // terila_storage_get
+        read += std::string("\x0b", 1);
+
+        std::string first(std::string("\x00", 1));
+        first += i32_const(kOut);
+        first += std::string("\x2d\x00\x00", 3);  // i32.load8_u
+        first += std::string("\x0b", 1);
+
+        std::string code(std::string("\x03", 1));
+        for (const std::string* body : { &entry, &read, &first }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kKey);
+        data += std::string("\x0b", 1);
+        data.push_back('\x05');
+        data += "level";
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+} // namespace
+
+// A key written in one run is there for the next one: the host owns the file, so the plugin
+// only ever names a key and the host decides where the bytes live.
+TEST(PluginHostRuntime, AStorageWriteSurvivesAReload) {
+    TempTree tree;
+    tree.write("packs/keeper/plugin.json", manifest_of("keeper"));
+    tree.write("packs/keeper/permissions.json", request_of("keeper", { "storage.kv" }));
+    tree.write("grants/keeper.json", grant_of("keeper", { "storage.kv" }));
+    tree.write_text("packs/keeper/plugin.wasm", module_storage_writer());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("keeper");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = 0;
+    std::string error;
+    ASSERT_TRUE(host.call("keeper", "write", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+
+    // The next start reads the file the previous run wrote before its entry point runs.
+    tree.write_text("packs/keeper/plugin.wasm", module_storage_reader());
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    ASSERT_TRUE(find_plugin("keeper") != nullptr && find_plugin("keeper")->enabled);
+
+    ASSERT_TRUE(host.call("keeper", "read", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 2);
+    ASSERT_TRUE(host.call("keeper", "first", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, '4');
+    host.unload_all();
+}
+
+// A file the host cannot parse is set aside, never deleted, and the plugin starts empty
+// instead of refusing to run.
+TEST(PluginHostRuntime, AStoreTheHostCannotReadIsSetAside) {
+    TempTree tree;
+    tree.write("packs/keeper/plugin.json", manifest_of("keeper"));
+    tree.write("packs/keeper/permissions.json", request_of("keeper", { "storage.kv" }));
+    tree.write("grants/keeper.json", grant_of("keeper", { "storage.kv" }));
+    tree.write_text("packs/keeper/plugin.wasm", module_storage_reader());
+    tree.write_text("plugins-data/keeper/kv.bin", "not a store");
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("keeper");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("keeper", "read", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+
+    bool set_aside = false;
+    for (const auto& entry : fs::directory_iterator(tree.root() / "plugins-data" / "keeper")) {
+        if (entry.path().filename().string().rfind("kv.bin.corrupt-", 0) == 0) {
+            set_aside = true;
+        }
+    }
+    EXPECT_TRUE(set_aside);
+    host.unload_all();
+}
+
+// Without the grant the import is not defined, so no store is opened and the module cannot
+// link at all.
+// The block read carries the position and answers the value the source gave; the biome read
+// goes through the same service handle.
+TEST(PluginHostRuntime, AWorldReadAnswersTheBlockAndTheBiome) {
+    TempTree tree;
+    tree.write("packs/seer/plugin.json", manifest_of("seer"));
+    tree.write("packs/seer/permissions.json", request_of("seer", { "world.read" }));
+    tree.write("grants/seer.json", grant_of("seer", { "world.read" }));
+    tree.write_text("packs/seer/plugin.wasm", module_world_reader());
+
+    std::int32_t asked_dimension = -1;
+    std::int32_t asked_y = 0;
+    PluginHost& host = PluginHost::instance();
+    host.set_world_source(
+        { [&asked_dimension, &asked_y](std::int32_t dimension, std::int32_t, std::int32_t y,
+              std::int32_t, std::uint32_t& state) {
+            asked_dimension = dimension;
+            asked_y = y;
+            state = 42;
+            return true;
+        },
+            [](std::int32_t, std::int32_t, std::int32_t, std::uint32_t& biome) {
+            biome = 7;
+            return true;
+        } });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("seer");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("seer", "block", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+    EXPECT_EQ(asked_dimension, 0);
+    EXPECT_EQ(asked_y, 64);
+    ASSERT_TRUE(host.call("seer", "value", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 42);
+
+    ASSERT_TRUE(host.call("seer", "biome", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+    ASSERT_TRUE(host.call("seer", "value", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 7);
+    host.unload_all();
+}
+
+// A position the world does not hold is a refusal, never a zero that would read as air.
+TEST(PluginHostRuntime, AWorldReadOutsideTheWorldAnswersNothing) {
+    TempTree tree;
+    tree.write("packs/seer/plugin.json", manifest_of("seer"));
+    tree.write("packs/seer/permissions.json", request_of("seer", { "world.read" }));
+    tree.write("grants/seer.json", grant_of("seer", { "world.read" }));
+    tree.write_text("packs/seer/plugin.wasm", module_world_reader());
+
+    PluginHost& host = PluginHost::instance();
+    host.set_world_source(
+        { [](std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::uint32_t&) {
+            return false;
+        },
+            [](std::int32_t, std::int32_t, std::int32_t, std::uint32_t&) { return false; } });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("seer");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = 0;
+    std::string error;
+    ASSERT_TRUE(host.call("seer", "block", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, -1);
+    ASSERT_TRUE(host.call("seer", "biome", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, -1);
+    host.unload_all();
+}
+
+// Without the grant the imports are not defined, so the module cannot link at all.
+TEST(PluginHostRuntime, AWorldReadWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/shy/plugin.json", manifest_of("shy"));
+    tree.write("packs/shy/permissions.json",
+        request_of("shy", { "log.write", "world.read" }));
+    tree.write("grants/shy.json", grant_of("shy", { "log.write" }));
+    tree.write_text("packs/shy/plugin.wasm", module_world_reader());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("shy");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+}
+
+TEST(PluginHostRuntime, AStorageWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/thrifty/plugin.json", manifest_of("thrifty"));
+    tree.write("packs/thrifty/permissions.json",
+        request_of("thrifty", { "log.write", "storage.kv" }));
+    tree.write("grants/thrifty.json", grant_of("thrifty", { "log.write" }));
+    tree.write_text("packs/thrifty/plugin.wasm", module_storage_writer());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("thrifty");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_EQ(host.live_stores(), 0u);
+}
+
 #endif
 
 #endif
