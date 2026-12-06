@@ -101,6 +101,14 @@ namespace terila::plugin {
             return source;
         }
 
+        // The server's one way to put a state into the world. A plugin never writes the
+        // overlay itself: the world is the server's, and physics and the saved column hang
+        // off the same path a command takes.
+        WorldWrite& world_write() {
+            static WorldWrite sink;
+            return sink;
+        }
+
         // And the window a plugin draws for a player: the connection that owns that player
         // shows it and reports every click back through the same path.
         GuiOpen& gui_open_sink() {
@@ -1273,6 +1281,41 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_world_set_block(handle, dimension, x, y, z, state) -> status. The state is a
+        // registry id the caller already knows; the server applies it as a command would, so
+        // the overlay, the physics and the saved column all follow. -1 a position or a state
+        // the server refused, -2 over the budget, -3 no world writer.
+        wasm_trap_t* world_set_block(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 6 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kWorld)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!world_write()) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const std::int32_t state = args[5].of.i32;
+            if (state < 0) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            results[0].of.i32 = world_write()(args[1].of.i32, args[2].of.i32, args[3].of.i32,
+                args[4].of.i32, static_cast<std::uint32_t>(state))
+                ? 0
+                : -1;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -1403,6 +1446,14 @@ namespace terila::plugin {
                     return false;
                 }
             }
+            if (holds("world.write")) {
+                // The same world service, and the same handle when a plugin also reads.
+                open(abi::kWorld);
+                if (!define_function(linker, "terila_world_set_block", 6, &world_set_block,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
             if (holds("storage.kv")) {
                 // The store is the plugin's own file, named by the id the host already trusts;
                 // the handle is what a call must name before any key is touched.
@@ -1501,6 +1552,10 @@ namespace terila::plugin {
 
     void PluginHost::set_chat_sink(std::function<bool(std::int32_t, std::string_view)> sink) {
         chat_sink() = std::move(sink);
+    }
+
+    void PluginHost::set_world_write(WorldWrite sink) {
+        world_write() = std::move(sink);
     }
 
     void PluginHost::set_world_source(WorldSource source) {

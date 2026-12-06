@@ -92,6 +92,10 @@ namespace terila::plugin {
         // world functions answer "unavailable" instead of inventing air.
         void set_world_source(WorldSource source);
 
+        // The server's one way to put a block into the world, for world.write. A missing sink
+        // makes the write answer "unavailable" instead of pretending it was applied.
+        void set_world_write(WorldWrite sink);
+
         const std::vector<Plugin>& plugins() const noexcept { return plugins_; }
 
         // The command names the enabled plugins registered, in load order and without

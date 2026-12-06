@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can change the world: `world.write` gives the `world` service a
+  `World::set_block_at` that puts a registry state id at a cell. The edit travels the way a
+  command's does — the connection that holds the world writes the overlay, tells the physics
+  and saves the column — and every other player standing in that dimension is sent the new
+  cell, so no client keeps a ghost block. A dimension nobody is standing in cannot apply it
+  and answers a failed status
 - A plugin can read the world: `world.read` opens a `world` service whose `block_at`
   answers the state id a player standing in that cell sees, edits included, and whose
   `biome_at` answers the column's biome registry id. Both take the dimension the players

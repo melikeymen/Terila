@@ -211,6 +211,16 @@ namespace terila::sdk {
             return biome;
         }
 
+        // Replaces one cell with a state id the world already knows, the same edit a command
+        // makes: the overlay, the physics and the saved column all follow. A position or a
+        // state the server refuses comes back as a failed status.
+        [[nodiscard]] Status set_block_at(std::int32_t dimension, std::int32_t x,
+            std::int32_t y, std::int32_t z, std::uint32_t state) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_world_set_block(service_.handle, dimension, x, y, z,
+                static_cast<std::int32_t>(state)) };
+        }
+
         [[nodiscard]] constexpr Service service() const noexcept { return service_; }
 
     private:

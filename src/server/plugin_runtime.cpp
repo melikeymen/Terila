@@ -155,6 +155,15 @@ namespace terila::server {
                 return true;
             } });
 
+        // A plugin's edit goes the way a command's does: the connection that holds the world
+        // applies it, and every other player in that dimension is told about the cell.
+        host.set_world_write([&hub, kind_of](std::int32_t dimension, std::int32_t x,
+                                 std::int32_t y, std::int32_t z, std::uint32_t state) {
+            const auto kind = kind_of(dimension);
+            if (!kind || std::abs(x) > 30000000 || std::abs(z) > 30000000) return false;
+            return hub.set_block(*kind, x, y, z, static_cast<std::int32_t>(state));
+        });
+
         // A plugin's chat.send leaves through the server's own system-chat packet, so it
         // reaches exactly the players a server message reaches.
         host.set_chat_sink([&hub](std::int32_t target, std::string_view text) {

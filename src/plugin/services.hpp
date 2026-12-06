@@ -84,4 +84,10 @@ namespace terila::plugin {
             std::uint32_t& biome)> biome;
     };
 
+    // The server's answer to "put this state there": the connection that holds the world
+    // applies it the way a command does, so the overlay, the physics and the column that is
+    // saved all follow. A dimension nobody is standing in has nothing to apply it with.
+    using WorldWrite = std::function<bool(std::int32_t dimension, std::int32_t x,
+        std::int32_t y, std::int32_t z, std::uint32_t state)>;
+
 } // namespace terila::plugin

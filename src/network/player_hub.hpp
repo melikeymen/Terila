@@ -1,6 +1,7 @@
 #pragma once
 
 #include "item/components.hpp"
+#include "protocol/block.hpp"
 #include "protocol/entity.hpp"
 #include "protocol/packet.hpp"
 #include "protocol/packet_ids.hpp"
@@ -54,6 +55,11 @@ namespace terila::network {
         // A mob hit lands on a player, and only the connection that owns that player can
         // apply it: its health, its health packet and its death screen all live there.
         using Damager = std::function<bool(float amount, const std::string& cause)>;
+
+        // A plugin's world write lands on the connection that holds the world, the way a
+        // command's edit does; the hub only knows that somebody can put a state at a cell.
+        using BlockSetter = std::function<bool(std::int32_t x, std::int32_t y,
+            std::int32_t z, std::int32_t state)>;
 
         // /kill does not go through the damage rules; the owning connection applies the
         // death itself, which is what lets it reach a creative player too.
@@ -365,6 +371,56 @@ namespace terila::network {
                 it->second.save();
             }
             return any;
+        }
+
+        void set_block_setter(std::int32_t entity_id, BlockSetter setter)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.put_block = std::move(setter);
+            }
+        }
+
+        // One plugin edit, applied by a connection standing in that dimension so the overlay,
+        // the physics and the saved column all follow. Everyone else in the same dimension is
+        // told about the cell, because a block that only one client sees is a ghost block.
+        bool set_block(terila::world::DimensionKind kind, std::int32_t x, std::int32_t y,
+            std::int32_t z, std::int32_t state)
+        {
+            bool applied = false;
+            std::int32_t applier = -1;
+            for (const auto id : member_list()) {
+                const auto it = players_.find(id);
+                if (it == players_.end() || !it->second.put_block ||
+                    it->second.position.dimension != kind) {
+                    continue;
+                }
+                if (!it->second.put_block(x, y, z, state)) {
+                    return false;
+                }
+                applied = true;
+                applier = id;
+                break;
+            }
+            if (!applied) {
+                return false;
+            }
+
+            std::vector<std::uint8_t> packet;
+            if (!protocol::write_block_update(packet, x, y, z, state)) {
+                return true;
+            }
+            for (const auto id : member_list()) {
+                if (id == applier) {
+                    continue;
+                }
+                const auto it = players_.find(id);
+                if (it == players_.end() || it->second.position.dimension != kind) {
+                    continue;
+                }
+                send_to(id, packet);
+            }
+            return true;
         }
 
         // A window a plugin draws for one player: only the connection that owns that player
@@ -703,6 +759,7 @@ namespace terila::network {
             Kicker kick;
             SpawnSetter set_spawn;
             Teleporter teleport;
+            BlockSetter put_block;
             GuiAccess gui;
             Traveler travel;
             Messenger message;
