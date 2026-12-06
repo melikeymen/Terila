@@ -176,9 +176,13 @@ namespace terila::network {
             id, payload.size(), state_name(state_));
 
         // A plugin that watches this id sees the packet before the server acts on it, so an
-        // observer and the handler always agree on the order they saw it in.
+        // observer and the handler always agree on the order they saw it in. A plugin that was
+        // allowed to cancel it may answer that it be dropped, and then nothing handles it.
         if (hub_ != nullptr && state_ == State::Play) {
-            hub_->packet_seen(id, payload.data(), payload.size());
+            if (hub_->packet_seen(id, payload.data(), payload.size())) {
+                LOG_TRACE(Network, "packet id=0x{:02X} dropped by a plugin", id);
+                return;
+            }
         }
 
         switch (state_) {

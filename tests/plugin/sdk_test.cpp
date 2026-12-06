@@ -87,7 +87,17 @@ namespace {
         std::int32_t id = 0;
     };
 
+    struct TimerCall {
+        std::uint32_t handle = 0;
+        std::int32_t ticks = 0;
+        bool repeat = false;
+    };
+
     std::vector<PacketCall> packet_calls;
+    std::vector<PacketCall> cancel_calls;
+    std::vector<TimerCall> timer_calls;
+    std::vector<PacketCall> timer_cancel_calls;
+    std::int32_t next_timer = 1;
     std::vector<WorldCall> world_calls;
     std::vector<LogCall> log_calls;
     std::vector<CommandCall> command_calls;
@@ -110,7 +120,7 @@ namespace {
             header->magic = terila::sdk::abi::kContextMagic;
             header->abi_version = terila::sdk::abi::kAbiVersion;
             header->flags = terila::sdk::abi::kFlagTrustLocal;
-            header->api_count = 8;
+            header->api_count = 9;
             auto* entries = reinterpret_cast<ApiEntry*>(header + 1);
             entries[0] = ApiEntry{ terila::sdk::abi::kLog, 1, 7 };
             entries[1] = ApiEntry{ terila::sdk::abi::kChat, 1, 9 };
@@ -120,6 +130,7 @@ namespace {
             entries[5] = ApiEntry{ terila::sdk::abi::kStorage, 1, 0 };
             entries[6] = ApiEntry{ terila::sdk::abi::kWorld, 1, 0 };
             entries[7] = ApiEntry{ terila::sdk::abi::kPackets, 1, 0 };
+            entries[8] = ApiEntry{ terila::sdk::abi::kScheduler, 1, 0 };
         }
 
         terila::sdk::Context context() const {
@@ -133,7 +144,7 @@ namespace {
 
     private:
         static std::size_t size() {
-            return sizeof(ContextHeader) + 8 * sizeof(ApiEntry);
+            return sizeof(ContextHeader) + 9 * sizeof(ApiEntry);
         }
 
         std::vector<std::byte> bytes_;
@@ -151,6 +162,10 @@ namespace {
             storage_calls.clear();
             world_calls.clear();
             packet_calls.clear();
+            cancel_calls.clear();
+            timer_calls.clear();
+            timer_cancel_calls.clear();
+            next_timer = 1;
             storage_values.clear();
             gui_next_id = 7;
             players.clear();
@@ -270,6 +285,24 @@ extern "C" std::int32_t terila_storage_delete(std::uint32_t storage_handle, Poin
 extern "C" std::int32_t terila_packet_watch(std::uint32_t packets_handle,
     std::int32_t packet_id) {
     packet_calls.push_back(PacketCall{ packets_handle, packet_id });
+    return 0;
+}
+
+extern "C" std::int32_t terila_packet_cancel(std::uint32_t packets_handle,
+    std::int32_t packet_id) {
+    cancel_calls.push_back(PacketCall{ packets_handle, packet_id });
+    return 0;
+}
+
+extern "C" std::int32_t terila_timer_start(std::uint32_t scheduler_handle,
+    std::int32_t ticks, std::int32_t repeat) {
+    timer_calls.push_back(TimerCall{ scheduler_handle, ticks, repeat != 0 });
+    return next_timer++;
+}
+
+extern "C" std::int32_t terila_timer_cancel(std::uint32_t scheduler_handle,
+    std::int32_t timer) {
+    timer_cancel_calls.push_back(PacketCall{ scheduler_handle, timer });
     return 0;
 }
 
@@ -595,6 +628,44 @@ TEST_F(SdkTest, StorageWithoutTheGrantNeverCallsTheHost) {
     EXPECT_TRUE(storage_calls.empty());
 }
 
+TEST_F(SdkTest, ATimerAsksForATickCountAndKeepsTheId) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[8].handle = 61;
+
+    const terila::sdk::Context ctx = directory.context();
+    std::int32_t id = 0;
+    EXPECT_TRUE(ctx.scheduler.every(20, id).is_ok());
+    EXPECT_EQ(id, 1);
+    ASSERT_EQ(timer_calls.size(), 1u);
+    EXPECT_EQ(timer_calls[0].handle, 61u);
+    EXPECT_EQ(timer_calls[0].ticks, 20);
+    EXPECT_TRUE(timer_calls[0].repeat);
+
+    std::int32_t once = 0;
+    EXPECT_TRUE(ctx.scheduler.after(5, once).is_ok());
+    EXPECT_EQ(once, 2);
+    ASSERT_EQ(timer_calls.size(), 2u);
+    EXPECT_EQ(timer_calls[1].ticks, 5);
+    EXPECT_FALSE(timer_calls[1].repeat);
+
+    EXPECT_TRUE(ctx.scheduler.cancel(once).is_ok());
+    ASSERT_EQ(timer_cancel_calls.size(), 1u);
+    EXPECT_EQ(timer_cancel_calls[0].handle, 61u);
+    EXPECT_EQ(timer_cancel_calls[0].id, once);
+}
+
+TEST_F(SdkTest, ASchedulerWithoutTheGrantNeverCallsTheHost) {
+    const terila::sdk::Context ctx{ nullptr };
+    std::int32_t id = 0;
+
+    EXPECT_FALSE(ctx.scheduler.after(5, id).is_ok());
+    EXPECT_FALSE(ctx.scheduler.every(5, id).is_ok());
+    EXPECT_FALSE(ctx.scheduler.cancel(1).is_ok());
+    EXPECT_TRUE(timer_calls.empty());
+    EXPECT_TRUE(timer_cancel_calls.empty());
+}
+
 TEST_F(SdkTest, APacketWatchNamesTheId) {
     GuestDirectory directory;
     auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
@@ -608,13 +679,26 @@ TEST_F(SdkTest, APacketWatchNamesTheId) {
     EXPECT_EQ(packet_calls[0].id, 0x0C);
 }
 
+TEST_F(SdkTest, APacketViewIsCutToThePacketWindow) {
+    const auto cut = terila::sdk::packet_view(7, 0x1000,
+        terila::sdk::abi::kMaxPacketBytes + 1);
+    EXPECT_EQ(cut.id, 7);
+    EXPECT_EQ(cut.length, terila::sdk::abi::kMaxPacketBytes);
+
+    const auto whole = terila::sdk::packet_view(7, 0x1000, 700);
+    EXPECT_EQ(whole.length, 700u);
+}
+
 TEST_F(SdkTest, PacketsWithoutTheGrantNeverCallTheHost) {
     const terila::sdk::Context ctx{ nullptr };
     const terila::sdk::Status status = ctx.packets.watch(0x0C);
+    const terila::sdk::Status cancel = ctx.packets.cancel(0x0C);
 
     EXPECT_FALSE(status.is_ok());
     EXPECT_FALSE(status.service_present());
+    EXPECT_FALSE(cancel.is_ok());
     EXPECT_TRUE(packet_calls.empty());
+    EXPECT_TRUE(cancel_calls.empty());
 }
 
 TEST_F(SdkTest, AWorldReadAnswersTheBlockAndTheBiome) {

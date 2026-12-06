@@ -32,9 +32,9 @@ namespace terila::sdk {
     //   extern "C" std::int32_t terila_chat(std::int32_t sender, std::uint32_t text,
     //       std::uint32_t length);
 
-    // One client packet the plugin asked to see. The payload lives in the host's event window
+    // One client packet the plugin asked to see. The payload lives in the host's packet window
     // for the call that delivers it, and a packet longer than the window arrives cut to
-    // abi::kMaxEventText bytes; length is what the host actually copied.
+    // abi::kMaxPacketBytes bytes; length is what the host actually copied.
     struct PacketView {
         std::int32_t id = 0;
         std::uint32_t length = 0;
@@ -43,13 +43,15 @@ namespace terila::sdk {
 
     [[nodiscard]] inline PacketView packet_view(std::int32_t id, std::uint32_t address,
         std::uint32_t length) noexcept {
-        if (length > abi::kMaxEventText) length = abi::kMaxEventText;
+        if (length > abi::kMaxPacketBytes) length = abi::kMaxPacketBytes;
         return PacketView{ id, length, reinterpret_cast<const std::uint8_t*>(
             static_cast<std::uintptr_t>(address)) };
     }
 
     // The export a plugin declares to see the ids it watched, granted as packet.read. It is
-    // called before the server acts on the packet, and its answer is ignored.
+    // called before the server acts on the packet, and an answer other than zero drops the
+    // packet when that id was named with Packets::cancel and packet.cancel was granted; for a
+    // watched id the answer means nothing.
     //
     //   extern "C" std::int32_t terila_packet(std::int32_t id, std::uint32_t payload,
     //       std::uint32_t length);
@@ -61,6 +63,12 @@ namespace terila::sdk {
     //
     //   extern "C" std::int32_t terila_join(std::int32_t entity);
     //   extern "C" std::int32_t terila_leave(std::int32_t entity);
+    //
+    // A timer that came due, granted as scheduler.timer. The argument is the id the scheduler
+    // service gave out, so one export serves every timer the plugin holds. It is called on the
+    // server's tick thread, after the clock moved, and its return value is ignored.
+    //
+    //   extern "C" std::int32_t terila_tick(std::int32_t timer);
     //
     // A click on a window the plugin opened, for gui.open:
     //   extern "C" std::int32_t terila_gui_click(std::int32_t gui, std::int32_t slot,

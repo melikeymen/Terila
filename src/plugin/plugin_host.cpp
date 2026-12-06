@@ -316,6 +316,36 @@ namespace terila::plugin {
             return watches;
         }
 
+        // The packet ids each plugin may drop. Separate from the watches, because seeing a
+        // packet and being allowed to keep the server from handling it are two grants.
+        std::map<std::string, std::vector<std::int32_t>>& packet_vetoes() {
+            static std::map<std::string, std::vector<std::int32_t>> vetoes;
+            return vetoes;
+        }
+
+        // One timer a plugin asked the host for. The id is what its terila_tick export
+        // receives; an interval of zero makes it a single call, and a repeating timer keeps
+        // its interval instead of restarting from zero, so a late tick does not drift.
+        struct Timer {
+            std::int32_t id = 0;
+            std::int32_t remaining = 0;
+            std::int32_t interval = 0;
+        };
+
+        std::map<std::string, std::vector<Timer>>& plugin_timers() {
+            static std::map<std::string, std::vector<Timer>> timers;
+            return timers;
+        }
+
+        // Timer ids come from the host, never from the plugin, so one plugin cannot name a
+        // timer another one holds. The counter wraps rather than handing out zero, which is
+        // what a failed start answers.
+        std::int32_t next_timer_id() {
+            static std::int32_t last = 0;
+            if (++last <= 0) last = 1;
+            return last;
+        }
+
         std::vector<std::pair<std::string, std::string>>& registered_commands() {
             static std::vector<std::pair<std::string, std::string>> list;
             return list;
@@ -538,14 +568,26 @@ namespace terila::plugin {
         // same window its text arrives at. Answering 1 means the plugin took the line.
         constexpr const char* kChatHandler = "terila_chat";
         constexpr const char* kPacketHandler = "terila_packet";
+        constexpr const char* kTimerHandler = "terila_tick";
         // Enough for the packets a plugin realistically inspects and few enough that one
-        // plugin cannot turn every packet of every connection into a call.
+        // plugin cannot turn every packet of every connection into a call. The watch and the
+        // cancel list are bounded apart, the same way.
         constexpr std::size_t kMaxPacketWatch = 64;
+        // A plugin's own timers are few, because each one is a call on every tick it comes
+        // due and the tick loop belongs to the whole server.
+        constexpr std::size_t kMaxTimers = 16;
+        // An hour of ticks, which is longer than any plugin announcement needs and short
+        // enough that a bad count cannot overflow the countdown.
+        constexpr std::int32_t kMaxTimerTicks = 20 * 60 * 60;
         constexpr const char* kJoinHandler = "terila_join";
         constexpr const char* kLeaveHandler = "terila_leave";
         constexpr const char* kGuiClickHandler = "terila_gui_click";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;
+        // A packet gets a window of its own: the text window is sized for a chat line and most
+        // of what a client sends in play is longer than one.
+        constexpr std::uint32_t kPacketText = abi::kPacketAddress;
+        constexpr std::size_t kMaxPacketBytes = abi::kMaxPacketBytes;
 
         // The directory sits at the bottom of the guest's reserved host window, past a zero
         // page so the address the entry point receives is never read as "there is no
@@ -1365,6 +1407,110 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_packet_cancel(handle, packet_id) -> status. The plugin names one client
+        // packet id it may drop: that id is delivered like a watched one, and an answer other
+        // than zero from terila_packet keeps the server from handling it. -1 a negative id,
+        // -2 over the budget, -4 the list is already at its bound.
+        wasm_trap_t* packet_cancel(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 2 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPackets)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            const std::int32_t id = args[1].of.i32;
+            if (id < 0) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            auto& vetoed = packet_vetoes()[call->id];
+            if (std::find(vetoed.begin(), vetoed.end(), id) != vetoed.end()) {
+                results[0].of.i32 = 0;
+                return nullptr;
+            }
+            if (vetoed.size() >= kMaxPacketWatch) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            vetoed.push_back(id);
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
+        // terila_timer_start(handle, ticks, repeat) -> id. The plugin asks to be called back
+        // after that many server ticks, once or every interval; the id is what terila_tick
+        // receives and what cancels it. -1 a count outside 1..kMaxTimerTicks, -2 over the
+        // budget, -4 the plugin already holds its share of timers.
+        wasm_trap_t* timer_start(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 3 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kScheduler)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            const std::int32_t ticks = args[1].of.i32;
+            if (ticks < 1 || ticks > kMaxTimerTicks) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            auto& timers = plugin_timers()[call->id];
+            if (timers.size() >= kMaxTimers) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            const bool repeat = args[2].of.i32 > 0;
+            const std::int32_t id = next_timer_id();
+            timers.push_back(Timer{ id, ticks, repeat ? ticks : 0 });
+            results[0].of.i32 = id;
+            return nullptr;
+        }
+
+        // terila_timer_cancel(handle, id) -> status. A timer that already fired is a failed
+        // status and stops nothing, which is what a plugin that cancels from its own callback
+        // sees for a one-shot.
+        wasm_trap_t* timer_cancel(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 2 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kScheduler)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            auto& timers = plugin_timers()[call->id];
+            const auto found = std::find_if(timers.begin(), timers.end(),
+                [id = args[1].of.i32](const Timer& timer) { return timer.id == id; });
+            if (found == timers.end()) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            timers.erase(found);
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -1490,6 +1636,25 @@ namespace terila::plugin {
                 open(abi::kPackets);
                 if (!define_function(linker, "terila_packet_watch", 2, &packet_watch,
                         call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("packet.cancel")) {
+                // The same service, and the same handle when a plugin also watches; the ids it
+                // names here are the only ones whose answer can keep a packet from arriving.
+                open(abi::kPackets);
+                if (!define_function(linker, "terila_packet_cancel", 2, &packet_cancel,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("scheduler.timer")) {
+                // The clock is one service; the ids it hands back are the plugin's own timers.
+                open(abi::kScheduler);
+                if (!define_function(linker, "terila_timer_start", 3, &timer_start, call.get(),
+                        error) ||
+                    !define_function(linker, "terila_timer_cancel", 2, &timer_cancel, call.get(),
+                        error)) {
                     return false;
                 }
             }
@@ -1681,6 +1846,8 @@ namespace terila::plugin {
             }
         }
         packet_watches().erase(std::string(id));
+        packet_vetoes().erase(std::string(id));
+        plugin_timers().erase(std::string(id));
         // The store goes with the instance: a plugin that is released mid-run still keeps
         // what it wrote before it trapped out.
         close_storage(id);
@@ -1707,6 +1874,8 @@ namespace terila::plugin {
         plugins_.clear();
         registered_commands().clear();
         packet_watches().clear();
+        packet_vetoes().clear();
+        plugin_timers().clear();
         open_guis().clear();
     }
 
@@ -2046,28 +2215,42 @@ namespace terila::plugin {
 #endif
     }
 
-    void PluginHost::dispatch_packet(std::int32_t id, const std::uint8_t* data,
+    bool PluginHost::dispatch_packet(std::int32_t id, const std::uint8_t* data,
         std::size_t size) {
 #if defined(TERILA_HAVE_WASMTIME)
-        if (data == nullptr) return;
+        if (data == nullptr) return false;
         // A packet longer than the window still reaches its watchers, cut to the window,
         // because staying silent would look like the packet never arrived.
-        if (size > kMaxEventText) size = kMaxEventText;
+        if (size > kMaxPacketBytes) size = kMaxPacketBytes;
+
+        // True when the plugin named this id in one of its two lists.
+        const auto names = [id](const std::map<std::string, std::vector<std::int32_t>>& lists,
+                                const std::string& plugin_id) {
+            const auto found = lists.find(plugin_id);
+            return found != lists.end() &&
+                std::find(found->second.begin(), found->second.end(), id) != found->second.end();
+        };
+
+        struct Listener {
+            std::string id;
+            bool may_cancel = false;
+        };
 
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
-        // iterating is its own.
-        std::vector<std::string> listeners;
-        for (const auto& [plugin_id, ids] : packet_watches()) {
-            if (std::find(ids.begin(), ids.end(), id) == ids.end()) continue;
-            const bool live = std::any_of(plugins_.begin(), plugins_.end(),
-                [&plugin_id](const Plugin& plugin) {
-                    return plugin.enabled && plugin.manifest.id == plugin_id;
-                });
-            if (live) listeners.push_back(plugin_id);
+        // iterating is its own. Naming an id to cancel is also naming it to see, so a plugin
+        // appears once with the answer that counts.
+        std::vector<Listener> listeners;
+        for (const Plugin& plugin : plugins_) {
+            if (!plugin.enabled) continue;
+            const bool watching = names(packet_watches(), plugin.manifest.id);
+            const bool cancelling = names(packet_vetoes(), plugin.manifest.id);
+            if (watching || cancelling) {
+                listeners.push_back(Listener{ plugin.manifest.id, cancelling });
+            }
         }
 
-        for (const std::string& plugin_id : listeners) {
-            const auto found = slots().find(plugin_id);
+        for (const Listener& listener : listeners) {
+            const auto found = slots().find(listener.id);
             if (found == slots().end()) continue;
             Slot& slot = found->second;
             // The same per-plugin window every host call draws from, so a flood of packets
@@ -2077,14 +2260,14 @@ namespace terila::plugin {
             std::uint8_t* memory = nullptr;
             std::size_t memory_size = 0;
             if (!guest_memory(context, slot.instance, memory, memory_size)) continue;
-            if (static_cast<std::size_t>(kEventText) + size > memory_size) continue;
-            if (size > 0) std::memcpy(memory + kEventText, data, size);
+            if (static_cast<std::size_t>(kPacketText) + size > memory_size) continue;
+            if (size > 0) std::memcpy(memory + kPacketText, data, size);
 
             wasmtime_val_t args[3]{};
             args[0].kind = WASMTIME_I32;
             args[0].of.i32 = id;
             args[1].kind = WASMTIME_I32;
-            args[1].of.i32 = static_cast<std::int32_t>(kEventText);
+            args[1].of.i32 = static_cast<std::int32_t>(kPacketText);
             args[2].kind = WASMTIME_I32;
             args[2].of.i32 = static_cast<std::int32_t>(size);
 
@@ -2094,13 +2277,83 @@ namespace terila::plugin {
             if (!call_function(context, slot.instance, kPacketHandler, args, 3, result, error)) {
                 // A plugin without the export simply does not handle the packet; a trap counts
                 // as it does for any other call into the plugin.
-                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(plugin_id, slot.traps);
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(listener.id, slot.traps);
+                continue;
+            }
+            // Only a plugin that named the id to cancel holds that answer. A watcher's return
+            // value says nothing about the packet, so it can never drop one by accident.
+            if (result != 0 && listener.may_cancel) {
+                LOG_TRACE(Plugin, "{} cancelled client packet {}", listener.id, id);
+                return true;
             }
         }
+        return false;
 #else
         (void)id;
         (void)data;
         (void)size;
+        return false;
+#endif
+    }
+
+    void PluginHost::tick() {
+#if defined(TERILA_HAVE_WASMTIME)
+        struct Due {
+            std::string plugin;
+            std::int32_t timer = 0;
+            bool repeating = false;
+        };
+
+        // The countdowns move first, so a callback that cancels a repeating timer which was
+        // already due still stops that call, and a timer started from a callback is not run in
+        // the tick that started it.
+        std::vector<Due> due;
+        for (auto& [plugin_id, timers] : plugin_timers()) {
+            for (auto it = timers.begin(); it != timers.end();) {
+                if (it->remaining > 0) --it->remaining;
+                if (it->remaining > 0) {
+                    ++it;
+                    continue;
+                }
+                due.push_back(Due{ plugin_id, it->id, it->interval > 0 });
+                if (it->interval > 0) {
+                    it->remaining += it->interval;
+                    ++it;
+                }
+                else {
+                    it = timers.erase(it);
+                }
+            }
+        }
+
+        for (const Due& entry : due) {
+            const auto found = slots().find(entry.plugin);
+            if (found == slots().end()) continue;
+            if (entry.repeating) {
+                const auto list = plugin_timers().find(entry.plugin);
+                const bool live = list != plugin_timers().end() &&
+                    std::any_of(list->second.begin(), list->second.end(),
+                        [&entry](const Timer& timer) { return timer.id == entry.timer; });
+                if (!live) continue;
+            }
+            Slot& slot = found->second;
+            wasmtime_context_t* context = wasm().store_context(slot.store);
+
+            wasmtime_val_t args[1]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = entry.timer;
+
+            set_fuel(context, slot.fuel);
+            std::int32_t result = 0;
+            std::string error;
+            if (!call_function(context, slot.instance, kTimerHandler, args, 1, result, error)) {
+                // A module without the export never asked to hear about timers; a trap counts
+                // as it does for any other call into the plugin.
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) {
+                    disable(entry.plugin, slot.traps);
+                }
+            }
+        }
 #endif
     }
 

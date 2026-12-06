@@ -241,9 +241,55 @@ namespace terila::sdk {
             return Status{ terila_packet_watch(service_.handle, packet_id) };
         }
 
+        // Names one client packet id the plugin may drop. The id is delivered like a watched
+        // one, and answering anything but zero from `terila_packet` keeps the server from
+        // handling that packet. An id that was only watched is seen and still handled.
+        [[nodiscard]] Status cancel(std::int32_t packet_id) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_packet_cancel(service_.handle, packet_id) };
+        }
+
         [[nodiscard]] constexpr Service service() const noexcept { return service_; }
 
     private:
+        Service service_;
+    };
+
+    // The host's clock. A plugin asks to be called back after a number of server ticks, once
+    // or over and over, and the host calls its `terila_tick` export with the id it was given,
+    // so a timer is a number the plugin holds rather than a thread it started.
+    class Scheduler {
+    public:
+        constexpr Scheduler() = default;
+        explicit constexpr Scheduler(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // One call after `ticks`, a twentieth of a second each. A count below one is refused
+        // rather than rounded up to the next tick.
+        [[nodiscard]] Status after(std::int32_t ticks, std::int32_t& id) const {
+            return start(ticks, false, id);
+        }
+
+        // One call every `ticks` until the timer is cancelled, the first after that many.
+        [[nodiscard]] Status every(std::int32_t ticks, std::int32_t& id) const {
+            return start(ticks, true, id);
+        }
+
+        // Stops a timer the host gave out. A number this plugin never received is a failed
+        // status and stops nothing.
+        [[nodiscard]] Status cancel(std::int32_t id) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_timer_cancel(service_.handle, id) };
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        [[nodiscard]] Status start(std::int32_t ticks, bool repeat, std::int32_t& id) const {
+            if (!service_) return Status::skipped();
+            id = terila_timer_start(service_.handle, ticks, repeat ? 1 : 0);
+            return Status{ id > 0 ? 0 : id };
+        }
+
         Service service_;
     };
 

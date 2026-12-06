@@ -15,7 +15,7 @@
 
 namespace terila::plugin {
 
-    inline constexpr std::array<std::string_view, 14> kCapabilities{
+    inline constexpr std::array<std::string_view, 15> kCapabilities{
         "log.write",
         "chat.send",
         "chat.receive",
@@ -30,6 +30,7 @@ namespace terila::plugin {
         "world.write",
         "packet.read",
         "packet.cancel",
+        "scheduler.timer",
     };
 
     inline bool is_known_capability(std::string_view name) noexcept {

@@ -88,6 +88,16 @@ extern "C" {
     TERILA_IMPORT("terila_packet_watch")
     std::int32_t terila_packet_watch(std::uint32_t packets_handle, std::int32_t packet_id);
 
+    TERILA_IMPORT("terila_packet_cancel")
+    std::int32_t terila_packet_cancel(std::uint32_t packets_handle, std::int32_t packet_id);
+
+    TERILA_IMPORT("terila_timer_start")
+    std::int32_t terila_timer_start(std::uint32_t scheduler_handle, std::int32_t ticks,
+        std::int32_t repeat);
+
+    TERILA_IMPORT("terila_timer_cancel")
+    std::int32_t terila_timer_cancel(std::uint32_t scheduler_handle, std::int32_t timer);
+
     TERILA_IMPORT("terila_world_set_block")
     std::int32_t terila_world_set_block(std::uint32_t world_handle, std::int32_t dimension,
         std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t state);
