@@ -184,6 +184,10 @@ namespace terila::server {
         });
     }
 
+    void PluginRuntime::tick() {
+        plugin::PluginHost::instance().tick();
+    }
+
     void PluginRuntime::unload() {
         plugin::PluginHost::instance().unload_all();
     }

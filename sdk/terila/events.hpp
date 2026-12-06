@@ -62,6 +62,12 @@ namespace terila::sdk {
     //   extern "C" std::int32_t terila_join(std::int32_t entity);
     //   extern "C" std::int32_t terila_leave(std::int32_t entity);
     //
+    // A timer that came due, granted as scheduler.timer. The argument is the id the scheduler
+    // service gave out, so one export serves every timer the plugin holds. It is called on the
+    // server's tick thread, after the clock moved, and its return value is ignored.
+    //
+    //   extern "C" std::int32_t terila_tick(std::int32_t timer);
+    //
     // A click on a window the plugin opened, for gui.open:
     //   extern "C" std::int32_t terila_gui_click(std::int32_t gui, std::int32_t slot,
     //       std::int32_t button);
