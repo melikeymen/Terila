@@ -118,6 +118,15 @@ namespace terila::world {
             return terrain_.biome_at(x, z);
         }
 
+        // The registry id of a column's biome, which is what a plugin reads; a flat world has
+        // the one biome its spec names.
+        int biome_registry_id_at(std::int32_t x, std::int32_t z) const {
+            if (type_ == WorldType::Flat) {
+                return biome_(spec_.biome).value_or(-1);
+            }
+            return terrain_.biome_registry_id_at(x, z);
+        }
+
         struct SpawnPoint {
             std::int32_t x = 8;
             std::int32_t z = 8;

@@ -11,6 +11,10 @@ namespace terila::network {
     class PlayerHub;
 }
 
+namespace terila::world {
+    class BlockWorld;
+}
+
 namespace terila::server {
 
     class PluginRuntime {
@@ -21,7 +25,7 @@ namespace terila::server {
 
         // The hub has to outlive the plugins: unload() runs before it is destroyed, and the
         // callbacks installed here are only valid while it is alive.
-        void attach(terila::network::PlayerHub& hub);
+        void attach(terila::network::PlayerHub& hub, terila::world::BlockWorld& world);
 
         void unload();
     };

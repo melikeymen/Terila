@@ -74,4 +74,14 @@ namespace terila::plugin {
     using PlayerTeleport = std::function<bool(std::int32_t entity, double x, double y, double z,
         double yaw, double pitch)>;
 
+    // The server's answer to "what is at this cell": the edits on top of the generated world,
+    // which is what a player standing there sees. A position no dimension holds answers
+    // nothing, so a read outside the world is a refusal rather than a zero.
+    struct WorldSource {
+        std::function<bool(std::int32_t dimension, std::int32_t x, std::int32_t y,
+            std::int32_t z, std::uint32_t& state)> state;
+        std::function<bool(std::int32_t dimension, std::int32_t x, std::int32_t z,
+            std::uint32_t& biome)> biome;
+    };
+
 } // namespace terila::plugin

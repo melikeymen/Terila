@@ -88,6 +88,10 @@ namespace terila::plugin {
         // host function answer "unavailable" instead of moving anyone.
         void set_player_teleport(PlayerTeleport sink);
 
+        // The server's view of a block or a biome, for world.read. A missing source makes both
+        // world functions answer "unavailable" instead of inventing air.
+        void set_world_source(WorldSource source);
+
         const std::vector<Plugin>& plugins() const noexcept { return plugins_; }
 
         // The command names the enabled plugins registered, in load order and without

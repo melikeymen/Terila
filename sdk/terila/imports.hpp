@@ -77,6 +77,14 @@ extern "C" {
     std::int32_t terila_storage_delete(std::uint32_t storage_handle,
         terila::sdk::Pointer key, std::uint32_t key_len);
 
+    TERILA_IMPORT("terila_world_block_at")
+    std::int32_t terila_world_block_at(std::uint32_t world_handle, std::int32_t dimension,
+        std::int32_t x, std::int32_t y, std::int32_t z, terila::sdk::Pointer out_state);
+
+    TERILA_IMPORT("terila_world_biome_at")
+    std::int32_t terila_world_biome_at(std::uint32_t world_handle, std::int32_t dimension,
+        std::int32_t x, std::int32_t z, terila::sdk::Pointer out_biome);
+
 }
 
 #undef TERILA_IMPORT

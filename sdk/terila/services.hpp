@@ -180,6 +180,43 @@ namespace terila::sdk {
         Service service_;
     };
 
+    // What the world holds at one cell. Read-only: the generated world and the edits on top of
+    // it, exactly what a player standing there sees, and nothing a plugin can change.
+    class World {
+    public:
+        constexpr World() = default;
+        explicit constexpr World(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        // The block state id at a cell, or nothing when the position is outside the world. The
+        // dimension is the number the players service reports: 0 overworld, 1 nether, 2 end.
+        [[nodiscard]] std::optional<std::uint32_t> block_at(std::int32_t dimension,
+            std::int32_t x, std::int32_t y, std::int32_t z) const {
+            if (!service_) return std::nullopt;
+            std::uint32_t state = 0;
+            const std::int32_t status = terila_world_block_at(service_.handle, dimension, x, y,
+                z, reinterpret_cast<Pointer>(&state));
+            if (status != 0) return std::nullopt;
+            return state;
+        }
+
+        // The biome the column belongs to, as the registry id the client knows. A biome is a
+        // property of a column, so there is no height.
+        [[nodiscard]] std::optional<std::uint32_t> biome_at(std::int32_t dimension,
+            std::int32_t x, std::int32_t z) const {
+            if (!service_) return std::nullopt;
+            std::uint32_t biome = 0;
+            const std::int32_t status = terila_world_biome_at(service_.handle, dimension, x, z,
+                reinterpret_cast<Pointer>(&biome));
+            if (status != 0) return std::nullopt;
+            return biome;
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
     // A small store of the plugin's own. The host keeps it under the plugin id, so the plugin
     // never sees a path and one plugin's keys can never reach another's data.
     class Storage {

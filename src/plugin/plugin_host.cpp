@@ -94,6 +94,13 @@ namespace terila::plugin {
             return sink;
         }
 
+        // The world a plugin reads: the generated columns with the edits on top of them, which
+        // only the server can answer.
+        WorldSource& world_source() {
+            static WorldSource source;
+            return source;
+        }
+
         // And the window a plugin draws for a player: the connection that owns that player
         // shows it and reports every click back through the same path.
         GuiOpen& gui_open_sink() {
@@ -135,7 +142,6 @@ namespace terila::plugin {
         struct StorageStore {
             std::filesystem::path path;
             std::map<std::string, std::string> entries;
-            std::size_t total = 0;
             bool dirty = false;
         };
 
@@ -212,7 +218,6 @@ namespace terila::plugin {
             LOG_WARN(Plugin, "{}: its store at {} is not readable and was set aside as {}", id,
                 store.path.string(), aside);
             store.entries.clear();
-            store.total = 0;
             store.dirty = false;
         }
 
@@ -266,7 +271,6 @@ namespace terila::plugin {
                 return;
             }
             store.entries = std::move(entries);
-            store.total = total;
             store.dirty = false;
         }
 
@@ -1138,14 +1142,16 @@ namespace terila::plugin {
                 results[0].of.i32 = -3;
                 return nullptr;
             }
-            std::size_t total = store->second.total;
-            const auto existing = store->second.entries.find(key);
-            if (existing != store->second.entries.end()) total -= existing->second.size();
-            if (total + value.size() > abi::kMaxStorageTotal) {
+            // The store is small enough that the size it would have is cheaper to count
+            // than a running total that every path has to remember to keep right.
+            std::size_t total = value.size();
+            for (const auto& [existing_key, existing_value] : store->second.entries) {
+                if (existing_key != key) total += existing_value.size();
+            }
+            if (total > abi::kMaxStorageTotal) {
                 results[0].of.i32 = -4;
                 return nullptr;
             }
-            store->second.total = total + value.size();
             store->second.entries[key] = std::move(value);
             store->second.dirty = true;
             flush_dirty_storage();
@@ -1187,10 +1193,82 @@ namespace terila::plugin {
                 results[0].of.i32 = -4;
                 return nullptr;
             }
-            store->second.total -= entry->second.size();
             store->second.entries.erase(entry);
             store->second.dirty = true;
             flush_dirty_storage();
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
+        // terila_world_block_at(handle, dimension, x, y, z, out) -> status. The source answers
+        // the state a player standing in that cell would see, edits included. -1 a position no
+        // dimension holds, -2 over the budget, -3 no world source, -5 a buffer outside the
+        // guest's memory.
+        wasm_trap_t* world_block_at(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 6 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kWorld)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!world_source().state) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            std::uint8_t* out = guest_buffer(caller, args[5].of.i32, 4);
+            if (out == nullptr) {
+                results[0].of.i32 = -5;
+                return nullptr;
+            }
+            std::uint32_t state = 0;
+            if (!world_source().state(args[1].of.i32, args[2].of.i32, args[3].of.i32,
+                    args[4].of.i32, state)) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            put_u32(out, state);
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
+        // terila_world_biome_at(handle, dimension, x, z, out) -> status. A biome belongs to a
+        // column, so there is no height; the same three statuses as the block read apply.
+        wasm_trap_t* world_biome_at(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 5 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kWorld)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!world_source().biome) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            std::uint8_t* out = guest_buffer(caller, args[4].of.i32, 4);
+            if (out == nullptr) {
+                results[0].of.i32 = -5;
+                return nullptr;
+            }
+            std::uint32_t biome = 0;
+            if (!world_source().biome(args[1].of.i32, args[2].of.i32, args[3].of.i32, biome)) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            put_u32(out, biome);
             results[0].of.i32 = 0;
             return nullptr;
         }
@@ -1315,6 +1393,16 @@ namespace terila::plugin {
                     return false;
                 }
             }
+            if (holds("world.read")) {
+                // Reading the world is one service, shared by the block and the biome read.
+                open(abi::kWorld);
+                if (!define_function(linker, "terila_world_block_at", 6, &world_block_at,
+                        call.get(), error) ||
+                    !define_function(linker, "terila_world_biome_at", 5, &world_biome_at,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
             if (holds("storage.kv")) {
                 // The store is the plugin's own file, named by the id the host already trusts;
                 // the handle is what a call must name before any key is touched.
@@ -1413,6 +1501,10 @@ namespace terila::plugin {
 
     void PluginHost::set_chat_sink(std::function<bool(std::int32_t, std::string_view)> sink) {
         chat_sink() = std::move(sink);
+    }
+
+    void PluginHost::set_world_source(WorldSource source) {
+        world_source() = std::move(source);
     }
 
     void PluginHost::set_player_source(PlayerSource source) {

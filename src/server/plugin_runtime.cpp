@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -12,6 +14,8 @@
 #include "log/logger.hpp"
 #include "network/player_hub.hpp"
 #include "plugin/plugin_host.hpp"
+#include "world/block_world.hpp"
+#include "world/world_context.hpp"
 
 namespace terila::server {
 
@@ -34,7 +38,8 @@ namespace terila::server {
         }
     }
 
-    void PluginRuntime::attach(terila::network::PlayerHub& hub) {
+    void PluginRuntime::attach(terila::network::PlayerHub& hub,
+        terila::world::BlockWorld& world) {
         auto& host = plugin::PluginHost::instance();
 
         // The host asks by index, so the answer needs a stable order: ascending entity id.
@@ -116,6 +121,39 @@ namespace terila::server {
         hub.set_player_event_hook([&host](std::int32_t entity, bool joined) {
             host.dispatch_player_event(entity, joined);
         });
+
+        // A plugin reads what a player standing in that cell sees: the generated block with
+        // the edits the server holds on top of it. A dimension, a height or an x/z past the
+        // world's edge answers nothing, so a read outside the world is a refusal.
+        const auto kind_of = [](std::int32_t dimension) -> std::optional<world::DimensionKind> {
+            if (dimension < 0 || dimension >= world::kDimensionCount) return std::nullopt;
+            return static_cast<world::DimensionKind>(dimension);
+        };
+        host.set_world_source(
+            { [&world, kind_of](std::int32_t dimension, std::int32_t x, std::int32_t y,
+                  std::int32_t z, std::uint32_t& state) {
+                const auto kind = kind_of(dimension);
+                if (!kind || std::abs(x) > 30000000 || std::abs(z) > 30000000) return false;
+                const auto& generator = world::WorldContext::shared().generator(*kind);
+                if (y < generator.min_y() ||
+                    y >= generator.min_y() + generator.section_count() * 16) {
+                    return false;
+                }
+                const std::int32_t generated = generator.state_at(x, y, z);
+                state = static_cast<std::uint32_t>(
+                    world.get(world::BlockPos{ x, y, z }, generated, *kind));
+                return true;
+            },
+            [kind_of](std::int32_t dimension, std::int32_t x, std::int32_t z,
+                std::uint32_t& biome) {
+                const auto kind = kind_of(dimension);
+                if (!kind || std::abs(x) > 30000000 || std::abs(z) > 30000000) return false;
+                const int id = world::WorldContext::shared().generator(*kind)
+                    .biome_registry_id_at(x, z);
+                if (id < 0) return false;
+                biome = static_cast<std::uint32_t>(id);
+                return true;
+            } });
 
         // A plugin's chat.send leaves through the server's own system-chat packet, so it
         // reaches exactly the players a server message reaches.

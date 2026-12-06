@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can read the world: `world.read` opens a `world` service whose `block_at`
+  answers the state id a player standing in that cell sees, edits included, and whose
+  `biome_at` answers the column's biome registry id. Both take the dimension the players
+  service reports, and a dimension, a height or an x/z the world does not hold answers
+  nothing instead of a zero that would read as air
 - A plugin can keep a store of its own across restarts: `storage.kv` opens a `storage`
   service whose `set`, `get` and `erase` work on keys the host scopes to the plugin id, so one
   plugin's data never answers another's. The host keeps it in `plugins-data/<id>/kv.bin`, writes

@@ -73,6 +73,15 @@ namespace {
         std::string value;
     };
 
+    struct WorldCall {
+        std::uint32_t handle = 0;
+        std::int32_t dimension = 0;
+        std::int32_t x = 0;
+        std::int32_t y = 0;
+        std::int32_t z = 0;
+    };
+
+    std::vector<WorldCall> world_calls;
     std::vector<LogCall> log_calls;
     std::vector<CommandCall> command_calls;
     std::vector<ChatCall> chat_calls;
@@ -94,7 +103,7 @@ namespace {
             header->magic = terila::sdk::abi::kContextMagic;
             header->abi_version = terila::sdk::abi::kAbiVersion;
             header->flags = terila::sdk::abi::kFlagTrustLocal;
-            header->api_count = 6;
+            header->api_count = 7;
             auto* entries = reinterpret_cast<ApiEntry*>(header + 1);
             entries[0] = ApiEntry{ terila::sdk::abi::kLog, 1, 7 };
             entries[1] = ApiEntry{ terila::sdk::abi::kChat, 1, 9 };
@@ -102,6 +111,7 @@ namespace {
             entries[3] = ApiEntry{ terila::sdk::abi::kCommands, 1, 13 };
             entries[4] = ApiEntry{ terila::sdk::abi::kGui, 1, 0 };
             entries[5] = ApiEntry{ terila::sdk::abi::kStorage, 1, 0 };
+            entries[6] = ApiEntry{ terila::sdk::abi::kWorld, 1, 0 };
         }
 
         terila::sdk::Context context() const {
@@ -115,7 +125,7 @@ namespace {
 
     private:
         static std::size_t size() {
-            return sizeof(ContextHeader) + 6 * sizeof(ApiEntry);
+            return sizeof(ContextHeader) + 7 * sizeof(ApiEntry);
         }
 
         std::vector<std::byte> bytes_;
@@ -131,6 +141,7 @@ namespace {
             kick_calls.clear();
             gui_calls.clear();
             storage_calls.clear();
+            world_calls.clear();
             storage_values.clear();
             gui_next_id = 7;
             players.clear();
@@ -244,6 +255,32 @@ extern "C" std::int32_t terila_storage_delete(std::uint32_t storage_handle, Poin
     call.handle = storage_handle;
     call.key = text_at(key, key_len);
     storage_calls.push_back(call);
+    return 0;
+}
+
+extern "C" std::int32_t terila_world_block_at(std::uint32_t world_handle,
+    std::int32_t dimension, std::int32_t x, std::int32_t y, std::int32_t z,
+    Pointer out_state) {
+    WorldCall call;
+    call.handle = world_handle;
+    call.dimension = dimension;
+    call.x = x;
+    call.y = y;
+    call.z = z;
+    world_calls.push_back(call);
+    *reinterpret_cast<std::uint32_t*>(out_state) = 42;
+    return 0;
+}
+
+extern "C" std::int32_t terila_world_biome_at(std::uint32_t world_handle,
+    std::int32_t dimension, std::int32_t x, std::int32_t z, Pointer out_biome) {
+    WorldCall call;
+    call.handle = world_handle;
+    call.dimension = dimension;
+    call.x = x;
+    call.z = z;
+    world_calls.push_back(call);
+    *reinterpret_cast<std::uint32_t*>(out_biome) = 7;
     return 0;
 }
 
@@ -527,6 +564,39 @@ TEST_F(SdkTest, StorageWithoutTheGrantNeverCallsTheHost) {
     EXPECT_FALSE(erased.service_present());
     EXPECT_EQ(read, terila::sdk::kStatusMissingService);
     EXPECT_TRUE(storage_calls.empty());
+}
+
+TEST_F(SdkTest, AWorldReadAnswersTheBlockAndTheBiome) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[6].handle = 41;
+
+    const terila::sdk::Context ctx = directory.context();
+    const auto block = ctx.world.block_at(0, 5, 64, 7);
+    const auto biome = ctx.world.biome_at(1, 5, 7);
+
+    ASSERT_TRUE(block.has_value());
+    EXPECT_EQ(*block, 42u);
+    ASSERT_TRUE(biome.has_value());
+    EXPECT_EQ(*biome, 7u);
+    ASSERT_EQ(world_calls.size(), 2u);
+    EXPECT_EQ(world_calls[0].handle, 41u);
+    EXPECT_EQ(world_calls[0].dimension, 0);
+    EXPECT_EQ(world_calls[0].x, 5);
+    EXPECT_EQ(world_calls[0].y, 64);
+    EXPECT_EQ(world_calls[0].z, 7);
+    EXPECT_EQ(world_calls[1].dimension, 1);
+    EXPECT_EQ(world_calls[1].x, 5);
+    EXPECT_EQ(world_calls[1].z, 7);
+}
+
+TEST_F(SdkTest, WorldWithoutTheGrantAnswersNothing) {
+    const GuestDirectory directory;
+    const terila::sdk::Context ctx = directory.context();
+
+    EXPECT_FALSE(ctx.world.block_at(0, 0, 64, 0).has_value());
+    EXPECT_FALSE(ctx.world.biome_at(0, 0, 0).has_value());
+    EXPECT_TRUE(world_calls.empty());
 }
 
 TEST_F(SdkTest, StatusSeparatesAHostFailureFromAMissingGrant) {
