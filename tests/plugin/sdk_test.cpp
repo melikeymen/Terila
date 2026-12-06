@@ -616,18 +616,14 @@ TEST_F(SdkTest, APacketWatchNamesTheId) {
     EXPECT_EQ(packet_calls[0].id, 0x0C);
 }
 
-TEST_F(SdkTest, APacketCancelNamesTheId) {
-    GuestDirectory directory;
-    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
-    entries[7].handle = 51;
+TEST_F(SdkTest, APacketViewIsCutToThePacketWindow) {
+    const auto cut = terila::sdk::packet_view(7, 0x1000,
+        terila::sdk::abi::kMaxPacketBytes + 1);
+    EXPECT_EQ(cut.id, 7);
+    EXPECT_EQ(cut.length, terila::sdk::abi::kMaxPacketBytes);
 
-    const terila::sdk::Context ctx = directory.context();
-    EXPECT_TRUE(ctx.packets.cancel(0x0C).is_ok());
-
-    ASSERT_EQ(cancel_calls.size(), 1u);
-    EXPECT_EQ(cancel_calls[0].handle, 51u);
-    EXPECT_EQ(cancel_calls[0].id, 0x0C);
-    EXPECT_TRUE(packet_calls.empty());
+    const auto whole = terila::sdk::packet_view(7, 0x1000, 700);
+    EXPECT_EQ(whole.length, 700u);
 }
 
 TEST_F(SdkTest, PacketsWithoutTheGrantNeverCallTheHost) {

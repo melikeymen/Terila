@@ -2399,6 +2399,12 @@ TEST(PluginHostRuntime, APacketWatchReceivesOnlyTheWatchedId) {
     host.dispatch_packet(4, payload, 2);
     ASSERT_TRUE(host.call("peek", "count", 0, 0, result, error)) << error;
     EXPECT_EQ(result, 1);
+
+    // A play-sized packet arrives whole instead of cut to the chat window.
+    const std::vector<std::uint8_t> large(700, 0x5A);
+    host.dispatch_packet(3, large.data(), large.size());
+    ASSERT_TRUE(host.call("peek", "last_length", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 700);
     host.unload_all();
 }
 

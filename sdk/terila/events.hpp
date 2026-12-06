@@ -32,9 +32,9 @@ namespace terila::sdk {
     //   extern "C" std::int32_t terila_chat(std::int32_t sender, std::uint32_t text,
     //       std::uint32_t length);
 
-    // One client packet the plugin asked to see. The payload lives in the host's event window
+    // One client packet the plugin asked to see. The payload lives in the host's packet window
     // for the call that delivers it, and a packet longer than the window arrives cut to
-    // abi::kMaxEventText bytes; length is what the host actually copied.
+    // abi::kMaxPacketBytes bytes; length is what the host actually copied.
     struct PacketView {
         std::int32_t id = 0;
         std::uint32_t length = 0;
@@ -43,7 +43,7 @@ namespace terila::sdk {
 
     [[nodiscard]] inline PacketView packet_view(std::int32_t id, std::uint32_t address,
         std::uint32_t length) noexcept {
-        if (length > abi::kMaxEventText) length = abi::kMaxEventText;
+        if (length > abi::kMaxPacketBytes) length = abi::kMaxPacketBytes;
         return PacketView{ id, length, reinterpret_cast<const std::uint8_t*>(
             static_cast<std::uintptr_t>(address)) };
     }

@@ -82,6 +82,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A client packet reaches a plugin whole: its payload is copied into a window of its own —
+  8 KiB at `kPacketAddress` — instead of the 512-byte window a chat line uses, so a play
+  packet that writes a sign or edits a book is no longer cut in half before the plugin can
+  read it. The chat window keeps its size, and a packet longer than the new one is still
+  delivered cut rather than dropped
 - The plugin import names carry their service: `log_write`, `chat_send`, `player_count` and
   `player_read` became `terila_*` functions whose first argument is the handle the host
   handed out, and the lifecycle export `on_load(api_version, memory_pages)` became
