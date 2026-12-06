@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- A plugin can stop a client packet: `packet.cancel` gives the `packets` service a
+  `Packets::cancel` that names an id the plugin may drop, and an answer other than zero from
+  its `terila_packet` export keeps the server from handling that packet. A named id is
+  delivered like a watched one, the first plugin that answers stops the delivery, and a
+  plugin without the grant cannot link the import at all, so watching alone never drops a
+  packet by accident
 - A plugin can see a client packet: `packet.read` opens a `packets` service whose
   `watch` names the packet ids the plugin cares about, and the host calls its
   `terila_packet` export with one of them before the server handles it. The payload is

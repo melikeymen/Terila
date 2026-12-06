@@ -57,18 +57,17 @@ namespace terila::network {
         using Damager = std::function<bool(float amount, const std::string& cause)>;
 
         // A client packet, handed on before the server acts on it, for the plugins that asked
-        // to see that id. The hub only knows that somebody is watching packets.
-        using PacketHook = std::function<void(std::int32_t packet_id,
+        // to see that id. The hub only knows that somebody is watching packets, and whether
+        // one of them asked for the packet to be dropped.
+        using PacketHook = std::function<bool(std::int32_t packet_id,
             const std::uint8_t* data, std::size_t size)>;
 
         void set_packet_hook(PacketHook hook) { packet_hook_ = std::move(hook); }
 
-        void packet_seen(std::int32_t packet_id, const std::uint8_t* data,
+        bool packet_seen(std::int32_t packet_id, const std::uint8_t* data,
             std::size_t size) const
         {
-            if (packet_hook_) {
-                packet_hook_(packet_id, data, size);
-            }
+            return packet_hook_ && packet_hook_(packet_id, data, size);
         }
 
         // A plugin's world write lands on the connection that holds the world, the way a

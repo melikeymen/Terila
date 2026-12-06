@@ -88,6 +88,7 @@ namespace {
     };
 
     std::vector<PacketCall> packet_calls;
+    std::vector<PacketCall> cancel_calls;
     std::vector<WorldCall> world_calls;
     std::vector<LogCall> log_calls;
     std::vector<CommandCall> command_calls;
@@ -151,6 +152,7 @@ namespace {
             storage_calls.clear();
             world_calls.clear();
             packet_calls.clear();
+            cancel_calls.clear();
             storage_values.clear();
             gui_next_id = 7;
             players.clear();
@@ -270,6 +272,12 @@ extern "C" std::int32_t terila_storage_delete(std::uint32_t storage_handle, Poin
 extern "C" std::int32_t terila_packet_watch(std::uint32_t packets_handle,
     std::int32_t packet_id) {
     packet_calls.push_back(PacketCall{ packets_handle, packet_id });
+    return 0;
+}
+
+extern "C" std::int32_t terila_packet_cancel(std::uint32_t packets_handle,
+    std::int32_t packet_id) {
+    cancel_calls.push_back(PacketCall{ packets_handle, packet_id });
     return 0;
 }
 
@@ -608,13 +616,30 @@ TEST_F(SdkTest, APacketWatchNamesTheId) {
     EXPECT_EQ(packet_calls[0].id, 0x0C);
 }
 
+TEST_F(SdkTest, APacketCancelNamesTheId) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[7].handle = 51;
+
+    const terila::sdk::Context ctx = directory.context();
+    EXPECT_TRUE(ctx.packets.cancel(0x0C).is_ok());
+
+    ASSERT_EQ(cancel_calls.size(), 1u);
+    EXPECT_EQ(cancel_calls[0].handle, 51u);
+    EXPECT_EQ(cancel_calls[0].id, 0x0C);
+    EXPECT_TRUE(packet_calls.empty());
+}
+
 TEST_F(SdkTest, PacketsWithoutTheGrantNeverCallTheHost) {
     const terila::sdk::Context ctx{ nullptr };
     const terila::sdk::Status status = ctx.packets.watch(0x0C);
+    const terila::sdk::Status cancel = ctx.packets.cancel(0x0C);
 
     EXPECT_FALSE(status.is_ok());
     EXPECT_FALSE(status.service_present());
+    EXPECT_FALSE(cancel.is_ok());
     EXPECT_TRUE(packet_calls.empty());
+    EXPECT_TRUE(cancel_calls.empty());
 }
 
 TEST_F(SdkTest, AWorldReadAnswersTheBlockAndTheBiome) {

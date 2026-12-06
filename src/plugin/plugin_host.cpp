@@ -316,6 +316,13 @@ namespace terila::plugin {
             return watches;
         }
 
+        // The packet ids each plugin may drop. Separate from the watches, because seeing a
+        // packet and being allowed to keep the server from handling it are two grants.
+        std::map<std::string, std::vector<std::int32_t>>& packet_vetoes() {
+            static std::map<std::string, std::vector<std::int32_t>> vetoes;
+            return vetoes;
+        }
+
         std::vector<std::pair<std::string, std::string>>& registered_commands() {
             static std::vector<std::pair<std::string, std::string>> list;
             return list;
@@ -539,7 +546,8 @@ namespace terila::plugin {
         constexpr const char* kChatHandler = "terila_chat";
         constexpr const char* kPacketHandler = "terila_packet";
         // Enough for the packets a plugin realistically inspects and few enough that one
-        // plugin cannot turn every packet of every connection into a call.
+        // plugin cannot turn every packet of every connection into a call. The watch and the
+        // cancel list are bounded apart, the same way.
         constexpr std::size_t kMaxPacketWatch = 64;
         constexpr const char* kJoinHandler = "terila_join";
         constexpr const char* kLeaveHandler = "terila_leave";
@@ -1365,6 +1373,44 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_packet_cancel(handle, packet_id) -> status. The plugin names one client
+        // packet id it may drop: that id is delivered like a watched one, and an answer other
+        // than zero from terila_packet keeps the server from handling it. -1 a negative id,
+        // -2 over the budget, -4 the list is already at its bound.
+        wasm_trap_t* packet_cancel(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 2 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kPackets)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            const std::int32_t id = args[1].of.i32;
+            if (id < 0) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            auto& vetoed = packet_vetoes()[call->id];
+            if (std::find(vetoed.begin(), vetoed.end(), id) != vetoed.end()) {
+                results[0].of.i32 = 0;
+                return nullptr;
+            }
+            if (vetoed.size() >= kMaxPacketWatch) {
+                results[0].of.i32 = -4;
+                return nullptr;
+            }
+            vetoed.push_back(id);
+            results[0].of.i32 = 0;
+            return nullptr;
+        }
+
         // The only function shape the host serves: i32 parameters in, one i32 status out.
         wasm_functype_t* i32_function(std::size_t parameters) {
             std::vector<wasm_valtype_t*> params(parameters);
@@ -1489,6 +1535,15 @@ namespace terila::plugin {
                 // Watching is one service: the ids are the plugin's whole subscription.
                 open(abi::kPackets);
                 if (!define_function(linker, "terila_packet_watch", 2, &packet_watch,
+                        call.get(), error)) {
+                    return false;
+                }
+            }
+            if (holds("packet.cancel")) {
+                // The same service, and the same handle when a plugin also watches; the ids it
+                // names here are the only ones whose answer can keep a packet from arriving.
+                open(abi::kPackets);
+                if (!define_function(linker, "terila_packet_cancel", 2, &packet_cancel,
                         call.get(), error)) {
                     return false;
                 }
@@ -1681,6 +1736,7 @@ namespace terila::plugin {
             }
         }
         packet_watches().erase(std::string(id));
+        packet_vetoes().erase(std::string(id));
         // The store goes with the instance: a plugin that is released mid-run still keeps
         // what it wrote before it trapped out.
         close_storage(id);
@@ -1707,6 +1763,7 @@ namespace terila::plugin {
         plugins_.clear();
         registered_commands().clear();
         packet_watches().clear();
+        packet_vetoes().clear();
         open_guis().clear();
     }
 
@@ -2046,28 +2103,42 @@ namespace terila::plugin {
 #endif
     }
 
-    void PluginHost::dispatch_packet(std::int32_t id, const std::uint8_t* data,
+    bool PluginHost::dispatch_packet(std::int32_t id, const std::uint8_t* data,
         std::size_t size) {
 #if defined(TERILA_HAVE_WASMTIME)
-        if (data == nullptr) return;
+        if (data == nullptr) return false;
         // A packet longer than the window still reaches its watchers, cut to the window,
         // because staying silent would look like the packet never arrived.
         if (size > kMaxEventText) size = kMaxEventText;
 
+        // True when the plugin named this id in one of its two lists.
+        const auto names = [id](const std::map<std::string, std::vector<std::int32_t>>& lists,
+                                const std::string& plugin_id) {
+            const auto found = lists.find(plugin_id);
+            return found != lists.end() &&
+                std::find(found->second.begin(), found->second.end(), id) != found->second.end();
+        };
+
+        struct Listener {
+            std::string id;
+            bool may_cancel = false;
+        };
+
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
-        // iterating is its own.
-        std::vector<std::string> listeners;
-        for (const auto& [plugin_id, ids] : packet_watches()) {
-            if (std::find(ids.begin(), ids.end(), id) == ids.end()) continue;
-            const bool live = std::any_of(plugins_.begin(), plugins_.end(),
-                [&plugin_id](const Plugin& plugin) {
-                    return plugin.enabled && plugin.manifest.id == plugin_id;
-                });
-            if (live) listeners.push_back(plugin_id);
+        // iterating is its own. Naming an id to cancel is also naming it to see, so a plugin
+        // appears once with the answer that counts.
+        std::vector<Listener> listeners;
+        for (const Plugin& plugin : plugins_) {
+            if (!plugin.enabled) continue;
+            const bool watching = names(packet_watches(), plugin.manifest.id);
+            const bool cancelling = names(packet_vetoes(), plugin.manifest.id);
+            if (watching || cancelling) {
+                listeners.push_back(Listener{ plugin.manifest.id, cancelling });
+            }
         }
 
-        for (const std::string& plugin_id : listeners) {
-            const auto found = slots().find(plugin_id);
+        for (const Listener& listener : listeners) {
+            const auto found = slots().find(listener.id);
             if (found == slots().end()) continue;
             Slot& slot = found->second;
             // The same per-plugin window every host call draws from, so a flood of packets
@@ -2094,13 +2165,22 @@ namespace terila::plugin {
             if (!call_function(context, slot.instance, kPacketHandler, args, 3, result, error)) {
                 // A plugin without the export simply does not handle the packet; a trap counts
                 // as it does for any other call into the plugin.
-                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(plugin_id, slot.traps);
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(listener.id, slot.traps);
+                continue;
+            }
+            // Only a plugin that named the id to cancel holds that answer. A watcher's return
+            // value says nothing about the packet, so it can never drop one by accident.
+            if (result != 0 && listener.may_cancel) {
+                LOG_TRACE(Plugin, "{} cancelled client packet {}", listener.id, id);
+                return true;
             }
         }
+        return false;
 #else
         (void)id;
         (void)data;
         (void)size;
+        return false;
 #endif
     }
 
