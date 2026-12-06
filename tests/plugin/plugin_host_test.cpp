@@ -1954,6 +1954,54 @@ namespace {
         return bytes;
     }
 
+    // A module that asks the world service to put one state at one cell.
+    std::string module_world_writer() {
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f", 10));
+
+        std::string imports(std::string("\x01", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(22));  // "terila_world_set_block"
+        imports += "terila_world_set_block";
+        imports.push_back('\x00');
+        imports.push_back('\x02');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x02\x00\x01", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("write", 2);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string write(std::string("\x00", 1));
+        write += i32_const(kFirstHandle);
+        write += std::string("\x28\x02\x00", 3);  // i32.load: the world handle
+        write += i32_const(1);
+        write += i32_const(5);
+        write += i32_const(64);
+        write += i32_const(7);
+        write += i32_const(42);
+        write += std::string("\x10\x00", 2);      // terila_world_set_block
+        write += std::string("\x0b", 1);
+
+        std::string code(std::string("\x02", 1));
+        for (const std::string* body : { &entry, &write }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
     std::string module_storage_reader() {
         constexpr std::int32_t kKey = 32;
         constexpr std::int32_t kOut = 64;
@@ -2170,6 +2218,50 @@ TEST(PluginHostRuntime, AWorldReadOutsideTheWorldAnswersNothing) {
     ASSERT_TRUE(host.call("seer", "block", 0, 0, result, error)) << error;
     EXPECT_EQ(result, -1);
     ASSERT_TRUE(host.call("seer", "biome", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, -1);
+    host.unload_all();
+}
+
+// The write hands the server's sink the dimension, the cell and the state a state id names.
+TEST(PluginHostRuntime, AWorldWriteHandsTheCellToTheServer) {
+    TempTree tree;
+    tree.write("packs/builder/plugin.json", manifest_of("builder"));
+    tree.write("packs/builder/permissions.json", request_of("builder", { "world.write" }));
+    tree.write("grants/builder.json", grant_of("builder", { "world.write" }));
+    tree.write_text("packs/builder/plugin.wasm", module_world_writer());
+
+    std::int32_t asked_dimension = -1;
+    std::int32_t asked_x = 0;
+    std::int32_t asked_state = -1;
+    PluginHost& host = PluginHost::instance();
+    host.set_world_write([&](std::int32_t dimension, std::int32_t x, std::int32_t,
+                             std::int32_t, std::uint32_t state) {
+        asked_dimension = dimension;
+        asked_x = x;
+        asked_state = static_cast<std::int32_t>(state);
+        return true;
+    });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("builder");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("builder", "write", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+    EXPECT_EQ(asked_dimension, 1);
+    EXPECT_EQ(asked_x, 5);
+    EXPECT_EQ(asked_state, 42);
+
+    // A cell the server refuses is a failed status, not a silent success.
+    host.set_world_write([](std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+                            std::uint32_t) { return false; });
+    ASSERT_TRUE(host.call("builder", "write", 0, 0, result, error)) << error;
     EXPECT_EQ(result, -1);
     host.unload_all();
 }

@@ -335,6 +335,15 @@ namespace terila::network {
                         }
                         return false;
                     });
+                hub_->set_block_setter(entity_id_, [weak_self](std::int32_t x,
+                                                 std::int32_t y, std::int32_t z,
+                                                 std::int32_t state) {
+                    if (const auto connection = weak_self.lock()) {
+                        return connection->set_block_state(
+                            terila::world::BlockPos{ x, y, z }, state);
+                    }
+                    return false;
+                });
                 hub_->set_runner(entity_id_, [weak_self](const std::string& nested) {
                     if (const auto connection = weak_self.lock()) {
                         connection->handle_command(nested);

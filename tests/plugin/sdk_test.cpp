@@ -79,6 +79,7 @@ namespace {
         std::int32_t x = 0;
         std::int32_t y = 0;
         std::int32_t z = 0;
+        std::uint32_t state = 0;
     };
 
     std::vector<WorldCall> world_calls;
@@ -281,6 +282,20 @@ extern "C" std::int32_t terila_world_biome_at(std::uint32_t world_handle,
     call.z = z;
     world_calls.push_back(call);
     *reinterpret_cast<std::uint32_t*>(out_biome) = 7;
+    return 0;
+}
+
+extern "C" std::int32_t terila_world_set_block(std::uint32_t world_handle,
+    std::int32_t dimension, std::int32_t x, std::int32_t y, std::int32_t z,
+    std::int32_t state) {
+    WorldCall call;
+    call.handle = world_handle;
+    call.dimension = dimension;
+    call.x = x;
+    call.y = y;
+    call.z = z;
+    call.state = static_cast<std::uint32_t>(state);
+    world_calls.push_back(call);
     return 0;
 }
 
@@ -588,6 +603,32 @@ TEST_F(SdkTest, AWorldReadAnswersTheBlockAndTheBiome) {
     EXPECT_EQ(world_calls[1].dimension, 1);
     EXPECT_EQ(world_calls[1].x, 5);
     EXPECT_EQ(world_calls[1].z, 7);
+}
+
+TEST_F(SdkTest, AWorldWriteCarriesThePositionAndTheState) {
+    GuestDirectory directory;
+    auto* entries = reinterpret_cast<ApiEntry*>(directory.header() + 1);
+    entries[6].handle = 41;
+
+    const terila::sdk::Context ctx = directory.context();
+    EXPECT_TRUE(ctx.world.set_block_at(1, 5, 64, 7, 99).is_ok());
+
+    ASSERT_EQ(world_calls.size(), 1u);
+    EXPECT_EQ(world_calls[0].handle, 41u);
+    EXPECT_EQ(world_calls[0].dimension, 1);
+    EXPECT_EQ(world_calls[0].x, 5);
+    EXPECT_EQ(world_calls[0].y, 64);
+    EXPECT_EQ(world_calls[0].z, 7);
+    EXPECT_EQ(world_calls[0].state, 99u);
+}
+
+TEST_F(SdkTest, AWorldWriteWithoutTheGrantNeverCallsTheHost) {
+    const terila::sdk::Context ctx{ nullptr };
+    const terila::sdk::Status status = ctx.world.set_block_at(0, 0, 64, 0, 1);
+
+    EXPECT_FALSE(status.is_ok());
+    EXPECT_FALSE(status.service_present());
+    EXPECT_TRUE(world_calls.empty());
 }
 
 TEST_F(SdkTest, WorldWithoutTheGrantAnswersNothing) {

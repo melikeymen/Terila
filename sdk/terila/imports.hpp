@@ -85,6 +85,10 @@ extern "C" {
     std::int32_t terila_world_biome_at(std::uint32_t world_handle, std::int32_t dimension,
         std::int32_t x, std::int32_t z, terila::sdk::Pointer out_biome);
 
+    TERILA_IMPORT("terila_world_set_block")
+    std::int32_t terila_world_set_block(std::uint32_t world_handle, std::int32_t dimension,
+        std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t state);
+
 }
 
 #undef TERILA_IMPORT
