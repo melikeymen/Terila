@@ -13,6 +13,13 @@ All notable changes to Terila, newest first. Format follows
   delivered like a watched one, the first plugin that answers stops the delivery, and a
   plugin without the grant cannot link the import at all, so watching alone never drops a
   packet by accident
+- A plugin can ask the host to call it later: `scheduler.timer` opens a `scheduler`
+  service whose `after` and `every` take a count of server ticks — a twentieth of a second
+  each — and answer the id the host gave the timer. The host moves every countdown on its own
+  tick and calls the plugin's `terila_tick` export with that id, so an announcement loop or a
+  delayed kick is a timer rather than a thread the plugin had to start. A repeating timer
+  keeps its interval instead of restarting from zero, `cancel` stops one, a plugin holds at
+  most sixteen, and a timer leaves with the plugin that started it
 - A plugin can see a client packet: `packet.read` opens a `packets` service whose
   `watch` names the packet ids the plugin cares about, and the host calls its
   `terila_packet` export with one of them before the server handles it. The payload is

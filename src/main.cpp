@@ -1199,6 +1199,8 @@ int main() {
 
             // One game tick per loop pass, the same twenty a second the client expects.
             clock->tick();
+            // A plugin's timer is measured in those same ticks, so it is moved with the clock.
+            plugins.tick();
             if (weather->tick()) {
                 for (const auto& packet : terila::network::weather_packets(*weather)) {
                     player_hub->broadcast(packet);

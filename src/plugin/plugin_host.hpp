@@ -119,6 +119,11 @@ namespace terila::plugin {
         // packet.cancel named this id and asked for the packet to be dropped.
         bool dispatch_packet(std::int32_t id, const std::uint8_t* data, std::size_t size);
 
+        // One game tick: moves every timer's countdown and calls the terila_tick export of a
+        // plugin whose timer came due. Timers belong to the plugin that started them and leave
+        // with it, so a released plugin is never called again.
+        void tick();
+
         // Tells every plugin that holds player.events that a player joined or left. The id is
         // the entity id the players service reports, so a listener can read the record of a
         // player who just arrived; on a leave the record is already gone.

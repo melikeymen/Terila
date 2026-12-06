@@ -2092,6 +2092,95 @@ namespace {
         return bytes;
     }
 
+    // A module that starts one timer from its arguments and counts every tick it is given, so
+    // the host's clock can be read back through exports.
+    std::string module_timer_plugin() {
+        constexpr std::int32_t kTimer = 100;
+        constexpr std::int32_t kCount = 104;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x03", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+
+        std::string imports(std::string("\x02", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(18));  // "terila_timer_start"
+        imports += "terila_timer_start";
+        imports.push_back('\x00');
+        imports.push_back('\x02');
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(19));  // "terila_timer_cancel"
+        imports += "terila_timer_cancel";
+        imports.push_back('\x00');
+        imports.push_back('\x01');
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x06\x00\x01\x00\x01\x01\x01", 7));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x07", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 2);
+        exports += export_of("arm", 3);
+        exports += export_of("terila_tick", 4);
+        exports += export_of("count", 5);
+        exports += export_of("timer", 6);
+        exports += export_of("cancel", 7);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string arm(std::string("\x00", 1));
+        arm += i32_const(kTimer);
+        arm += i32_const(kFirstHandle);
+        arm += std::string("\x28\x02\x00", 3);  // i32.load: the scheduler handle
+        arm += std::string("\x20\x00", 2);      // local 0: the ticks
+        arm += std::string("\x20\x01", 2);      // local 1: the repeat flag
+        arm += std::string("\x10\x00", 2);      // terila_timer_start
+        arm += std::string("\x36\x02\x00", 3);  // i32.store: the timer id
+        arm += i32_const(0);
+        arm += std::string("\x0b", 1);
+
+        std::string tick(std::string("\x00", 1));
+        tick += i32_const(kCount);
+        tick += i32_const(kCount);
+        tick += std::string("\x28\x02\x00", 3);
+        tick += i32_const(1);
+        tick += std::string("\x6a", 1);          // i32.add
+        tick += std::string("\x36\x02\x00", 3);
+        tick += i32_const(0);
+        tick += std::string("\x0b", 1);
+
+        const auto reader = [](std::int32_t cell) {
+            std::string body(std::string("\x00", 1));
+            body += i32_const(cell);
+            body += std::string("\x28\x02\x00", 3);
+            body += std::string("\x0b", 1);
+            return body;
+        };
+        std::string count = reader(kCount);
+        std::string timer = reader(kTimer);
+
+        std::string cancel(std::string("\x00", 1));
+        cancel += i32_const(kFirstHandle);
+        cancel += std::string("\x28\x02\x00", 3);  // i32.load: the scheduler handle
+        cancel += i32_const(kTimer);
+        cancel += std::string("\x28\x02\x00", 3);  // i32.load: the timer id
+        cancel += std::string("\x10\x01", 2);      // terila_timer_cancel
+        cancel += std::string("\x0b", 1);
+
+        std::string code(std::string("\x06", 1));
+        for (const std::string* body : { &entry, &arm, &tick, &count, &timer, &cancel }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
     // A module that asks the world service to put one state at one cell.
     std::string module_world_writer() {
         std::string bytes("\0asm\1\0\0\0", 8);
@@ -2457,6 +2546,104 @@ TEST(PluginHostRuntime, APacketCancelWithoutTheGrantNeverLinks) {
     }
 
     const Plugin* plugin = find_plugin("guard");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    host.unload_all();
+}
+
+// A timer started by a plugin fires on the tick it asked for, once, and is gone afterwards.
+TEST(PluginHostRuntime, ATimerFiresOnTheTickItWasGiven) {
+    TempTree tree;
+    tree.write("packs/clock/plugin.json", manifest_of("clock"));
+    tree.write("packs/clock/permissions.json", request_of("clock", { "scheduler.timer" }));
+    tree.write("grants/clock.json", grant_of("clock", { "scheduler.timer" }));
+    tree.write_text("packs/clock/plugin.wasm", module_timer_plugin());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("clock");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("clock", "arm", 20, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+    ASSERT_TRUE(host.call("clock", "timer", 0, 0, result, error)) << error;
+    EXPECT_GT(result, 0);
+
+    for (int i = 0; i < 19; ++i) host.tick();
+    ASSERT_TRUE(host.call("clock", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+
+    host.tick();
+    ASSERT_TRUE(host.call("clock", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 1);
+
+    // A one-shot timer is done: later ticks do not call it again.
+    for (int i = 0; i < 5; ++i) host.tick();
+    ASSERT_TRUE(host.call("clock", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 1);
+    host.unload_all();
+}
+
+// A repeating timer keeps its interval until the plugin cancels it.
+TEST(PluginHostRuntime, ARepeatingTimerRunsUntilItIsCancelled) {
+    TempTree tree;
+    tree.write("packs/clock/plugin.json", manifest_of("clock"));
+    tree.write("packs/clock/permissions.json", request_of("clock", { "scheduler.timer" }));
+    tree.write("grants/clock.json", grant_of("clock", { "scheduler.timer" }));
+    tree.write_text("packs/clock/plugin.wasm", module_timer_plugin());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("clock");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("clock", "arm", 5, 1, result, error)) << error;
+
+    for (int i = 0; i < 5; ++i) host.tick();
+    ASSERT_TRUE(host.call("clock", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 1);
+
+    for (int i = 0; i < 5; ++i) host.tick();
+    ASSERT_TRUE(host.call("clock", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 2);
+
+    ASSERT_TRUE(host.call("clock", "cancel", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+    for (int i = 0; i < 10; ++i) host.tick();
+    ASSERT_TRUE(host.call("clock", "count", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 2);
+    host.unload_all();
+}
+
+// Without the grant the import is not defined, so the module cannot link at all.
+TEST(PluginHostRuntime, ASchedulerWithoutTheGrantNeverLinks) {
+    TempTree tree;
+    tree.write("packs/clock/plugin.json", manifest_of("clock"));
+    tree.write("packs/clock/permissions.json", request_of("clock", { "scheduler.timer" }));
+    tree.write("grants/clock.json", grant_of("clock", {}));
+    tree.write_text("packs/clock/plugin.wasm", module_timer_plugin());
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("clock");
     ASSERT_NE(plugin, nullptr);
     EXPECT_FALSE(plugin->enabled);
     host.unload_all();

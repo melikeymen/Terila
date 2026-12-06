@@ -1,0 +1,111 @@
+# Runs the libFuzzer targets for an hour every night. The fuzzers are built with
+# ASan on clang, which is the only toolchain here that carries -fsanitize=fuzzer;
+# the release and debug presets stay untouched, so this job's cost is one extra
+# configure on a runner that would otherwise sit idle.
+#
+# A crash lands in fuzz-artifacts/ and opens an issue; the reproducer is then
+# copied into tests/fuzz/regressions/ by hand so the suite replays it forever.
+
+name: fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * *"    # nightly, 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The corpus is what makes night N+1 deeper than night N: each run saves
+      # what it learned and the next one starts from it. libFuzzer keeps the
+      # corpus small on its own, so the cache stays modest.
+      - name: Restore corpus
+        uses: actions/cache@v4
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+
+      - name: Configure fuzz build
+        run: >
+          cmake -B build-fuzz -GNinja
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DTERILA_BUILD_FUZZERS=ON
+          -DTERILA_FUZZ_SANITIZER=address
+          -S .
+
+      # Same width as the build job: the headers are heavy enough that a
+      # full-width compile gets OOM-killed on the small runners.
+      - name: Build fuzz targets
+        run: cmake --build build-fuzz --parallel 2
+
+      # All five targets at once: the runner has four cores and libFuzzer is
+      # single-threaded per process, so the fifth one only costs a little
+      # contention. Forty-five minutes leaves room for the build above inside
+      # the job timeout.
+      - name: Fuzz for 45 minutes
+        run: |
+          mkdir -p fuzz-artifacts corpus
+          pids=()
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz; do
+            mkdir -p "corpus/$t"
+            ./build-fuzz/"$t" "corpus/$t" \
+              -artifact_prefix="fuzz-artifacts/$t/" \
+              -max_total_time=2700 -print_final_stats=1 \
+              > "fuzz-artifacts/$t.log" 2>&1 &
+            pids+=($!)
+          done
+          rc=0
+          for p in "${pids[@]}"; do wait "$p" || rc=1; done
+          exit $rc
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ github.run_id }}
+          path: fuzz-artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # One open issue per crash wave is enough: a second night finding the
+      # same bug should comment on the first, not spawn a twin.
+      - name: Report crashes
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          crashes=$(find fuzz-artifacts -type f \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) | head -20)
+          if [ -z "$crashes" ]; then exit 0; fi
+          {
+            echo "## Fuzz crash(es) in nightly run"
+            echo '```'
+            echo "$crashes"
+            echo '```'
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "Reproducer: download the artifact, then copy the crash input into"
+            echo "\`tests/fuzz/regressions/\` so the suite replays it."
+          } >> "$GITHUB_STEP_SUMMARY"
+          existing=$(gh issue list --state open --search "fuzz crash in:title" --json number --jq '.[0].number' || true)
+          body=$(printf 'Nightly fuzz found crash input(s):\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n\nDownload the `fuzz-artifacts` artifact from that run, copy the reproducer into `tests/fuzz/regressions/`, and the regression suite will replay it.' \
+            "$crashes" "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "fuzz: crash found in nightly run" --body "$body"
+          fi

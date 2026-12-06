@@ -27,6 +27,10 @@ namespace terila::server {
         // callbacks installed here are only valid while it is alive.
         void attach(terila::network::PlayerHub& hub, terila::world::BlockWorld& world);
 
+        // One game tick, called from the server's own loop, so a plugin timer is measured in the
+        // same ticks a player's world moves in.
+        void tick();
+
         void unload();
     };
 
