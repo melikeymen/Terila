@@ -839,6 +839,7 @@ add_executable(all_tests
     "tests/protocol/input_store_test.cpp"
     "tests/protocol/weather_sync_test.cpp"
     "tests/async/task_test.cpp"
+    "tests/log/logger_test.cpp"
     "tests/commands/selector_test.cpp"
     "tests/commands/dispatch_test.cpp"
     "tests/nbt/nbt_tests.cpp"

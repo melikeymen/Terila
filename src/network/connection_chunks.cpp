@@ -561,6 +561,9 @@ namespace terila::network {
             // chunk.
             std::vector<std::uint8_t> group;
             int count = 0;
+            // The chunk_at half of the batch is the io thread's own work — store reads and
+            // encoding — so its total is what the batch costs before the socket sees it.
+            std::chrono::microseconds chunk_at_time{ 0 };
             for (std::size_t i = 0; i < batch.size(); ++i) {
                 std::vector<std::uint8_t> payload;
                 if (prepared[i].valid()) {
@@ -571,10 +574,18 @@ namespace terila::network {
                     if (epoch != chunk_epoch_) {
                         co_return;
                     }
+                    // Only the call itself is measured: the wait above belongs to the
+                    // worker's generation, not to the io thread's batch.
+                    const auto chunk_started = std::chrono::steady_clock::now();
                     payload = chunk_at(batch[i].x, batch[i].z, prepared[i].get());
+                    chunk_at_time += std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - chunk_started);
                 }
                 else {
+                    const auto chunk_started = std::chrono::steady_clock::now();
                     payload = chunk_at(batch[i].x, batch[i].z);
+                    chunk_at_time += std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - chunk_started);
                 }
                 if (payload.empty()) {
                     // A frame with no chunk body is not decodable on the client; leaving the
@@ -609,8 +620,8 @@ namespace terila::network {
             }
             send(std::move(finished));
 
-            LOG_DEBUG(Chunk, "chunk batch sent: {} chunks ({} without generating), {} waiting",
-                count, direct, pending_chunks_.size());
+            LOG_DEBUG(Chunk, "chunk batch sent: {} chunks ({} without generating), {} waiting, "
+                "{} us in chunk_at", count, direct, pending_chunks_.size(), chunk_at_time.count());
             co_await terila::async::Yield{};
         }
     }

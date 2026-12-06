@@ -76,6 +76,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A log line no longer holds the thread that logged it: it is formatted where it is
+  written and handed to a writer thread through a bounded queue, so the io thread that
+  serves the players does not wait for `fwrite`, `fflush` or the file's own flush. A queue
+  past its 10 000 lines drops its oldest entry instead of blocking, a critical or fatal
+  line — and anything the exit level turns into one — is still written before the call
+  returns, and `terila::log::shutdown` drains what is still queued. The API, the `LOG_*`
+  macros and the scope filter are unchanged; `Config` gains a `queue_capacity`
+- A tick that runs past 20 ms, and the time a chunk batch spends inside `chunk_at`, are
+  now in the log: the tick report is a warn throttled to one line a second, the batch
+  total rides the existing debug line, so the next bottleneck shows itself before it is
+  fixed
 - The plugin import names carry their service: `log_write`, `chat_send`, `player_count` and
   `player_read` became `terila_*` functions whose first argument is the handle the host
   handed out, and the lifecycle export `on_load(api_version, memory_pages)` became

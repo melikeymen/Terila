@@ -36,6 +36,9 @@ namespace terila::log {
         bool            exit_enabled = true;
         bool            crash_context = false;
         std::size_t     ring_capacity = 256;
+        // How many formatted lines may wait for the writer thread; a burst beyond it loses
+        // its oldest lines instead of holding the thread that logged them.
+        std::size_t     queue_capacity = 10000;
     };
 
     void init(const Config& cfg);
@@ -51,6 +54,16 @@ namespace terila::log {
     void write(Level lvl, Scope sc, std::string_view msg);
 
     void write_unexpected(std::string_view reason) noexcept;
+
+    namespace detail {
+
+        // A case has to hold the writer still to see what the caller thread handed over,
+        // because the queue usually empties before the call returns.
+        void set_writer_paused(bool paused);
+        std::size_t pending_entries() noexcept;
+        std::size_t dropped_entries() noexcept;
+
+    }
 
     inline std::string to_utf8(const std::string& s) {
 #ifdef _WIN32
