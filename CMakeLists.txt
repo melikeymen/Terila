@@ -848,6 +848,7 @@ add_executable(all_tests
     "tests/world/block_break_test.cpp"
     "tests/world/boat_test.cpp"
     "tests/world/chunk_cache_test.cpp"
+    "tests/world/chunk_timings_test.cpp"
     "tests/world/chunk_decoder_test.cpp"
     "tests/world/chunk_encoder_test.cpp"
     "tests/world/day_cycle_test.cpp"

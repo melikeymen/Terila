@@ -23,6 +23,7 @@
 #include "commands/registry.hpp"
 #include "world/world_context.hpp"
 #include "world/chunk_jobs.hpp"
+#include "world/chunk_timings.hpp"
 #include "world/spawn_point.hpp"
 #include "world/weather.hpp"
 #include "world/world_clock.hpp"
@@ -157,6 +158,10 @@ namespace terila::network {
         // Persists a few of the chunks generated while streaming, so the initial chunk
         // burst is not serialised behind region-file writes on the IO thread.
         void flush_pending_saves(std::size_t budget);
+
+        // The tick drains the save queue through this, so what region writes cost the io
+        // thread is reported instead of only paid.
+        void tick_persist(std::size_t budget);
 
         // The tick drives the chunk stream. A batch waiting on a worker while the socket
         // is quiet has nothing else to resume it, so the stream is pumped every tick
@@ -665,6 +670,12 @@ namespace terila::network {
             terila::world::DimensionKind dimension = terila::world::DimensionKind::Overworld;
         };
         std::deque<PendingSave> pending_saves_;
+        // Where the io thread spent the batch it is building: reset when a batch starts and
+        // reported with the batch line, so a change can be measured against these numbers.
+        terila::world::ColumnStages chunk_stages_{};
+        // Time spent building edited columns since the last persist report, which is the
+        // other half of the io thread's chunk work.
+        std::chrono::microseconds edit_build_time_{};
         std::unordered_set<std::uint64_t> sent_chunks_;
         std::unordered_map<std::int32_t, KnownEntity> known_entities_;
         // Reused every tick: the entity and drop streams both need a set of the ids that
