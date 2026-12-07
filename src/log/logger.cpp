@@ -1,9 +1,14 @@
 ﻿#include "log/logger.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <mutex>
-#include <cstdio>
+#include <thread>
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -20,9 +25,31 @@ namespace terila::log {
         std::atomic<bool>           g_color{ true };
         std::atomic<TimestampFormat> g_timestamp{ TimestampFormat::Millis };
 
-        std::mutex                  g_mutex;
+        // One fully formatted line, kept apart so the writer thread never formats; the
+        // timestamp and the console colours belong to the moment the line was logged.
+        struct Entry {
+            std::string line;
+            std::string console_line;
+        };
+
+        // The console is one stream shared by the writer and by a caller writing a
+        // critical line, so both take this before they touch it.
+        std::mutex                  g_console_mutex;
+        std::mutex                  g_file_mutex;
         std::ofstream               g_file;
         bool                        g_initialized = false;
+
+        std::mutex                  g_queue_mutex;
+        std::condition_variable     g_queue_cv;
+        std::deque<Entry>           g_queue;
+        std::size_t                 g_queue_capacity = 10000;
+        std::atomic<std::size_t>    g_queue_depth{ 0 };
+        std::atomic<std::size_t>    g_dropped{ 0 };
+
+        std::thread                 g_writer;
+        std::atomic<bool>           g_writer_running{ false };
+        std::atomic<bool>           g_writer_stop{ false };
+        std::atomic<bool>           g_writer_paused{ false };
 
 #ifdef _WIN32
         bool                        g_win_ansi = false;
@@ -97,10 +124,100 @@ namespace terila::log {
             return {};
         }
 
+        // The two sinks of one line. Called from the writer thread and, for a line that may
+        // not be deferred, from the caller.
+        void write_now(const Entry& entry) {
+            {
+                std::lock_guard<std::mutex> lock(g_console_mutex);
+                std::fwrite(entry.console_line.data(), 1, entry.console_line.size(), stdout);
+                // Flush every line so nothing is lost when the process is killed.
+                std::fflush(stdout);
+            }
+
+            std::lock_guard<std::mutex> lock(g_file_mutex);
+            if (g_file.is_open()) {
+                g_file.write(entry.line.data(), static_cast<std::streamsize>(entry.line.size()));
+                g_file.flush();
+            }
+        }
+
+        void enqueue(Entry entry) {
+            bool queued = false;
+            {
+                std::lock_guard<std::mutex> lock(g_queue_mutex);
+                // A writer that stopped between the check in write() and this point leaves
+                // nobody to drain the queue, so the line is written here instead of lost.
+                if (g_writer_running.load()) {
+                    // A full queue drops its oldest line: the newest lines are the ones that
+                    // explain what the server is doing now, and a burst must never hold the
+                    // thread that is serving players.
+                    if (g_queue.size() >= g_queue_capacity) {
+                        g_queue.pop_front();
+                        g_dropped.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    g_queue.push_back(std::move(entry));
+                    g_queue_depth.store(g_queue.size(), std::memory_order_relaxed);
+                    queued = true;
+                }
+            }
+
+            if (queued) {
+                g_queue_cv.notify_one();
+                return;
+            }
+            write_now(entry);
+        }
+
+        void writer_loop() {
+            std::unique_lock<std::mutex> lock(g_queue_mutex);
+            for (;;) {
+                g_queue_cv.wait(lock, [] {
+                    return g_writer_stop.load() ||
+                        (!g_writer_paused.load() && !g_queue.empty());
+                });
+
+                if (g_queue.empty()) {
+                    if (g_writer_stop.load()) return;
+                    continue;
+                }
+
+                // One batch per pass: the lock is released for the writes, so the threads
+                // that log keep filling the queue while this thread touches the disk.
+                std::deque<Entry> batch;
+                batch.swap(g_queue);
+                g_queue_depth.store(0, std::memory_order_relaxed);
+                lock.unlock();
+
+                for (const auto& entry : batch) {
+                    write_now(entry);
+                }
+
+                lock.lock();
+            }
+        }
+
+        // A program that exits without terila::log::shutdown still gets its queued lines,
+        // and a joinable thread never reaches its destructor.
+        struct WriterGuard {
+            ~WriterGuard() {
+                if (g_writer.joinable()) {
+                    {
+                        std::lock_guard<std::mutex> lock(g_queue_mutex);
+                        g_writer_paused.store(false);
+                        g_writer_stop.store(true);
+                    }
+                    g_queue_cv.notify_all();
+                    g_writer.join();
+                }
+            }
+        } g_writer_guard;
+
     } // namespace
 
     void init(const Config& cfg) {
-        std::lock_guard<std::mutex> lock(g_mutex);
+        // A second init replaces the first one's writer instead of leaving two of them
+        // appending to the same file.
+        shutdown();
 
         g_min_level.store(cfg.min_level);
         g_scope_mask.store(cfg.scope_mask);
@@ -111,23 +228,50 @@ namespace terila::log {
 
         if (cfg.color_enabled) enable_windows_ansi();
 
-        if (g_file.is_open()) {
-            g_file.close();
-        }
+        {
+            std::lock_guard<std::mutex> lock(g_file_mutex);
+            if (g_file.is_open()) {
+                g_file.close();
+            }
 
-        if (!cfg.file_path.empty()) {
-            g_file.open(cfg.file_path, std::ios::out | std::ios::app);
-            if (!g_file) {
-                std::fprintf(stderr, "[CRITICAL] [LOGGER] cannot open log file: %s — "
-                    "console logging continues, the disk log is gone\n", cfg.file_path.c_str());
+            if (!cfg.file_path.empty()) {
+                g_file.open(cfg.file_path, std::ios::out | std::ios::app);
+                if (!g_file) {
+                    std::fprintf(stderr, "[CRITICAL] [LOGGER] cannot open log file: %s — "
+                        "console logging continues, the disk log is gone\n", cfg.file_path.c_str());
+                }
             }
         }
 
+        {
+            std::lock_guard<std::mutex> lock(g_queue_mutex);
+            g_queue.clear();
+            g_queue_capacity = std::max<std::size_t>(1, cfg.queue_capacity);
+            g_queue_depth.store(0, std::memory_order_relaxed);
+            g_dropped.store(0, std::memory_order_relaxed);
+        }
+
         g_initialized = true;
+        g_writer_stop.store(false);
+        g_writer_paused.store(false);
+        g_writer = std::thread(writer_loop);
+        g_writer_running.store(true);
     }
 
     void shutdown() {
-        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_writer_running.exchange(false)) {
+            {
+                std::lock_guard<std::mutex> lock(g_queue_mutex);
+                g_writer_paused.store(false);
+                g_writer_stop.store(true);
+            }
+            g_queue_cv.notify_all();
+            if (g_writer.joinable()) {
+                g_writer.join();
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(g_file_mutex);
         if (g_file.is_open()) {
             g_file.flush();
             g_file.close();
@@ -147,7 +291,7 @@ namespace terila::log {
     }
 
     void set_file(const std::string& path) {
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::lock_guard<std::mutex> lock(g_file_mutex);
         if (g_file.is_open()) g_file.close();
         if (!path.empty()) {
             g_file.open(path, std::ios::out | std::ios::app);
@@ -176,47 +320,42 @@ namespace terila::log {
         level_part += level_name(lvl);
         level_part += "] ";
 
-        std::string line;
-        line.reserve(ts.size() + msg.size() + 64);
-        line += '[';  line += ts;                  line += "] ";
-        line += level_part;
-        line += '[';  line += scope_name(sc);      line += "] ";
-        line += msg;
-        line += '\n';
+        Entry entry;
+        entry.line.reserve(ts.size() + msg.size() + 64);
+        entry.line += '[';  entry.line += ts;                  entry.line += "] ";
+        entry.line += level_part;
+        entry.line += '[';  entry.line += scope_name(sc);      entry.line += "] ";
+        entry.line += msg;
+        entry.line += '\n';
 
-        std::string console_line;
-        console_line.reserve(line.size() + 16);
         if (color) {
-            console_line += '[';  console_line += ts;  console_line += "] ";
-            console_line += level_color(lvl);
-            console_line += level_part;
-            console_line += "\033[0m";
-            console_line += '[';  console_line += scope_name(sc);  console_line += "] ";
-            console_line += msg;
-            console_line += '\n';
+            entry.console_line.reserve(entry.line.size() + 16);
+            entry.console_line += '[';  entry.console_line += ts;  entry.console_line += "] ";
+            entry.console_line += level_color(lvl);
+            entry.console_line += level_part;
+            entry.console_line += "\033[0m";
+            entry.console_line += '[';  entry.console_line += scope_name(sc);  entry.console_line += "] ";
+            entry.console_line += msg;
+            entry.console_line += '\n';
         }
         else {
-            console_line = line;
+            entry.console_line = entry.line;
         }
 
-        std::unique_lock<std::mutex> lock(g_mutex);
+        const bool exit_trigger = g_exit_enabled.load() && lvl >= g_exit_on_level.load();
 
-        std::fwrite(console_line.data(), 1, console_line.size(), stdout);
-        // Flush every line so nothing is lost when the process is killed.
-        std::fflush(stdout);
-
-        if (g_file.is_open()) {
-            g_file.write(line.data(), static_cast<std::streamsize>(line.size()));
-            g_file.flush();
+        // A line that ends the process, and every critical one, is written before the
+        // caller returns: the queue may not survive the exit, and the last lines are the
+        // ones a crash report is read for.
+        if (exit_trigger || lvl >= Level::Critical || !g_writer_running.load()) {
+            write_now(entry);
+            if (exit_trigger) {
+                std::exit(7);
+            }
+            return;
         }
 
-        if (g_exit_enabled.load() && lvl >= g_exit_on_level.load()) {
-            if (g_file.is_open()) g_file.flush();
-            std::fflush(stdout);
-            // atexit handlers may log again, so release the mutex before exiting.
-            lock.unlock();
-            std::exit(7);
-        }
+        enqueue(std::move(entry));
     }
 
     void write_unexpected(std::string_view reason) noexcept {
@@ -225,5 +364,24 @@ namespace terila::log {
         std::fflush(stderr);
         std::abort();
     }
+
+    namespace detail {
+
+        void set_writer_paused(bool paused) {
+            g_writer_paused.store(paused);
+            if (!paused) {
+                g_queue_cv.notify_one();
+            }
+        }
+
+        std::size_t pending_entries() noexcept {
+            return g_queue_depth.load(std::memory_order_relaxed);
+        }
+
+        std::size_t dropped_entries() noexcept {
+            return g_dropped.load(std::memory_order_relaxed);
+        }
+
+    } // namespace detail
 
 } // namespace terila::log

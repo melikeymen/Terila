@@ -1189,6 +1189,12 @@ int main() {
 
     do_accept(do_accept);
 
+    // A tick that runs past its own 50 ms slot is what holds every player's packets, so a
+    // slow one is reported; the report is throttled because a bad second would otherwise
+    // bury the console in the same line.
+    constexpr auto kSlowTickThreshold = std::chrono::milliseconds(20);
+    auto last_slow_tick_report = std::chrono::steady_clock::time_point{};
+
     asio::steady_timer tick_timer(io);
     std::function<void()> schedule_tick = [&]() {
         tick_timer.expires_after(std::chrono::milliseconds(50));
@@ -1196,6 +1202,8 @@ int main() {
             if (error) {
                 return;
             }
+
+            const auto tick_started = std::chrono::steady_clock::now();
 
             // One game tick per loop pass, the same twenty a second the client expects.
             clock->tick();
@@ -1333,6 +1341,16 @@ int main() {
             }
             else {
                 --autosave_cooldown;
+            }
+
+            const auto tick_elapsed = std::chrono::steady_clock::now() - tick_started;
+            if (tick_elapsed > kSlowTickThreshold &&
+                (last_slow_tick_report.time_since_epoch().count() == 0 ||
+                    tick_started - last_slow_tick_report >= std::chrono::seconds(1))) {
+                last_slow_tick_report = tick_started;
+                LOG_WARN(Main, "tick took {:.1f} ms, over the {} ms budget",
+                    std::chrono::duration<double, std::milli>(tick_elapsed).count(),
+                    kSlowTickThreshold.count());
             }
 
             schedule_tick();
