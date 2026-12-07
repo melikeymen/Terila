@@ -31,6 +31,15 @@ if(WIN32)
     add_compile_definitions(_WIN32_WINNT=0x0601)
 endif()
 
+if(MSVC)
+    # A debug build keeps a section per function, and the heaviest units -- the terrain
+    # generator tests, the chunk pipeline, the worldgen dump -- write more of them than an
+    # object file holds by default. Room a unit does not fill costs nothing, so the flag is
+    # set for every target here instead of one by one, and a plain `cmake -B build` on a
+    # runner gets it as well as the presets do.
+    add_compile_options(/bigobj)
+endif()
+
 # The integer vector layer. The scalar reference lives in the header, every x86 build carries
 # an SSE2 set, and the AVX2 and AVX-512 sets are translation units of their own with the
 # flags they need, so a caller is never built for more than the machine can run. The wide
@@ -653,7 +662,13 @@ target_compile_features(terila_sdk INTERFACE cxx_std_17)
 
 # The server writes the bytes a plugin reads, so it compiles against the ABI header the SDK
 # owns rather than a second copy of the layout.
-target_sources(terila PRIVATE "src/plugin/plugin_host.cpp")
+target_sources(terila PRIVATE
+    "src/plugin/plugin_host.cpp"
+    "src/plugin/host_state.cpp"
+    "src/plugin/guest_abi.cpp"
+    "src/plugin/plugin_imports.cpp"
+    "src/plugin/plugin_runtime.cpp"
+)
 target_include_directories(terila PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
 
 # The server's half of the plugin boundary: where the packs live, who is online, and
@@ -662,6 +677,10 @@ target_sources(terila PRIVATE "src/server/plugin_runtime.cpp")
 
 add_executable(plugin_tests
     "src/plugin/plugin_host.cpp"
+    "src/plugin/host_state.cpp"
+    "src/plugin/guest_abi.cpp"
+    "src/plugin/plugin_imports.cpp"
+    "src/plugin/plugin_runtime.cpp"
     "tests/plugin/sdk_test.cpp"
     "src/log/logger.cpp"
     "tests/plugin/plugin_host_test.cpp"
@@ -923,6 +942,10 @@ add_executable(all_tests
     "src/world/trf/trf_region.cpp"
     "src/world/trf/trf_store.cpp"
     "src/plugin/plugin_host.cpp"
+    "src/plugin/host_state.cpp"
+    "src/plugin/guest_abi.cpp"
+    "src/plugin/plugin_imports.cpp"
+    "src/plugin/plugin_runtime.cpp"
     "src/log/logger.cpp"
 )
 

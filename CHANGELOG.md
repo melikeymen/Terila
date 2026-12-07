@@ -145,9 +145,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
-- The Debug preset compiles with `/bigobj`: without optimization a translation unit writes
-  more sections than an object file holds by default, and the dimension generator test
-  stopped the build with C1128 instead of reaching the test runner
+- Every MSVC target compiles with `/bigobj`: without optimization a translation unit keeps a
+  section per function and writes more of them than an object file holds by default, so the
+  terrain generator test, the chunk pipeline and the worldgen dump stopped a Debug build with
+  C1128 before the tests could run. The flag is set once where the whole build can see it,
+  not in the preset alone, because CI configures with a plain `cmake -B build`
 - The despawn test keeps its target inside the world: the zombie's player stood 200 blocks
   away, past the 128 block despawn radius, so the mob left on the first tick and the test
   read a goal from a list that no longer held one. The player now stands beyond the
