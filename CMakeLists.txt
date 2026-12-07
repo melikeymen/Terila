@@ -664,7 +664,13 @@ target_compile_features(terila_sdk INTERFACE cxx_std_17)
 
 # The server writes the bytes a plugin reads, so it compiles against the ABI header the SDK
 # owns rather than a second copy of the layout.
-target_sources(terila PRIVATE "src/plugin/plugin_host.cpp")
+target_sources(terila PRIVATE
+    "src/plugin/plugin_host.cpp"
+    "src/plugin/host_state.cpp"
+    "src/plugin/guest_abi.cpp"
+    "src/plugin/plugin_imports.cpp"
+    "src/plugin/plugin_runtime.cpp"
+)
 target_include_directories(terila PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
 
 # The server's half of the plugin boundary: where the packs live, who is online, and
@@ -673,6 +679,10 @@ target_sources(terila PRIVATE "src/server/plugin_runtime.cpp")
 
 add_executable(plugin_tests
     "src/plugin/plugin_host.cpp"
+    "src/plugin/host_state.cpp"
+    "src/plugin/guest_abi.cpp"
+    "src/plugin/plugin_imports.cpp"
+    "src/plugin/plugin_runtime.cpp"
     "tests/plugin/sdk_test.cpp"
     "src/log/logger.cpp"
     "tests/plugin/plugin_host_test.cpp"
@@ -936,6 +946,10 @@ add_executable(all_tests
     "src/world/trf/trf_region.cpp"
     "src/world/trf/trf_store.cpp"
     "src/plugin/plugin_host.cpp"
+    "src/plugin/host_state.cpp"
+    "src/plugin/guest_abi.cpp"
+    "src/plugin/plugin_imports.cpp"
+    "src/plugin/plugin_runtime.cpp"
     "src/log/logger.cpp"
 )
 
