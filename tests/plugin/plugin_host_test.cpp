@@ -2756,3 +2756,93 @@ TEST(PluginHostRuntime, AStorageWithoutTheGrantNeverLinks) {
 #endif
 
 #endif
+
+TEST(PluginHost, ReloadReadsThePackageFromDiskAgain) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    ASSERT_NE(find_plugin("demo"), nullptr);
+    const std::string before = find_plugin("demo")->status;
+
+    EXPECT_TRUE(host.reload("demo"));
+    // Reading the same package again leaves exactly one entry and the same answer: the gate
+    // does not accumulate a plugin per reload.
+    ASSERT_NE(find_plugin("demo"), nullptr);
+    EXPECT_EQ(host.plugins().size(), 1u);
+    EXPECT_EQ(find_plugin("demo")->status, before);
+    EXPECT_EQ(find_plugin("demo")->accepted, true);
+
+    EXPECT_FALSE(host.reload("nope")) << "an id that was never loaded has nothing to read";
+    host.unload_all();
+}
+
+TEST(PluginHost, ReloadPicksUpAGrantThatWentAway) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    ASSERT_NE(find_plugin("demo"), nullptr);
+
+    std::error_code ec;
+    fs::remove(tree.root() / "grants" / "demo.json", ec);
+    ASSERT_TRUE(host.reload("demo"));
+
+    const Plugin* plugin = find_plugin("demo");
+    ASSERT_NE(plugin, nullptr);
+    EXPECT_FALSE(plugin->enabled);
+    EXPECT_NE(plugin->status.find("grant file"), std::string::npos)
+        << "the operator sees the grant is what stopped it: " << plugin->status;
+    host.unload_all();
+}
+
+TEST(PluginHost, ReportGivesOneLinePerPackage) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write" }));
+    // A folder without a permission request is not a plugin, so it is not a line either.
+    tree.write("packs/notaplugin/plugin.json", manifest_of("notaplugin"));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+
+    const std::vector<std::string> lines = host.report();
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_EQ(lines.front().rfind("demo 0.1.0: ", 0), 0u)
+        << "a line starts with the id and the version: " << lines.front();
+    host.unload_all();
+}
+
+TEST(PluginHost, AnOperatorCanStopAPluginAndReloadStartsItAgain) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    ASSERT_NE(find_plugin("demo"), nullptr);
+
+    EXPECT_TRUE(host.stop("demo"));
+    const Plugin* stopped = find_plugin("demo");
+    ASSERT_NE(stopped, nullptr) << "a stopped package keeps its line";
+    EXPECT_FALSE(stopped->enabled);
+    EXPECT_NE(stopped->status.find("operator"), std::string::npos) << stopped->status;
+    EXPECT_EQ(host.live_stores(), 0u) << "the instance is gone, not just marked";
+    EXPECT_FALSE(host.stop("nope"));
+
+    // The files were never touched, so reading the package again is what starts it.
+    EXPECT_TRUE(host.reload("demo"));
+    ASSERT_NE(find_plugin("demo"), nullptr);
+    EXPECT_EQ(host.plugins().size(), 1u);
+    EXPECT_EQ(find_plugin("demo")->status.find("operator"), std::string::npos)
+        << "the gate's own answer replaced the operator's: " << find_plugin("demo")->status;
+    host.unload_all();
+}

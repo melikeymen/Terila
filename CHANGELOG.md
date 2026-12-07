@@ -7,6 +7,16 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- An operator can see what the plugins did and re-read them without a restart: `/plugins`
+  answers one line per package, id and version first, with what the gate decided about it, and
+  `/plugins reload <id>` — or `/plugins reload` for every package — releases that instance,
+  writes its store, and takes the folder through the same gate again. A module that was
+  rebuilt or a grant that was edited therefore takes effect on a running server, and a package
+  whose grant went away comes back disabled with the reason instead of vanishing. `/plugins
+  disable <id>` stops one package without touching its files, which is the switch an operator
+  reaches for when a plugin misbehaves: its instance, windows, commands and timers go at once,
+  the list keeps saying why nothing answers, and a reload starts it again
+
 - A plugin can stop a client packet: `packet.cancel` gives the `packets` service a
   `Packets::cancel` that names an id the plugin may drop, and an answer other than zero from
   its `terila_packet` export keeps the server from handling that packet. A named id is
