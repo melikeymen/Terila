@@ -89,6 +89,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A column the region file already holds is read on a chunk worker instead of on the io
+  thread: the read, the CRC check and the payload copy no longer sit in front of every other
+  player's packets during a revisit, and only the per-player bookkeeping (the save queue, the
+  cache, the overlay) stays there. A column the overlay edited is still never answered from
+  disk, because those edits are newer than the stored bytes
 - A chunk batch reports where its `chunk_at` time went — region read, decode, baseline
   generation, overlay write, relight and encode — and how many columns passed 2 ms on their
   own, so the next bottleneck is picked from numbers instead of from the total. The tick
