@@ -7,6 +7,7 @@
 #include "protocol/command_tree.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -79,6 +80,18 @@ namespace terila::commands {
     void install_spawn(Registry& registry);
     void install_clear(Registry& registry);
     void install_server_control(Registry& registry);
+    void install_plugins(Registry& registry);
+
+    // What the plugin host can tell an operator and what it can re-read. The commands module
+    // never includes the host: the server installs these once, before the first registry is
+    // built, and a build without plugins leaves them empty and answers "unavailable".
+    struct PluginAdmin {
+        // One printable line per package, in load order.
+        std::function<std::vector<std::string>()> report;
+        // Reads one package again, or every package when the id is empty.
+        std::function<bool(std::string_view)> reload;
+    };
+    void set_plugin_admin(PluginAdmin admin);
     void install_weather(Registry& registry);
     void install_experience(Registry& registry);
     void install_advancement(Registry& registry);

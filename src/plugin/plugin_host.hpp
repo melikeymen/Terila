@@ -62,6 +62,20 @@ namespace terila::plugin {
             const std::filesystem::path& data = {});
         void unload_all();
 
+        // Reads one package again from disk: its instance is released, its store is written
+        // and read back, and the folder goes through the same gate it did at startup. A grant
+        // an operator changed, or a module that was rebuilt, takes effect without restarting
+        // the server. False when no package with that id was loaded.
+        bool reload(std::string_view id);
+
+        // Releases every instance and scans the pack directory again, for a change that moved
+        // several packages at once. False when nothing was ever loaded to know where to look.
+        bool reload_all();
+
+        // One printable line per package, in load order: what was found and what the gate
+        // decided about it. This is what an operator reads instead of the server's log.
+        std::vector<std::string> report() const;
+
         // The server's one way out to the players: target 0 is everyone, a positive id is one
         // player, and the sink answers false when no such player is online. An empty function
         // means nothing is listening, and chat.send answers "unavailable".
@@ -145,7 +159,16 @@ namespace terila::plugin {
         // Releases a plugin's instance and records why, so a trap run cannot keep calling it.
         void disable(std::string_view id, std::int32_t traps);
 
+        // Everything one plugin owns: its store, the window it drew, the commands it
+        // registered, the packets it watched, its timers and its file. The package stays in
+        // the list; only what the instance held goes away.
+        void release(std::string_view id);
+
         std::vector<Plugin> plugins_;
+        // Where the last scan looked, so a reload reads the same directories a start did.
+        std::filesystem::path packs_;
+        std::filesystem::path grants_;
+        std::filesystem::path data_;
         void* library_ = nullptr;
         void* engine_ = nullptr;
         std::string runtime_;

@@ -6,6 +6,9 @@
 // event source or another host function is added in one place instead of in main().
 
 #include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace terila::network {
     class PlayerHub;
@@ -32,6 +35,13 @@ namespace terila::server {
         void tick();
 
         void unload();
+
+        // What /plugins shows: one line per package, in load order.
+        std::vector<std::string> report() const;
+
+        // Reads one package again from disk, or every package when the id is empty. False
+        // when the id names nothing that loaded.
+        bool reload(std::string_view id);
     };
 
 } // namespace terila::server

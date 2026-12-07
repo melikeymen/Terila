@@ -121,7 +121,7 @@ namespace terila::plugin {
         teleport_sink() = std::move(sink);
     }
 
-    void PluginHost::disable(std::string_view id, std::int32_t traps) {
+    void PluginHost::release(std::string_view id) {
 #if defined(TERILA_HAVE_WASMTIME)
         const auto found = slots().find(std::string(id));
         if (found != slots().end()) {
@@ -129,11 +129,6 @@ namespace terila::plugin {
             slots().erase(found);
         }
 #endif
-        for (Plugin& plugin : plugins_) {
-            if (plugin.manifest.id != id) continue;
-            plugin.enabled = false;
-            plugin.status = "disabled: it trapped " + std::to_string(traps) + " times";
-        }
         auto& registry = registered_commands();
         registry.erase(std::remove_if(registry.begin(), registry.end(),
                            [id](const auto& entry) { return entry.first == id; }),
@@ -151,9 +146,60 @@ namespace terila::plugin {
         packet_vetoes().erase(std::string(id));
         plugin_timers().erase(std::string(id));
         // The store goes with the instance: a plugin that is released mid-run still keeps
-        // what it wrote before it trapped out.
+        // what it wrote before it trapped out, and a reload reads it back from the file.
         close_storage(id);
+    }
+
+    void PluginHost::disable(std::string_view id, std::int32_t traps) {
+        release(id);
+        for (Plugin& plugin : plugins_) {
+            if (plugin.manifest.id != id) continue;
+            plugin.enabled = false;
+            plugin.status = "disabled: it trapped " + std::to_string(traps) + " times";
+        }
         LOG_WARN(Plugin, "{} was disabled after {} traps", id, traps);
+    }
+
+    bool PluginHost::reload(std::string_view id) {
+        const auto found = std::find_if(plugins_.begin(), plugins_.end(),
+            [id](const Plugin& plugin) { return plugin.manifest.id == id; });
+        if (found == plugins_.end()) {
+            return false;
+        }
+
+        // The directory is the package's own: it is where the manifest, the request and the
+        // module are read from again, so a reload never guesses a path.
+        const auto directory = found->directory;
+        release(id);
+        plugins_.erase(found);
+        load_one(directory, grants_);
+        LOG_INFO(Plugin, "{} was read again from {}", id, directory.string());
+        return true;
+    }
+
+    bool PluginHost::reload_all() {
+        if (packs_.empty()) {
+            return false;
+        }
+        load_all(packs_, grants_, data_);
+        LOG_INFO(Plugin, "every package was read again from {}", packs_.string());
+        return true;
+    }
+
+    std::vector<std::string> PluginHost::report() const {
+        std::vector<std::string> lines;
+        lines.reserve(plugins_.size());
+        for (const Plugin& plugin : plugins_) {
+            const std::string head = plugin.manifest.id + " " + plugin.manifest.version;
+            if (plugin.enabled) {
+                lines.push_back(head + ": enabled with " +
+                    std::to_string(plugin.effective.size()) + " capabilities");
+            }
+            else {
+                lines.push_back(head + ": " + plugin.status);
+            }
+        }
+        return lines;
     }
 
     void PluginHost::unload_all() {
@@ -184,6 +230,12 @@ namespace terila::plugin {
     void PluginHost::load_all(const std::filesystem::path& packs,
         const std::filesystem::path& grants, const std::filesystem::path& data) {
         unload_all();
+
+        // A reload reads the same three directories a start did, so they are kept rather than
+        // asked for a second time.
+        packs_ = packs;
+        grants_ = grants;
+        data_ = data;
 
         // The store root is decided before any package is read: an explicit directory wins,
         // and otherwise it sits next to the packs, where an operator already looks.

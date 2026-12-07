@@ -1141,3 +1141,93 @@ TEST(CommandDispatchTest, EverythingWithoutAPackChangesNothing) {
     ASSERT_FALSE(harness.replies.empty());
     EXPECT_NE(harness.replies.front().find("no advancements"), std::string::npos);
 }
+
+namespace {
+
+    // The hook is one for the process, so a test that installs one puts the module back the
+    // way it found it: another test's command tree must not see a stale host behind it.
+    struct AdminReset {
+        ~AdminReset() { commands::set_plugin_admin({}); }
+    };
+
+} // namespace
+
+TEST(CommandDispatchTest, PluginsCommandListsWhatTheHostReports) {
+    AdminReset reset;
+    Harness harness;
+    commands::set_plugin_admin({
+        [] {
+            return std::vector<std::string>{
+                "demo 0.1.0: enabled with 2 capabilities",
+                "other 0.2.0: disabled: no grant file at config/plugin-grants/other.json",
+            };
+        },
+        [](std::string_view) { return true; } });
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    const auto result = harness.registry.run(origin, "plugins", scope);
+
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.count, 2);
+    ASSERT_EQ(harness.replies.size(), 2u);
+    EXPECT_EQ(harness.replies[0], "demo 0.1.0: enabled with 2 capabilities");
+    EXPECT_NE(harness.replies[1].find("no grant file"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, PluginsReloadNamesThePackageItWasGiven) {
+    AdminReset reset;
+    Harness harness;
+    std::string reloaded = "untouched";
+    commands::set_plugin_admin({
+        [] { return std::vector<std::string>{}; },
+        [&reloaded](std::string_view id) {
+            reloaded = std::string(id);
+            return id == "demo";
+        } });
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_TRUE(harness.registry.run(origin, "plugins reload demo", scope).ok);
+    EXPECT_EQ(reloaded, "demo");
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Read demo again from disk"), std::string::npos);
+
+    // A failed read is a failed command: the operator has to see that nothing was picked up.
+    EXPECT_FALSE(harness.registry.run(origin, "plugins reload ghost", scope).ok);
+    EXPECT_EQ(reloaded, "ghost");
+    EXPECT_NE(harness.replies.back().find("No plugin with that id is loaded"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, PluginsReloadWithoutAnIdReadsEveryPackage) {
+    AdminReset reset;
+    Harness harness;
+    std::string reloaded = "untouched";
+    commands::set_plugin_admin({
+        [] { return std::vector<std::string>{}; },
+        [&reloaded](std::string_view id) {
+            reloaded = std::string(id);
+            return true;
+        } });
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_TRUE(harness.registry.run(origin, "plugins reload", scope).ok);
+    EXPECT_TRUE(reloaded.empty()) << "an empty id is how the command asks for every package";
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("every plugin again"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, PluginsCommandSaysWhenTheBuildHasNoPlugins) {
+    AdminReset reset;
+    Harness harness;
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    const auto result = harness.registry.run(origin, "plugins", scope);
+
+    EXPECT_FALSE(result.ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("not available"), std::string::npos);
+}
