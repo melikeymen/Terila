@@ -1,6 +1,8 @@
 #include "world/chunk_jobs.hpp"
 
+#include "log/logger.hpp"
 #include "world/chunk_encoder.hpp"
+#include "world/trf/trf_store.hpp"
 #include "world/world_context.hpp"
 
 #include <algorithm>
@@ -53,12 +55,66 @@ namespace terila::world {
         }
     }
 
+    namespace {
+
+        // The region is the newest copy only for a column this session never edited, so it
+        // is asked before the generator runs. A column the overlay holds edits for is never
+        // answered from disk: those edits are newer than the stored bytes.
+        PreparedChunk build_column(DimensionKind kind, trf::ChunkStore* store,
+            std::int32_t cx, std::int32_t cz, bool column_modified) {
+            PreparedChunk prepared;
+            prepared.store_checked = store != nullptr && !column_modified;
+            if (prepared.store_checked) {
+                std::vector<std::byte> stored;
+                const auto loaded = store->load_chunk(cx, cz, stored);
+                if (!loaded) {
+                    // A missing or damaged chunk is local; an I/O error means the whole
+                    // region is unreachable, which is persistence gone rather than one
+                    // chunk.
+                    if (loaded.error().code == trf::TrfErrorCode::Io) {
+                        LOG_CRITICAL(Chunk, "trf load ({}, {}) hit an I/O error: {} ({})", cx,
+                            cz, trf::to_string(loaded.error().code), loaded.error().detail);
+                    }
+                    else if (loaded.error().code != trf::TrfErrorCode::NotFound) {
+                        LOG_WARN(Chunk, "trf load ({}, {}) failed: {} ({})", cx, cz,
+                            trf::to_string(loaded.error().code), loaded.error().detail);
+                    }
+                }
+                else if (loaded->present && !loaded->tombstone && !loaded->edited &&
+                    loaded->light_full) {
+                    // A column saved before any edit is exactly what the generator produces,
+                    // so its bytes go out as they are instead of being decoded, diffed and
+                    // encoded again.
+                    prepared.source = ColumnSource::Stored;
+                    prepared.encoded.assign(
+                        reinterpret_cast<const std::uint8_t*>(stored.data()),
+                        reinterpret_cast<const std::uint8_t*>(stored.data()) + stored.size());
+                    return prepared;
+                }
+            }
+
+            prepared.chunk = WorldContext::shared().generator(kind).generate(cx, cz);
+            prepared.encoded = encode::encode(prepared.chunk);
+            return prepared;
+        }
+
+    } // namespace
+
     std::future<PreparedChunk> ChunkJobs::prepare(DimensionKind kind, std::int32_t cx,
         std::int32_t cz, std::function<void()> on_done, std::function<bool()> cancelled) {
-        // The shared generator is read-only after its init(), and the noise caches are
-        // per-thread, so several chunks of the same world generate side by side safely.
+        return prepare_column(kind, nullptr, cx, cz, false, std::move(on_done),
+            std::move(cancelled));
+    }
+
+    std::future<PreparedChunk> ChunkJobs::prepare_column(DimensionKind kind,
+        trf::ChunkStore* store, std::int32_t cx, std::int32_t cz, bool column_modified,
+        std::function<void()> on_done, std::function<bool()> cancelled) {
+        // The shared generator is read-only after its init(), the noise caches are
+        // per-thread and a region locks the files it owns, so several columns are built side
+        // by side safely.
         std::packaged_task<PreparedChunk()> task(
-            [kind, cx, cz, done = std::move(on_done), cancel = std::move(cancelled)]() mutable {
+            [kind, store, cx, cz, column_modified, done = std::move(on_done),
+                cancel = std::move(cancelled)]() mutable {
                 try {
                     if (cancel && cancel()) {
                         // The stream that asked for this column is gone; the caller drops the
@@ -69,9 +125,7 @@ namespace terila::world {
                         }
                         return PreparedChunk{};
                     }
-                    PreparedChunk prepared;
-                    prepared.chunk = WorldContext::shared().generator(kind).generate(cx, cz);
-                    prepared.encoded = encode::encode(prepared.chunk);
+                    auto prepared = build_column(kind, store, cx, cz, column_modified);
                     if (done) {
                         done();
                     }
@@ -80,6 +134,49 @@ namespace terila::world {
                 catch (...) {
                     // A column that failed must still wake its stream: a future nobody is
                     // woken for leaves the player waiting on a batch that never finishes.
+                    if (done) {
+                        done();
+                    }
+                    throw;
+                }
+            });
+
+        auto done = task.get_future();
+        {
+            std::lock_guard lock(mutex_);
+            queue_.push_back(std::move(task));
+        }
+        wake_.notify_one();
+        return done;
+    }
+
+    std::future<PreparedChunk> ChunkJobs::prepare_edited(DimensionKind kind,
+        WorldGenerator* generator, std::int32_t cx, std::int32_t cz, ColumnEdits edits,
+        std::int32_t air_state, std::function<void()> on_done,
+        std::function<bool()> cancelled) {
+        std::packaged_task<PreparedChunk()> task(
+            [kind, generator, cx, cz, edits = std::move(edits), air_state,
+                done = std::move(on_done), cancel = std::move(cancelled)]() mutable {
+                try {
+                    if (cancel && cancel()) {
+                        if (done) {
+                            done();
+                        }
+                        return PreparedChunk{};
+                    }
+                    PreparedChunk prepared;
+                    prepared.chunk = build_edited_column(kind, *generator, cx, cz, edits,
+                        air_state);
+                    prepared.encoded = encode::encode(prepared.chunk);
+                    prepared.source = ColumnSource::Edited;
+                    if (done) {
+                        done();
+                    }
+                    return prepared;
+                }
+                catch (...) {
+                    // A build that failed must still wake its owner: a future nobody is
+                    // woken for leaves the column unwritten without a word.
                     if (done) {
                         done();
                     }

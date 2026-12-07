@@ -281,6 +281,17 @@ namespace terila::network {
             close_menu();
         }
 
+        // A build the cancel above stopped never queued its bytes, and this player is
+        // leaving: his edited columns are written the slow way so a disconnect cannot drop
+        // an edit the queue used to hold.
+        if (!edit_builds_.empty()) {
+            for (const auto& [key, build] : edit_builds_) {
+                persist_chunk_edits(static_cast<std::int32_t>(key >> 32),
+                    static_cast<std::int32_t>(key & 0xFFFFFFFFu));
+            }
+            edit_builds_.clear();
+        }
+
         // Edits made since the last flush live only in this queue, so writing it here is
         // what stops a relog from restoring blocks the player had already broken.
         flush_pending_saves(pending_saves_.size());

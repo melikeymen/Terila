@@ -3,6 +3,7 @@
 #include "protocol/play.hpp"
 #include "protocol/player_state.hpp"
 #include "world/chunk_encoder.hpp"
+#include "world/column_build.hpp"
 #include "world/chunk_decoder.hpp"
 #include "world/simd.hpp"
 
@@ -168,9 +169,9 @@ namespace terila::network {
         return chunk_at(cx, cz, std::nullopt);
     }
 
-    // `prepared` is a column the worker pool generated for this very coordinate. Only the
-    // paths that need a generated chunk consume it, so a cache or region hit never pays for
-    // a generation it would throw away.
+    // `prepared` is a column the worker pool built for this very coordinate: generated, or
+    // read back from the region. Only the paths that need a generated chunk consume it, so a
+    // cache hit never pays for work it would throw away.
     std::vector<std::uint8_t> Connection::chunk_at(std::int32_t cx, std::int32_t cz,
         std::optional<terila::world::PreparedChunk> prepared) {
         init_terrain();
@@ -211,7 +212,17 @@ namespace terila::network {
             return cached->encoded;
         }
 
-        if (store_ != nullptr) {
+        // The worker read this column's stored bytes already, so there is nothing left to
+        // look up here and no payload to copy onto the io thread.
+        if (prepared && prepared->source == terila::world::ColumnSource::Stored) {
+            LOG_TRACE(Chunk, "chunk ({}, {}) streamed from the region", cx, cz);
+            return std::move(prepared->encoded);
+        }
+
+        // A worker that asked the region and found nothing usable leaves the load here only
+        // for the paths that never had a job.
+        const bool store_checked = prepared && prepared->store_checked;
+        if (store_ != nullptr && !store_checked) {
             std::vector<std::byte> stored;
             const auto store_started = std::chrono::steady_clock::now();
             const auto loaded = store_->load_chunk(cx, cz, stored);
@@ -268,7 +279,7 @@ namespace terila::network {
                         auto out = terila::world::encode::encode(*decoded);
                         stages.encode += since(encode_started);
                         cache.put(std::move(generated), out);
-                        queue_persist(cx, cz, out, true);
+                        queue_persist(cx, cz, out, true, dimension_);
                         LOG_DEBUG(Chunk,
                             "chunk ({}, {}) relit from a save older than the light rules",
                             cx, cz);
@@ -304,7 +315,7 @@ namespace terila::network {
             auto out = terila::world::encode::encode(chunk);
             stages.encode += since(encode_started);
             cache.put(std::move(chunk), out);
-            queue_persist(cx, cz, out, true);
+            queue_persist(cx, cz, out, true, dimension_);
             return out;
         }
 
@@ -320,40 +331,33 @@ namespace terila::network {
         }
         // A pristine column never changes, so writing it once is what turns the next join
         // into a region read instead of another generation.
-        queue_persist(cx, cz, out, false);
+        queue_persist(cx, cz, out, false, dimension_);
         // The cache takes its own copy: the payload returned here is the one being sent.
         cache.put(std::move(chunk), out);
         return out;
     }
 
-    // True when streaming this column costs a read instead of a generation. Handing every
-    // coordinate to the worker pool before deciding was what kept a revisit as expensive as
-    // the first visit: the region was already holding the answer.
-    bool Connection::chunk_ready_without_generation(std::int32_t cx, std::int32_t cz) {
+    // Only what this connection already holds is answered here. The region is a worker's
+    // question now: asking it on the io thread put a file read in front of every other
+    // player's packets, which is exactly what the pool exists to avoid.
+    bool Connection::chunk_in_memory(std::int32_t cx, std::int32_t cz) {
         for (const auto& save : pending_saves_) {
             if (save.x == cx && save.z == cz && save.dimension == dimension_) {
                 return true;
             }
         }
-        if (terila::world::WorldContext::shared().chunks(dimension_).find(cx, cz) != nullptr) {
-            return true;
-        }
-        if (store_ == nullptr) {
-            return false;
-        }
-        const auto peeked = store_->peek_chunk(cx, cz);
-        if (!peeked || !peeked->present || peeked->tombstone || peeked->edited ||
-            !peeked->light_full) {
-            return false;
-        }
-        return !world_.chunk_modified(cx, cz, dimension_);
+        return terila::world::WorldContext::shared().chunks(dimension_).find(cx, cz) != nullptr;
     }
 
     // A freshly generated chunk is deterministic, so it is safe to write it back after
     // it has been streamed: the tick drains this queue instead of the send path.
     void Connection::queue_persist(std::int32_t cx, std::int32_t cz,
-        const std::vector<std::uint8_t>& encoded, bool edited) {
-        if (store_ == nullptr || encoded.empty()) {
+        const std::vector<std::uint8_t>& encoded, bool edited,
+        terila::world::DimensionKind kind) {
+        // A build can finish after the player stepped into another dimension, so the store is
+        // taken from the column's own dimension instead of the current one.
+        auto* store = stores_[static_cast<std::size_t>(terila::world::dimension_index(kind))];
+        if (store == nullptr || encoded.empty()) {
             return;
         }
         // A save queue that cannot keep up with exploration would hold the whole world in
@@ -362,7 +366,7 @@ namespace terila::network {
         while (pending_saves_.size() >= kMaxPendingSaves) {
             pending_saves_.pop_front();
         }
-        pending_saves_.push_back(PendingSave{ cx, cz, encoded, edited, dimension_ });
+        pending_saves_.push_back(PendingSave{ cx, cz, encoded, edited, kind });
     }
 
     void Connection::flush_pending_saves(std::size_t budget) {
@@ -418,12 +422,9 @@ namespace terila::network {
     // light engine over the overlay puts the sun back into every hole and shadow under every
     // block the player placed.
     void Connection::relight_chunk(terila::world::Chunk& chunk) {
-        const auto& rules = terrain_->light_rules();
-        const int min_y = terrain_->min_y();
-        const int world_top = min_y + terrain_->section_count() * 16 - 1;
-
         // The engine reads 15 blocks past the border, so the neighbouring columns are
-        // generated once and sampled with the overlay on top of them.
+        // generated once and sampled with the overlay on top of them. The session's cache
+        // usually holds them already.
         std::unordered_map<std::uint64_t, terila::world::Chunk> neighbours;
         const auto chunk_for = [&](std::int32_t cx, std::int32_t cz) -> const terila::world::Chunk& {
             if (cx == chunk.x && cz == chunk.z) {
@@ -434,8 +435,6 @@ namespace terila::network {
             if (found != neighbours.end()) {
                 return found->second;
             }
-            // The generator cache usually holds the columns that were just streamed, so a
-            // relight does not have to regenerate up to eight neighbours.
             if (const auto* cached =
                 terila::world::WorldContext::shared().chunks(dimension_).find(cx, cz)) {
                 return neighbours.emplace(key, cached->chunk).first->second;
@@ -443,52 +442,16 @@ namespace terila::network {
             return neighbours.emplace(key, terrain_->generate(cx, cz)).first->second;
         };
 
-        const auto state_at_edited = [&](std::int32_t x, std::int32_t y,
-            std::int32_t z) -> std::int32_t {
-            const std::int32_t cx = chunk_coordinate(x);
-            const std::int32_t cz = chunk_coordinate(z);
-            const auto& c = chunk_for(cx, cz);
-            const int local_y = y - c.min_y;
-            if (local_y < 0 || local_y >= c.section_count * 16) {
-                return air_state_;
-            }
-            const auto section = static_cast<std::size_t>(local_y / 16);
-            const auto index = ((local_y % 16) * 16 + (z & 15)) * 16 + (x & 15);
-            const std::int32_t generated =
-                terila::world::section_state(c.sections[section], index);
-            if (!world_.chunk_modified(cx, cz, dimension_)) {
-                return generated;
-            }
-            return world_.get(terila::world::BlockPos{ x, y, z }, generated, dimension_);
-        };
-
-        const auto sky_top = [&](std::int32_t x, std::int32_t z) {
-            const auto generated_top = [&](std::int32_t gx, std::int32_t gz) {
-                const auto& c = chunk_for(chunk_coordinate(gx), chunk_coordinate(gz));
-                for (int y = world_top; y >= c.min_y; --y) {
-                    const int local_y = y - c.min_y;
-                    const auto& sec = c.sections[static_cast<std::size_t>(local_y / 16)];
-                    const auto index = ((local_y % 16) * 16 + (gz & 15)) * 16 + (gx & 15);
-                    if (!rules.of(terila::world::section_state(sec, index)).sky_down) {
-                        return y;
-                    }
-                }
-                return c.min_y - 1;
-            };
-
-            return terila::world::edited_sky_top(min_y, world_top, x, z, generated_top,
-                state_at_edited, [&rules](std::int32_t state) { return rules.of(state).sky_down; });
-        };
-
-        terila::world::LightEngine::compute(chunk, rules, sky_top, state_at_edited);
+        terila::world::relight_column(chunk, *terrain_, dimension_, air_state_, world_,
+            chunk_for);
         LOG_TRACE(Chunk, "relit chunk ({}, {}) with {} edits", chunk.x, chunk.z,
             world_.modified_count(chunk.x, chunk.z, dimension_));
     }
 
     // An edit only exists in BlockWorld until the affected chunk is re-encoded and
-    // written back, so every block change persists its chunk immediately.
+    // written back, so every block change queues its chunk immediately.
     void Connection::persist_block_change(const terila::world::BlockPos& target) {
-        persist_chunk_edits(chunk_coordinate(target.x), chunk_coordinate(target.z));
+        persist_chunk_edits_soon(chunk_coordinate(target.x), chunk_coordinate(target.z));
     }
 
     // The same save, addressed by column: the block simulation moves several cells of one
@@ -511,7 +474,86 @@ namespace terila::network {
             world_.modified_count(cx, cz, dimension_));
         // Queued instead of written here: a region write inside the click handler stalls
         // every other player on the io thread.
-        queue_persist(cx, cz, encoded, true);
+        queue_persist(cx, cz, encoded, true, dimension_);
+    }
+
+    // A block change is the hot path, and rebuilding its column generates that column,
+    // relights it and encodes it. None of that has to be done before the packet handler
+    // returns, so it runs on a worker and the payload joins the save queue when it ends.
+    void Connection::persist_chunk_edits_soon(std::int32_t cx, std::int32_t cz) {
+        // The column changed, so the shared copy no longer matches what this player holds.
+        terila::world::WorldContext::shared().chunks(dimension_).erase(cx, cz);
+        if (store_ == nullptr) {
+            return;
+        }
+        init_terrain();
+        // A build that is already running notices the newer overlay through its version and
+        // starts again, so a second job for the same column would only duplicate the work.
+        if (edit_builds_.find(chunk_key(cx, cz)) != edit_builds_.end()) {
+            return;
+        }
+        start_edit_build(cx, cz, dimension_);
+    }
+
+    // The worker gets a copy of the nine columns' edits: reading the session's overlay from
+    // there would race the io thread that keeps writing it.
+    void Connection::start_edit_build(std::int32_t cx, std::int32_t cz,
+        terila::world::DimensionKind kind) {
+        auto& generator = terila::world::WorldContext::shared().generator(kind);
+        if (!generator.ready()) {
+            LOG_WARN(Chunk, "no {} generator to rebuild chunk ({}, {}) in",
+                terila::world::worldgen::dimension_name(kind), cx, cz);
+            return;
+        }
+
+        auto edits = terila::world::collect_edits(world_, cx, cz, kind);
+        const auto version = edits.version;
+        const auto edit_count = edits.cells.size();
+        const auto key = chunk_key(cx, cz);
+        auto& jobs = terila::world::ChunkJobs::shared();
+        edit_builds_[key] = EditBuild{
+            jobs.prepare_edited(kind, &generator, cx, cz, std::move(edits), air_state_,
+                edit_completion(key),
+                [alive = chunk_work_alive_] {
+                    return !alive->load(std::memory_order_relaxed);
+                }),
+            version, kind };
+        LOG_DEBUG(Chunk, "building chunk ({}, {}) with {} edits on a worker", cx, cz, edit_count);
+    }
+
+    void Connection::finish_edit_build(std::uint64_t key) {
+        const auto found = edit_builds_.find(key);
+        if (found == edit_builds_.end()) {
+            return;
+        }
+        auto build = std::move(found->second);
+        edit_builds_.erase(found);
+
+        const auto cx = static_cast<std::int32_t>(key >> 32);
+        const auto cz = static_cast<std::int32_t>(key & 0xFFFFFFFFu);
+        auto prepared = build.result.get();
+        // An edit landed while the worker was running, so its answer describes an older
+        // overlay: it is dropped and the column is built again from what the overlay holds.
+        if (world_.version(cx, cz, build.dimension) != build.version) {
+            start_edit_build(cx, cz, build.dimension);
+            return;
+        }
+        if (!prepared.encoded.empty()) {
+            queue_persist(cx, cz, prepared.encoded, true, build.dimension);
+        }
+    }
+
+    // A finished build resumes on the io thread, where the save queue lives.
+    std::function<void()> Connection::edit_completion(std::uint64_t key) {
+        auto executor = socket_.get_executor();
+        const std::weak_ptr<Connection> weak = weak_from_this();
+        return [executor = std::move(executor), weak, key]() mutable {
+            asio::post(executor, [weak, key] {
+                if (const auto self = weak.lock()) {
+                    self->finish_edit_build(key);
+                }
+            });
+        };
     }
 
     // Writes what this player's dimension holds: first the columns the overlay edited, then
@@ -617,22 +659,24 @@ namespace terila::network {
 
             auto& jobs = terila::world::ChunkJobs::shared();
             const auto wake = chunk_completion();
-            // A column the region or the cache already answers is not handed to a worker at
-            // all: its frame is read rather than generated.
+            // A column this connection already holds needs no worker at all. Everything
+            // else is handed over, the columns the region can answer included, so the io
+            // thread builds frames instead of waiting on the disk.
             std::vector<std::future<terila::world::PreparedChunk>> prepared(batch.size());
             for (std::size_t i = 0; i < batch.size(); ++i) {
-                if (chunk_ready_without_generation(batch[i].x, batch[i].z)) {
+                if (chunk_in_memory(batch[i].x, batch[i].z)) {
                     continue;
                 }
-                prepared[i] = jobs.prepare(dimension_, batch[i].x, batch[i].z, wake,
+                prepared[i] = jobs.prepare_column(dimension_, store_, batch[i].x, batch[i].z,
+                    world_.chunk_modified(batch[i].x, batch[i].z, dimension_), wake,
                     [alive = chunk_work_alive_] {
                         return !alive->load(std::memory_order_relaxed);
                     });
             }
-            int direct = 0;
+            int resident = 0;
             for (const auto& job : prepared) {
                 if (!job.valid()) {
-                    ++direct;
+                    ++resident;
                 }
             }
 
@@ -647,9 +691,11 @@ namespace terila::network {
             // chunk.
             std::vector<std::uint8_t> group;
             int count = 0;
-            // The chunk_at half of the batch is the io thread's own work — store reads and
-            // encoding — so its total is what the batch costs before the socket sees it.
+            // The chunk_at half of the batch is the io thread's own work — the overlay and
+            // the light engine, plus any store read no worker made — so its total is what
+            // the batch costs before the socket sees it.
             std::chrono::microseconds chunk_at_time{ 0 };
+            int stored = 0;
             for (std::size_t i = 0; i < batch.size(); ++i) {
                 std::vector<std::uint8_t> payload;
                 if (prepared[i].valid()) {
@@ -661,9 +707,13 @@ namespace terila::network {
                         co_return;
                     }
                     // Only the call itself is measured: the wait above belongs to the
-                    // worker's generation, not to the io thread's batch.
+                    // worker's work, not to the io thread's batch.
+                    auto column = prepared[i].get();
+                    if (column.source == terila::world::ColumnSource::Stored) {
+                        ++stored;
+                    }
                     const auto chunk_started = std::chrono::steady_clock::now();
-                    payload = chunk_at(batch[i].x, batch[i].z, prepared[i].get());
+                    payload = chunk_at(batch[i].x, batch[i].z, std::move(column));
                     const auto column_time = since(chunk_started);
                     chunk_at_time += column_time;
                     if (column_time > kSlowColumnBudget) {
@@ -712,13 +762,13 @@ namespace terila::network {
             }
             send(std::move(finished));
 
-            LOG_DEBUG(Chunk, "chunk batch sent: {} chunks ({} without generating), {} waiting, "
-                "{} us in chunk_at (store {}, decode {}, generate {}, overlay {}, relight {}, "
-                "encode {}), {} columns over 2 ms", count, direct, pending_chunks_.size(),
-                chunk_at_time.count(), chunk_stages_.store.count(),
-                chunk_stages_.decode.count(), chunk_stages_.generate.count(),
-                chunk_stages_.overlay.count(), chunk_stages_.relight.count(),
-                chunk_stages_.encode.count(), slow_columns);
+            LOG_DEBUG(Chunk, "chunk batch sent: {} chunks ({} from the region, {} already "
+                "held), {} waiting, {} us in chunk_at (store {}, decode {}, generate {}, "
+                "overlay {}, relight {}, encode {}), {} columns over 2 ms", count, stored,
+                resident, pending_chunks_.size(), chunk_at_time.count(),
+                chunk_stages_.store.count(), chunk_stages_.decode.count(),
+                chunk_stages_.generate.count(), chunk_stages_.overlay.count(),
+                chunk_stages_.relight.count(), chunk_stages_.encode.count(), slow_columns);
             co_await terila::async::Yield{};
         }
     }

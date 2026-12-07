@@ -622,7 +622,7 @@ namespace terila::network {
             send_block_change(cells.back(), portal, sequence);
 
             for (const auto key : touched) {
-                persist_chunk_edits(static_cast<std::int32_t>(key >> 32),
+                persist_chunk_edits_soon(static_cast<std::int32_t>(key >> 32),
                     static_cast<std::int32_t>(key & 0xFFFFFFFFu));
             }
             LOG_INFO(Network, "{} lit a {}x{} portal at ({}, {}, {})", username_,

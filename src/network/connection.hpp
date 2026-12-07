@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -191,6 +192,9 @@ namespace terila::network {
             return dimension_ == terila::world::DimensionKind::Overworld;
         }
         void persist_chunk_edits(std::int32_t cx, std::int32_t cz);
+        // The same save, built on a worker: a block change is the hot path and a handler must
+        // not generate, relight and encode a column for every other player on the io thread.
+        void persist_chunk_edits_soon(std::int32_t cx, std::int32_t cz);
         // /save-all: writes every column this player's dimension edited in memory, then the
         // ones still waiting in the queue.
         bool save_world();
@@ -402,9 +406,10 @@ namespace terila::network {
         // The same chunk, reusing a column the worker pool already generated.
         std::vector<std::uint8_t> chunk_at(std::int32_t cx, std::int32_t cz,
             std::optional<terila::world::PreparedChunk> prepared);
-        // True when the cache, the save queue or a pristine region entry can answer this
-        // column, so streaming it costs a read instead of a generation.
-        bool chunk_ready_without_generation(std::int32_t cx, std::int32_t cz);
+        // True when this connection already holds the payload: a save still waiting its
+        // turn or the shared cache. The region is not asked here; a worker reads it, so the
+        // io thread never waits for a disk read while a batch is built.
+        bool chunk_in_memory(std::int32_t cx, std::int32_t cz);
         // The baseline is passed in because the caller may already hold the generated
         // chunk, and generating it twice per load is the expensive part.
         void apply_loaded_chunk(const terila::world::Chunk& chunk,
@@ -414,7 +419,15 @@ namespace terila::network {
             terila::world::DimensionKind kind);
         // Chunks generated while streaming are written back on later ticks.
         void queue_persist(std::int32_t cx, std::int32_t cz,
-            const std::vector<std::uint8_t>& encoded, bool edited);
+            const std::vector<std::uint8_t>& encoded, bool edited,
+            terila::world::DimensionKind kind);
+        // Starts the off-thread build of one edited column from a snapshot of the overlay.
+        void start_edit_build(std::int32_t cx, std::int32_t cz,
+            terila::world::DimensionKind kind);
+        // Runs on the io thread once a build finished: a newer edit throws the answer away
+        // and builds again, otherwise the payload joins the save queue.
+        void finish_edit_build(std::uint64_t key);
+        std::function<void()> edit_completion(std::uint64_t key);
         void persist_block_change(const terila::world::BlockPos& target);
         // Light belongs to a chunk, so an edited chunk has to be lit again before it is
         // encoded: a dug-out cell otherwise keeps the darkness it had while it was solid.
@@ -670,6 +683,15 @@ namespace terila::network {
             terila::world::DimensionKind dimension = terila::world::DimensionKind::Overworld;
         };
         std::deque<PendingSave> pending_saves_;
+        // The edited columns whose build is running on a worker. A column carries the version
+        // its snapshot was taken at, so a completion can tell whether the answer is already
+        // older than the overlay.
+        struct EditBuild {
+            std::future<terila::world::PreparedChunk> result;
+            std::uint64_t version = 0;
+            terila::world::DimensionKind dimension = terila::world::DimensionKind::Overworld;
+        };
+        std::unordered_map<std::uint64_t, EditBuild> edit_builds_;
         // Where the io thread spent the batch it is building: reset when a batch starts and
         // reported with the batch line, so a change can be measured against these numbers.
         terila::world::ColumnStages chunk_stages_{};

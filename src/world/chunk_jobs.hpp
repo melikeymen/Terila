@@ -7,6 +7,7 @@
 // still being built here.
 
 #include "world/chunk.hpp"
+#include "world/column_build.hpp"
 #include "world/dimension_kind.hpp"
 #include "world/world_generator.hpp"
 
@@ -21,11 +22,28 @@
 
 namespace terila::world {
 
-    // The generated column and the payload a fresh generation streams. Both come out of the
-    // same pass on a worker, so the io thread only does the per-player bookkeeping.
+    namespace trf {
+        class ChunkStore;
+    }
+
+    // Where a prepared column came from: generated from the seed, or read out of the region
+    // file because a previous run already wrote it.
+    enum class ColumnSource {
+        Generated,
+        Stored,
+        Edited,
+    };
+
+    // The payload a column streams, plus the generated copy when the caller still needs it.
+    // Both answers are produced on a worker, so the io thread only does the per-player
+    // bookkeeping.
     struct PreparedChunk {
         Chunk chunk;
         std::vector<std::uint8_t> encoded;
+        ColumnSource source = ColumnSource::Generated;
+        // True when the worker already asked the region about this column, which tells the
+        // caller not to put that read back on the io thread.
+        bool store_checked = false;
     };
 
     class ChunkJobs {
@@ -46,6 +64,20 @@ namespace terila::world {
         // who logs out leaves a whole view distance queued, and generating it would only
         // hold up the next player's chunks.
         std::future<PreparedChunk> prepare(DimensionKind kind, std::int32_t cx, std::int32_t cz,
+            std::function<void()> on_done = {}, std::function<bool()> cancelled = {});
+
+        // The same work, except a column the region already holds comes back as its stored
+        // bytes instead of a regeneration. `column_modified` is read on the io thread before
+        // the job is handed out: a column the overlay edited must not be answered from disk,
+        // because the stored copy is older than those edits.
+        std::future<PreparedChunk> prepare_column(DimensionKind kind, trf::ChunkStore* store,
+            std::int32_t cx, std::int32_t cz, bool column_modified,
+            std::function<void()> on_done = {}, std::function<bool()> cancelled = {});
+
+        // The whole build of an edited column: generate, apply the snapshot, relight, encode.
+        // The edits travel by value because the worker may not read the overlay.
+        std::future<PreparedChunk> prepare_edited(DimensionKind kind, WorldGenerator* generator,
+            std::int32_t cx, std::int32_t cz, ColumnEdits edits, std::int32_t air_state,
             std::function<void()> on_done = {}, std::function<bool()> cancelled = {});
 
         ChunkJobs(const ChunkJobs&) = delete;
