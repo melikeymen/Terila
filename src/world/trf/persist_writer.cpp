@@ -1,0 +1,139 @@
+#include "world/trf/persist_writer.hpp"
+
+#include "log/logger.hpp"
+#include "world/trf/trf_store.hpp"
+
+#include <algorithm>
+#include <span>
+#include <utility>
+
+namespace terila::world::trf {
+
+    PersistWriter& PersistWriter::shared() {
+        static PersistWriter writer;
+        return writer;
+    }
+
+    PersistWriter::PersistWriter() : worker_([this] { work(); }) {}
+
+    PersistWriter::~PersistWriter() {
+        stop();
+    }
+
+    std::uint64_t PersistWriter::enqueue(ChunkStore* store, std::int32_t cx, std::int32_t cz,
+        std::uint8_t flags, std::shared_ptr<const std::vector<std::uint8_t>> bytes,
+        bool edited) {
+        std::unique_lock lock(mutex_);
+        // Exploration is the only thing that outruns the disk, and a column nobody edited is
+        // worth less than the one a player changed: the oldest untouched copy gives way, and
+        // an edited one is waited for instead of dropped.
+        while (queue_.size() >= kMaxQueued) {
+            const auto loose = std::find_if(queue_.begin(), queue_.end(),
+                [](const Entry& entry) { return !entry.edited; });
+            if (loose == queue_.end()) {
+                done_.wait(lock, [this] { return queue_.size() < kMaxQueued || stopping_; });
+                continue;
+            }
+            queue_.erase(loose);
+            ++dropped_;
+        }
+
+        const auto sequence = next_sequence_++;
+        queue_.push_back(Entry{ store, cx, cz, flags, edited, sequence, std::move(bytes) });
+        lock.unlock();
+        wake_.notify_one();
+        return sequence;
+    }
+
+    std::uint64_t PersistWriter::completed() const noexcept {
+        std::lock_guard lock(mutex_);
+        return completed_;
+    }
+
+    bool PersistWriter::pending(std::uint64_t sequence) const {
+        std::lock_guard lock(mutex_);
+        return std::any_of(queue_.begin(), queue_.end(),
+            [sequence](const Entry& entry) { return entry.sequence == sequence; });
+    }
+
+    std::size_t PersistWriter::depth() const noexcept {
+        std::lock_guard lock(mutex_);
+        return queue_.size();
+    }
+
+    std::size_t PersistWriter::dropped() const noexcept {
+        std::lock_guard lock(mutex_);
+        return dropped_;
+    }
+
+    void PersistWriter::drain() {
+        std::unique_lock lock(mutex_);
+        const auto target = next_sequence_ - 1;
+        if (target == 0) {
+            return;
+        }
+        done_.wait(lock, [this, target] { return completed_ >= target || stopping_; });
+    }
+
+    void PersistWriter::stop() {
+        {
+            std::lock_guard lock(mutex_);
+            if (!worker_.joinable()) {
+                return;
+            }
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        done_.notify_all();
+        worker_.join();
+    }
+
+    // The finished entry leaves the queue only after its bytes are on disk, so a column that
+    // is still queued keeps answering as the newest copy of itself.
+    void PersistWriter::work() {
+        while (true) {
+            Entry entry;
+            {
+                std::unique_lock lock(mutex_);
+                wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+                if (queue_.empty()) {
+                    if (stopping_) {
+                        return;
+                    }
+                    continue;
+                }
+                entry = queue_.front();
+            }
+
+            write(entry);
+
+            {
+                std::lock_guard lock(mutex_);
+                const auto written = std::find_if(queue_.begin(), queue_.end(),
+                    [&entry](const Entry& queued) { return queued.sequence == entry.sequence; });
+                if (written != queue_.end()) {
+                    queue_.erase(written);
+                }
+                if (entry.sequence > completed_) {
+                    completed_ = entry.sequence;
+                }
+            }
+            done_.notify_all();
+        }
+    }
+
+    void PersistWriter::write(const Entry& entry) {
+        if (entry.store == nullptr || entry.bytes == nullptr || entry.bytes->empty()) {
+            return;
+        }
+        const auto payload = std::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(entry.bytes->data()), entry.bytes->size());
+        if (auto saved = entry.store->save_chunk(entry.cx, entry.cz, payload, entry.flags);
+            !saved) {
+            LOG_CRITICAL(Chunk, "trf save ({}, {}) failed: {} ({}) — edited chunks now live only "
+                "in memory, a restart loses them", entry.cx, entry.cz,
+                trf::to_string(saved.error().code), saved.error().detail);
+        }
+    }
+
+} // namespace terila::world::trf
