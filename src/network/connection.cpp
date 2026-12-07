@@ -1,5 +1,7 @@
 #include "network/connection.hpp"
 
+#include "world/trf/persist_writer.hpp"
+
 #include "protocol/disconnect.hpp"
 #include "protocol/handshake.hpp"
 #include "protocol/login.hpp"
@@ -293,8 +295,10 @@ namespace terila::network {
         }
 
         // Edits made since the last flush live only in this queue, so writing it here is
-        // what stops a relog from restoring blocks the player had already broken.
+        // what stops a relog from restoring blocks the player had already broken. The writer
+        // is drained for the same reason: the queue in front of it is not the disk.
         flush_pending_saves(pending_saves_.size());
+        terila::world::trf::PersistWriter::shared().drain();
 
         // A player who disconnects steps out of his boat, so the hull keeps no ghost seat.
         if (riding_boat_ != 0 && boats_ != nullptr) {

@@ -89,6 +89,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Region writes leave the io thread: a column's payload is handed to one writer thread
+  that appends the record, computes its CRC, compresses it and flushes the stream, and the
+  io thread only enqueues the payload it already had. A single writer keeps the order the io
+  thread produced, so the newest copy of a column is still the one that lands last, the
+  queue is bounded and gives up the oldest untouched column instead of an edited one, and
+  `/save-all`, a logout and the server's shutdown wait for the writer so the bytes are on
+  disk when they return. The tick's persist line now reports what it hands over and how deep
+  the writer's queue is
 - Re-encoding an edited column — the work every block break and place used to do before it
   returned — runs on a chunk worker: the column's edits travel as a copy taken from the
   overlay, the worker generates the column, puts them on top, relights it and encodes it,
@@ -148,12 +156,12 @@ All notable changes to Terila, newest first. Format follows
 - Every MSVC target compiles with `/bigobj`: without optimization a translation unit keeps a
   section per function and writes more of them than an object file holds by default, so the
   terrain generator test, the chunk pipeline and the worldgen dump stopped a Debug build with
-  C1128 before the tests could run. The flag is set once where the whole build can see it,
-  not in the preset alone, because CI configures with a plain `cmake -B build`
+  C1128 before the tests could run. The flag is set once where the whole build can see it, not
+  in a preset, because a runner configures with a plain `cmake -B build`
 - The despawn test keeps its target inside the world: the zombie's player stood 200 blocks
-  away, past the 128 block despawn radius, so the mob left on the first tick and the test
-  read a goal from a list that no longer held one. The player now stands beyond the
-  zombie's follow range and inside the radius, which is what the test meant to show
+  away, past the 128 block despawn radius, so the mob left on the first tick and the test read
+  a goal from a list that no longer held one. The player now stands beyond the zombie's follow
+  range and inside the radius, which is what the test meant to show
 - The CLA check no longer sits out a signature it was given: the step matched the comment
   sentence exactly, so a contributor who wrote it inside a longer comment was recorded
   nowhere and nothing said why. The trigger now looks for the sentence, re-checks a pull

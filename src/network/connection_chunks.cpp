@@ -4,6 +4,7 @@
 #include "protocol/player_state.hpp"
 #include "world/chunk_encoder.hpp"
 #include "world/column_build.hpp"
+#include "world/trf/persist_writer.hpp"
 #include "world/chunk_decoder.hpp"
 #include "world/simd.hpp"
 
@@ -198,9 +199,11 @@ namespace terila::network {
         // A save still waiting its turn is the newest copy of this column. Loading the
         // region instead would hand back the version from before the last edit, and those
         // old blocks would then be recorded as edits of their own.
-        for (const auto& save : pending_saves_) {
-            if (save.x == cx && save.z == cz && save.dimension == dimension_) {
-                return save.bytes;
+        // Newest first: a column can be queued more than once (a streamed pristine copy, then
+        // an edit), and the last entry is the one this player's client already holds.
+        for (auto it = pending_saves_.rbegin(); it != pending_saves_.rend(); ++it) {
+            if (it->x == cx && it->z == cz && it->dimension == dimension_ && it->bytes) {
+                return *it->bytes;
             }
         }
 
@@ -366,54 +369,62 @@ namespace terila::network {
         while (pending_saves_.size() >= kMaxPendingSaves) {
             pending_saves_.pop_front();
         }
-        pending_saves_.push_back(PendingSave{ cx, cz, encoded, edited, kind });
+        pending_saves_.push_back(PendingSave{ cx, cz,
+            std::make_shared<const std::vector<std::uint8_t>>(encoded), edited, kind, false,
+            0 });
     }
 
-    void Connection::flush_pending_saves(std::size_t budget) {
-        for (std::size_t i = 0; i < budget && !pending_saves_.empty(); ++i) {
-            auto save = std::move(pending_saves_.front());
-            pending_saves_.pop_front();
-            persist_chunk(save.x, save.z, save.bytes, save.edited, save.dimension);
+    // Handing a column to the writer is the whole io thread cost of a save now: the record
+    // append, its CRC, the compression and the stream flush run on the writer's thread.
+    std::size_t Connection::flush_pending_saves(std::size_t budget) {
+        auto& writer = terila::world::trf::PersistWriter::shared();
+        std::size_t handed = 0;
+        for (auto& save : pending_saves_) {
+            if (save.handed_off || save.bytes == nullptr) {
+                continue;
+            }
+            if (handed >= budget) {
+                break;
+            }
+            auto* store = stores_[static_cast<std::size_t>(
+                terila::world::dimension_index(save.dimension))];
+            save.sequence = writer.enqueue(store, save.x, save.z,
+                terila::world::trf::chunk_flags(save.edited, true, true), save.bytes,
+                save.edited);
+            save.handed_off = true;
+            ++handed;
         }
+
+        // A column leaves this queue when its write landed, or when the writer dropped it
+        // because nobody had edited it; either way it is no longer the newest copy here.
+        while (!pending_saves_.empty()) {
+            const auto& front = pending_saves_.front();
+            if (!front.handed_off || writer.pending(front.sequence)) {
+                break;
+            }
+            pending_saves_.pop_front();
+        }
+        return handed;
     }
 
-    // Region writes are the other half of the io thread's chunk work, so the tick reports
-    // them instead of only paying for them: how many landed, what draining cost, what
-    // building an edited column cost before it could be queued, and what is still waiting.
+    // What is left of the io thread's share of a save is the hand-over, so the tick reports
+    // that: how many columns went to the writer, what it cost, what building an edited column
+    // cost, and how deep the writer's queue still is.
     void Connection::tick_persist(std::size_t budget) {
         const auto edit_time = std::exchange(edit_build_time_, std::chrono::microseconds{});
         if (pending_saves_.empty() && edit_time.count() == 0) {
             return;
         }
 
-        const auto queued = pending_saves_.size();
-        const auto drain_started = std::chrono::steady_clock::now();
-        flush_pending_saves(budget);
-        const auto drained = queued - pending_saves_.size();
-        const auto drain_time = since(drain_started);
+        auto& writer = terila::world::trf::PersistWriter::shared();
+        const auto handoff_started = std::chrono::steady_clock::now();
+        const auto handed = flush_pending_saves(budget);
+        const auto handoff_time = since(handoff_started);
 
-        LOG_DEBUG(Chunk, "persist: {} columns written, {} us draining, {} us building edited "
-            "columns, {} still queued", drained, drain_time.count(), edit_time.count(),
-            pending_saves_.size());
-    }
-
-    void Connection::persist_chunk(std::int32_t cx, std::int32_t cz,
-        const std::vector<std::uint8_t>& encoded, bool edited,
-        terila::world::DimensionKind kind) {
-        auto* store = stores_[static_cast<std::size_t>(terila::world::dimension_index(kind))];
-        if (store == nullptr || encoded.empty()) {
-            return;
-        }
-        // Everything written from here on carries light computed by the current rules, which
-        // is what lets the loader stream it back without lighting the column again.
-        const std::uint8_t flags = terila::world::trf::chunk_flags(edited, true, true);
-        const auto payload = std::span<const std::byte>(
-            reinterpret_cast<const std::byte*>(encoded.data()), encoded.size());
-        if (auto saved = store->save_chunk(cx, cz, payload, flags); !saved) {
-            LOG_CRITICAL(Chunk, "trf save ({}, {}) failed: {} ({}) — edited chunks now live only "
-                "in memory, a restart loses them", cx, cz,
-                terila::world::trf::to_string(saved.error().code), saved.error().detail);
-        }
+        LOG_DEBUG(Chunk, "persist: {} columns handed to the writer, {} us handing off, {} us "
+            "building edited columns, {} here, {} writing, {} dropped", handed,
+            handoff_time.count(), edit_time.count(), pending_saves_.size(), writer.depth(),
+            writer.dropped());
     }
 
     // The generator lit the world before any block was touched. Encoding an edited chunk as
@@ -567,6 +578,9 @@ namespace terila::network {
             persist_chunk_edits(cx, cz);
         }
         flush_pending_saves(pending_saves_.size());
+        // /save-all promises the bytes are on disk when it returns, so it waits for the
+        // writer instead of only for the queue in front of it.
+        terila::world::trf::PersistWriter::shared().drain();
         return true;
     }
 
