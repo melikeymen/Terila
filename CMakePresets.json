@@ -33,7 +33,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "$env{VSINSTALLDIR}Common7/IDE/CommonExtensions/Microsoft/CMake/cmake/Microsoft/SegmentHeap.cmake",
-        "CMAKE_CXX_FLAGS_DEBUG": "/MP /utf-8 /Z7 /Od /RTC1"
+        "CMAKE_CXX_FLAGS_DEBUG": "/MP /utf-8 /Z7 /Od /RTC1 /bigobj"
       }
     },
     {

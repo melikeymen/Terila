@@ -288,7 +288,10 @@ TEST(MobTest, ADistantPlayerIsIgnored) {
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
  
-    const std::vector<entity::PlayerPos> players = { {0.0, 64.0, 200.0, 7} };
+    // Far enough to be outside the zombie's follow range, near enough to stay inside the
+    // 128 block despawn radius: past that the mob leaves the world on the first tick and
+    // there is no goal left to read.
+    const std::vector<entity::PlayerPos> players = { {0.0, 64.0, 60.0, 7} };
     for (int tick = 0; tick < 120; ++tick) {
         mobs.tick(players);
     }
