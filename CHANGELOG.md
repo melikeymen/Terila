@@ -89,6 +89,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A chunk batch reports where its `chunk_at` time went — region read, decode, baseline
+  generation, overlay write, relight and encode — and how many columns passed 2 ms on their
+  own, so the next bottleneck is picked from numbers instead of from the total. The tick
+  reports region writes the same way: how many landed, what draining the queue cost, what
+  building an edited column cost before it could be queued, and how many are still waiting
 - A log line no longer holds the thread that logged it: it is formatted where it is
   written and handed to a writer thread through a bounded queue, so the io thread that
   serves the players does not wait for `fwrite`, `fflush` or the file's own flush. A queue

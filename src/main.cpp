@@ -1314,8 +1314,9 @@ int main() {
                     conn->tick_chunks();
                     conn->tick_time();
                     // Region writes block the io thread for everyone, so a connection
-                    // drains a handful per tick instead of a whole burst.
-                    conn->flush_pending_saves(8);
+                    // drains a handful per tick instead of a whole burst, and reports what
+                    // that cost to the debug log.
+                    conn->tick_persist(8);
                     ++it;
                 }
                 else {
