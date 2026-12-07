@@ -90,6 +90,8 @@ namespace terila::commands {
         std::function<std::vector<std::string>()> report;
         // Reads one package again, or every package when the id is empty.
         std::function<bool(std::string_view)> reload;
+        // Stops one package without touching its files. A reload starts it again.
+        std::function<bool(std::string_view)> stop;
     };
     void set_plugin_admin(PluginAdmin admin);
     void install_weather(Registry& registry);

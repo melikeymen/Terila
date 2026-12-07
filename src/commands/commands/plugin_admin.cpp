@@ -50,6 +50,23 @@ namespace terila::commands {
             return Result{ 1, true };
         }
 
+        Result run_stop(Exec& exec) {
+            Origin& origin = exec.origin;
+            const auto* id = exec.args.get<std::string>("id");
+            if (id == nullptr || !admin().stop) {
+                origin.say(kUnavailable);
+                return Result{ 0, false };
+            }
+            if (!admin().stop(*id)) {
+                origin.say("No plugin with that id is loaded");
+                return Result{ 0, false };
+            }
+            // The package keeps its files and its line in the list, so a reload is all it
+            // takes to have it back.
+            origin.say("Stopped " + *id + "; reload it to start it again");
+            return Result{ 1, true };
+        }
+
         Result run_reload_one(Exec& exec) {
             Origin& origin = exec.origin;
             const auto* id = exec.args.get<std::string>("id");
@@ -85,6 +102,9 @@ namespace terila::commands {
         Node& reload = plugins.literal("reload", Capability::Owner);
         reload.executes(run_reload_all);
         reload.argument("id", Parser::text()).executes(run_reload_one);
+
+        Node& disable = plugins.literal("disable", Capability::Owner);
+        disable.argument("id", Parser::text()).executes(run_stop);
     }
 
 } // namespace terila::commands

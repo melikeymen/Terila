@@ -72,6 +72,11 @@ namespace terila::plugin {
         // several packages at once. False when nothing was ever loaded to know where to look.
         bool reload_all();
 
+        // Stops one plugin now, without touching its files: the package stays in the list with
+        // the reason, so an operator can see why nothing answers and start it again with a
+        // reload. False when no package with that id was loaded.
+        bool stop(std::string_view id);
+
         // One printable line per package, in load order: what was found and what the gate
         // decided about it. This is what an operator reads instead of the server's log.
         std::vector<std::string> report() const;

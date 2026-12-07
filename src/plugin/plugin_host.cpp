@@ -186,6 +186,22 @@ namespace terila::plugin {
         return true;
     }
 
+    bool PluginHost::stop(std::string_view id) {
+        const auto found = std::find_if(plugins_.begin(), plugins_.end(),
+            [id](const Plugin& plugin) { return plugin.manifest.id == id; });
+        if (found == plugins_.end()) {
+            return false;
+        }
+
+        // Releasing first means nothing of the stopped plugin is called again: its instance,
+        // its windows, its commands and its timers are gone before the status says so.
+        release(id);
+        found->enabled = false;
+        found->status = "disabled: an operator stopped it";
+        LOG_WARN(Plugin, "{} was stopped by an operator", id);
+        return true;
+    }
+
     std::vector<std::string> PluginHost::report() const {
         std::vector<std::string> lines;
         lines.reserve(plugins_.size());

@@ -1231,3 +1231,27 @@ TEST(CommandDispatchTest, PluginsCommandSaysWhenTheBuildHasNoPlugins) {
     ASSERT_FALSE(harness.replies.empty());
     EXPECT_NE(harness.replies.back().find("not available"), std::string::npos);
 }
+
+TEST(CommandDispatchTest, PluginsDisableStopsThePackageById) {
+    AdminReset reset;
+    Harness harness;
+    std::string stopped;
+    commands::set_plugin_admin({
+        [] { return std::vector<std::string>{}; },
+        [](std::string_view) { return true; },
+        [&stopped](std::string_view id) {
+            stopped = std::string(id);
+            return id == "demo";
+        } });
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_TRUE(harness.registry.run(origin, "plugins disable demo", scope).ok);
+    EXPECT_EQ(stopped, "demo");
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Stopped demo"), std::string::npos);
+
+    EXPECT_FALSE(harness.registry.run(origin, "plugins disable ghost", scope).ok);
+    EXPECT_NE(harness.replies.back().find("No plugin with that id is loaded"),
+        std::string::npos);
+}

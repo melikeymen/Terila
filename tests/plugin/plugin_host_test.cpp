@@ -2819,3 +2819,30 @@ TEST(PluginHost, ReportGivesOneLinePerPackage) {
         << "a line starts with the id and the version: " << lines.front();
     host.unload_all();
 }
+
+TEST(PluginHost, AnOperatorCanStopAPluginAndReloadStartsItAgain) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    ASSERT_NE(find_plugin("demo"), nullptr);
+
+    EXPECT_TRUE(host.stop("demo"));
+    const Plugin* stopped = find_plugin("demo");
+    ASSERT_NE(stopped, nullptr) << "a stopped package keeps its line";
+    EXPECT_FALSE(stopped->enabled);
+    EXPECT_NE(stopped->status.find("operator"), std::string::npos) << stopped->status;
+    EXPECT_EQ(host.live_stores(), 0u) << "the instance is gone, not just marked";
+    EXPECT_FALSE(host.stop("nope"));
+
+    // The files were never touched, so reading the package again is what starts it.
+    EXPECT_TRUE(host.reload("demo"));
+    ASSERT_NE(find_plugin("demo"), nullptr);
+    EXPECT_EQ(host.plugins().size(), 1u);
+    EXPECT_EQ(find_plugin("demo")->status.find("operator"), std::string::npos)
+        << "the gate's own answer replaced the operator's: " << find_plugin("demo")->status;
+    host.unload_all();
+}

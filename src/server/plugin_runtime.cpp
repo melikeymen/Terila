@@ -206,4 +206,8 @@ namespace terila::server {
         return host.reload(id);
     }
 
+    bool PluginRuntime::stop(std::string_view id) {
+        return plugin::PluginHost::instance().stop(id);
+    }
+
 } // namespace terila::server

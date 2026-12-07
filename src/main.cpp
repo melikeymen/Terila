@@ -1067,7 +1067,8 @@ int main() {
     // so the server does not have to restart to pick either up.
     terila::commands::set_plugin_admin({
         [&plugins] { return plugins.report(); },
-        [&plugins](std::string_view id) { return plugins.reload(id); } });
+        [&plugins](std::string_view id) { return plugins.reload(id); },
+        [&plugins](std::string_view id) { return plugins.stop(id); } });
 
     std::vector<std::weak_ptr<terila::network::Connection>> players;
 

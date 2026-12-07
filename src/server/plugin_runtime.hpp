@@ -42,6 +42,10 @@ namespace terila::server {
         // Reads one package again from disk, or every package when the id is empty. False
         // when the id names nothing that loaded.
         bool reload(std::string_view id);
+
+        // Stops one plugin until it is read again. False when the id names nothing that
+        // loaded.
+        bool stop(std::string_view id);
     };
 
 } // namespace terila::server
