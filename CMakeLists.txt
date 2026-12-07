@@ -31,6 +31,15 @@ if(WIN32)
     add_compile_definitions(_WIN32_WINNT=0x0601)
 endif()
 
+if(MSVC)
+    # A debug build keeps a section per function, and the heaviest units -- the terrain
+    # generator tests, the chunk pipeline, the worldgen dump -- write more of them than an
+    # object file holds by default. Room a unit does not fill costs nothing, so the flag is
+    # set for every target here instead of one by one, and a plain `cmake -B build` on a
+    # runner gets it as well as the presets do.
+    add_compile_options(/bigobj)
+endif()
+
 # The integer vector layer. The scalar reference lives in the header, every x86 build carries
 # an SSE2 set, and the AVX2 and AVX-512 sets are translation units of their own with the
 # flags they need, so a caller is never built for more than the machine can run. The wide

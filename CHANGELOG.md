@@ -153,6 +153,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Every MSVC target compiles with `/bigobj`: without optimization a translation unit keeps a
+  section per function and writes more of them than an object file holds by default, so the
+  terrain generator test, the chunk pipeline and the worldgen dump stopped a Debug build with
+  C1128 before the tests could run. The flag is set once where the whole build can see it, not
+  in a preset, because a runner configures with a plain `cmake -B build`
+- The despawn test keeps its target inside the world: the zombie's player stood 200 blocks
+  away, past the 128 block despawn radius, so the mob left on the first tick and the test read
+  a goal from a list that no longer held one. The player now stands beyond the zombie's follow
+  range and inside the radius, which is what the test meant to show
 - The CLA check no longer sits out a signature it was given: the step matched the comment
   sentence exactly, so a contributor who wrote it inside a longer comment was recorded
   nowhere and nothing said why. The trigger now looks for the sentence, re-checks a pull
