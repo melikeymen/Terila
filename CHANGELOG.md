@@ -89,6 +89,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Re-encoding an edited column — the work every block break and place used to do before it
+  returned — runs on a chunk worker: the column's edits travel as a copy taken from the
+  overlay, the worker generates the column, puts them on top, relights it and encodes it,
+  and the payload joins the save queue when it is done. A column carries the overlay version
+  its snapshot was taken at, so a completion whose column changed meanwhile is thrown away
+  and built again instead of writing bytes older than the edits, and a logout writes the
+  columns still building the slow way so a disconnect never drops one
 - A column the region file already holds is read on a chunk worker instead of on the io
   thread: the read, the CRC check and the payload copy no longer sit in front of every other
   player's packets during a revisit, and only the per-player bookkeeping (the save queue, the

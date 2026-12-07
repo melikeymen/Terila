@@ -1297,7 +1297,7 @@ int main() {
                             continue;
                         }
                         for (const auto chunk : falling_dirty_chunks) {
-                            conn->persist_chunk_edits(
+                            conn->persist_chunk_edits_soon(
                                 static_cast<std::int32_t>(chunk >> 32),
                                 static_cast<std::int32_t>(chunk & 0xFFFFFFFFu));
                         }

@@ -148,6 +148,8 @@ target_sources(terila PRIVATE
     "src/world/simd.hpp"
     "src/world/simd_kernels.hpp"
     "src/world/chunk_cache.hpp"
+    "src/world/column_build.cpp"
+    "src/world/column_build.hpp"
     "src/world/chunk_jobs.cpp"
     "src/world/chunk_jobs.hpp"
     "src/world/worldgen/gpu/density_device.cpp"
@@ -567,8 +569,17 @@ terila_copy_runtime(nbt_tests)
 
 add_executable(chunk_tests
     "src/config/runtime_config.cpp"
+    "src/world/column_build.cpp"
     "src/world/chunk_jobs.cpp"
     "src/world/worldgen/gpu/density_device.cpp"
+    "src/world/trf/trf_crc32c.cpp"
+    "src/world/trf/trf_sha256.cpp"
+    "src/world/trf/trf_file.cpp"
+    "src/world/trf/trf_header.cpp"
+    "src/world/trf/trf_slot.cpp"
+    "src/world/trf/trf_lz4.cpp"
+    "src/world/trf/trf_region.cpp"
+    "src/world/trf/trf_store.cpp"
     "src/data/input_store.cpp"
     "tests/world/block_break_test.cpp"
     "tests/world/falling_blocks_test.cpp"
@@ -614,7 +625,8 @@ target_include_directories(chunk_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${googletest_SOURCE_DIR}/googletest/include"
 )
-target_link_libraries(chunk_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json terila_asio)
+target_link_libraries(chunk_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
+    terila_asio OpenSSL::Crypto)
 
 # Spike for the plugin API design (design/plugin-api.md, section 10): what the host
 # dispatch table costs, and what a call into a wasm module would cost. The runtime is found
@@ -850,6 +862,7 @@ add_executable(all_tests
     "tests/world/chunk_cache_test.cpp"
     "tests/world/chunk_jobs_test.cpp"
     "tests/world/chunk_timings_test.cpp"
+    "tests/world/column_build_test.cpp"
     "tests/world/chunk_decoder_test.cpp"
     "tests/world/chunk_encoder_test.cpp"
     "tests/world/day_cycle_test.cpp"
@@ -898,6 +911,7 @@ add_executable(all_tests
     "src/commands/commands/experience.cpp"
     "src/data/input_store.cpp"
     "src/config/runtime_config.cpp"
+    "src/world/column_build.cpp"
     "src/world/chunk_jobs.cpp"
     "src/world/worldgen/gpu/density_device.cpp"
     "src/world/trf/trf_crc32c.cpp"

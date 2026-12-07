@@ -7,6 +7,7 @@
 // still being built here.
 
 #include "world/chunk.hpp"
+#include "world/column_build.hpp"
 #include "world/dimension_kind.hpp"
 #include "world/world_generator.hpp"
 
@@ -30,6 +31,7 @@ namespace terila::world {
     enum class ColumnSource {
         Generated,
         Stored,
+        Edited,
     };
 
     // The payload a column streams, plus the generated copy when the caller still needs it.
@@ -70,6 +72,12 @@ namespace terila::world {
         // because the stored copy is older than those edits.
         std::future<PreparedChunk> prepare_column(DimensionKind kind, trf::ChunkStore* store,
             std::int32_t cx, std::int32_t cz, bool column_modified,
+            std::function<void()> on_done = {}, std::function<bool()> cancelled = {});
+
+        // The whole build of an edited column: generate, apply the snapshot, relight, encode.
+        // The edits travel by value because the worker may not read the overlay.
+        std::future<PreparedChunk> prepare_edited(DimensionKind kind, WorldGenerator* generator,
+            std::int32_t cx, std::int32_t cz, ColumnEdits edits, std::int32_t air_state,
             std::function<void()> on_done = {}, std::function<bool()> cancelled = {});
 
         ChunkJobs(const ChunkJobs&) = delete;

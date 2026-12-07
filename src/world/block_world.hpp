@@ -134,8 +134,47 @@ namespace terila::world {
 
         bool set(const BlockPos& pos, std::int32_t state,
             DimensionKind kind = DimensionKind::Overworld) {
-            cells(kind)[chunk_key(pos.x >> 4, pos.z >> 4)][pos_key(pos)] = state;
+            const auto key = chunk_key(pos.x >> 4, pos.z >> 4);
+            auto& column = cells(kind)[key];
+            const auto found = column.find(pos_key(pos));
+            if (found != column.end() && found->second == state) {
+                // Writing the value a cell already holds changes nothing, so it must not look
+                // like a new edit to a build that is already running.
+                return true;
+            }
+            column[pos_key(pos)] = state;
+            ++revisions(kind)[key];
             return true;
+        }
+
+        // Bumped whenever a column's edits change, which is how a build that started from a
+        // snapshot can tell that its answer already describes an older overlay.
+        std::uint64_t version(std::int32_t cx, std::int32_t cz,
+            DimensionKind kind = DimensionKind::Overworld) const {
+            const auto& table = revisions(kind);
+            const auto it = table.find(chunk_key(cx, cz));
+            return it == table.end() ? 0 : it->second;
+        }
+
+        // Every edit the nine columns around a coordinate hold, as plain values. A worker
+        // may not read the table the io thread writes, so the cells travel as a copy.
+        std::vector<std::pair<BlockPos, std::int32_t>> cells_around(std::int32_t cx,
+            std::int32_t cz, DimensionKind kind = DimensionKind::Overworld) const {
+            std::vector<std::pair<BlockPos, std::int32_t>> out;
+            const auto& table = cells(kind);
+            for (std::int32_t dz = -1; dz <= 1; ++dz) {
+                for (std::int32_t dx = -1; dx <= 1; ++dx) {
+                    const auto it = table.find(chunk_key(cx + dx, cz + dz));
+                    if (it == table.end()) {
+                        continue;
+                    }
+                    out.reserve(out.size() + it->second.size());
+                    for (const auto& [cell, state] : it->second) {
+                        out.emplace_back(BlockPos{ cell.x, cell.y, cell.z }, state);
+                    }
+                }
+            }
+            return out;
         }
 
         std::int32_t get(const BlockPos& pos, std::int32_t fallback,
@@ -213,6 +252,7 @@ namespace terila::world {
             DimensionKind kind = DimensionKind::Overworld) {
             auto& entries = cells(kind)[chunk_key(chunk.x, chunk.z)];
             entries.clear();
+            ++revisions(kind)[chunk_key(chunk.x, chunk.z)];
             for (int sy = 0; sy < chunk.section_count; ++sy) {
                 const auto& sec = chunk.sections[sy];
                 for (int i = 0; i < 4096; ++i) {
@@ -230,6 +270,7 @@ namespace terila::world {
     private:
         using ChunkCells = std::unordered_map<PosKey, std::int32_t, PosKeyHash>;
         using Table = std::unordered_map<std::uint64_t, ChunkCells>;
+        using Revisions = std::unordered_map<std::uint64_t, std::uint64_t>;
 
         Table& cells(DimensionKind kind) {
             return chunks_[static_cast<std::size_t>(dimension_index(kind))];
@@ -239,7 +280,16 @@ namespace terila::world {
             return chunks_[static_cast<std::size_t>(dimension_index(kind))];
         }
 
+        Revisions& revisions(DimensionKind kind) {
+            return revisions_[static_cast<std::size_t>(dimension_index(kind))];
+        }
+
+        const Revisions& revisions(DimensionKind kind) const {
+            return revisions_[static_cast<std::size_t>(dimension_index(kind))];
+        }
+
         std::array<Table, kDimensionCount> chunks_;
+        std::array<Revisions, kDimensionCount> revisions_;
     };
 
 }

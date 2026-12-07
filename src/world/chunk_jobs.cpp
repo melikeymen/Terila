@@ -150,6 +150,49 @@ namespace terila::world {
         return done;
     }
 
+    std::future<PreparedChunk> ChunkJobs::prepare_edited(DimensionKind kind,
+        WorldGenerator* generator, std::int32_t cx, std::int32_t cz, ColumnEdits edits,
+        std::int32_t air_state, std::function<void()> on_done,
+        std::function<bool()> cancelled) {
+        std::packaged_task<PreparedChunk()> task(
+            [kind, generator, cx, cz, edits = std::move(edits), air_state,
+                done = std::move(on_done), cancel = std::move(cancelled)]() mutable {
+                try {
+                    if (cancel && cancel()) {
+                        if (done) {
+                            done();
+                        }
+                        return PreparedChunk{};
+                    }
+                    PreparedChunk prepared;
+                    prepared.chunk = build_edited_column(kind, *generator, cx, cz, edits,
+                        air_state);
+                    prepared.encoded = encode::encode(prepared.chunk);
+                    prepared.source = ColumnSource::Edited;
+                    if (done) {
+                        done();
+                    }
+                    return prepared;
+                }
+                catch (...) {
+                    // A build that failed must still wake its owner: a future nobody is
+                    // woken for leaves the column unwritten without a word.
+                    if (done) {
+                        done();
+                    }
+                    throw;
+                }
+            });
+
+        auto done = task.get_future();
+        {
+            std::lock_guard lock(mutex_);
+            queue_.push_back(std::move(task));
+        }
+        wake_.notify_one();
+        return done;
+    }
+
     void ChunkJobs::work() {
         while (true) {
             std::packaged_task<PreparedChunk()> task;
