@@ -287,15 +287,16 @@ TEST(MobTest, ADistantPlayerIsIgnored) {
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
-
+ 
     const std::vector<entity::PlayerPos> players = { {0.0, 64.0, 200.0, 7} };
     for (int tick = 0; tick < 120; ++tick) {
         mobs.tick(players);
     }
+    ASSERT_FALSE(mobs.mobs().empty())
+        << "the zombie died or despawned during the 120 ticks";
     EXPECT_NE(mobs.mobs().front().goal, entity::GoalKind::Melee)
         << "35 blocks of follow range is the zombie's limit";
 }
-
 TEST(MobTest, AFedMobFallsInLoveAndTwoOfThemMakeABaby) {
     entity::MobManager mobs;
     make_manager(mobs);
