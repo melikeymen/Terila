@@ -641,6 +641,28 @@ target_include_directories(chunk_tests PRIVATE
 target_link_libraries(chunk_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
     terila_asio OpenSSL::Crypto)
 
+# The hot loop baseline (issue #25): times the loops the vector layer is aimed at — column
+# generation, section and light packing, the settle scan, the noise sampler and the chunk
+# encode/decode path — so a kernel change can be compared with the numbers it started from.
+add_executable(terila_bench
+    "tools/bench_hot_loops.cpp"
+    "src/data/input_store.cpp"
+    "src/world/worldgen/gpu/density_device.cpp"
+    "src/log/logger.cpp"
+)
+if(MSVC)
+    target_compile_options(terila_bench PRIVATE /utf-8)
+endif()
+if(WIN32)
+    target_compile_definitions(terila_bench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+target_include_directories(terila_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# The baseline table has to say which configuration it came from, so the tool is told at
+# build time instead of guessing from NDEBUG.
+target_compile_definitions(terila_bench PRIVATE TERILA_BENCH_BUILD="$<CONFIG>")
+target_link_libraries(terila_bench PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson
+    terila_asio OpenSSL::Crypto terila_simd)
+
 # Spike for the plugin API design (design/plugin-api.md, section 10): what the host
 # dispatch table costs, and what a call into a wasm module would cost. The runtime is found
 # at run time, so this target has no dependencies.

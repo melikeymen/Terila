@@ -7,6 +7,20 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The hot loops have numbers now, and a tool that produces them again: `terila_bench`
+  (`tools/bench_hot_loops.cpp`) times column generation against the real generator and the
+  checked-in data, chunk section packing, the light engine's flood fill and nibble packing,
+  the heightmap settle scan, the noise sampler, and the chunk encode, packet write and decode
+  path — each case builds its input once, warms up, then reports the median of several rounds,
+  so a single slow round on a shared machine cannot move the number. `--backend
+  scalar|sse2|avx2|avx512` pins the integer vector layer through `simd::pin_backend`, so a
+  kernel change can be compared against the same machine's other sets, and
+  `TERILA_WORLDGEN_TIME=1` adds the generator's own stage timers. `docs/performance.md` holds
+  the baseline table with the machine it was taken on: ~144 ms per generated column, 0.275 ms
+  per 192 packed sections, 8.5 ms for eight full light passes, and the settle scan as the one
+  loop where width already pays (0.435 ms scalar against 0.193 ms dispatched). Column
+  generation is dominated by the structure, ore and column-top stages, which is where a change
+  aimed at whole-chunk time has to look
 - An operator can see what the plugins did and re-read them without a restart: `/plugins`
   answers one line per package, id and version first, with what the gate decided about it, and
   `/plugins reload <id>` — or `/plugins reload` for every package — releases that instance,
