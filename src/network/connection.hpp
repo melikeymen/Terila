@@ -158,7 +158,7 @@ namespace terila::network {
 
         // Persists a few of the chunks generated while streaming, so the initial chunk
         // burst is not serialised behind region-file writes on the IO thread.
-        void flush_pending_saves(std::size_t budget);
+        std::size_t flush_pending_saves(std::size_t budget);
 
         // The tick drains the save queue through this, so what region writes cost the io
         // thread is reported instead of only paid.
@@ -414,9 +414,6 @@ namespace terila::network {
         // chunk, and generating it twice per load is the expensive part.
         void apply_loaded_chunk(const terila::world::Chunk& chunk,
             const terila::world::Chunk& generated);
-        void persist_chunk(std::int32_t cx, std::int32_t cz,
-            const std::vector<std::uint8_t>& encoded, bool edited,
-            terila::world::DimensionKind kind);
         // Chunks generated while streaming are written back on later ticks.
         void queue_persist(std::int32_t cx, std::int32_t cz,
             const std::vector<std::uint8_t>& encoded, bool edited,
@@ -676,11 +673,16 @@ namespace terila::network {
         struct PendingSave {
             std::int32_t x = 0;
             std::int32_t z = 0;
-            std::vector<std::uint8_t> bytes;
+            // Shared with the writer: handing the payload over does not take it away, so the
+            // column keeps answering as the newest copy of itself until the write lands.
+            std::shared_ptr<const std::vector<std::uint8_t>> bytes;
             // A column that carries player edits must not be written back as pristine.
             bool edited = false;
             // A save queued before a dimension change still belongs to the old world.
             terila::world::DimensionKind dimension = terila::world::DimensionKind::Overworld;
+            // Set once the writer owns a copy, with the sequence its write will finish at.
+            bool handed_off = false;
+            std::uint64_t sequence = 0;
         };
         std::deque<PendingSave> pending_saves_;
         // The edited columns whose build is running on a worker. A column carries the version

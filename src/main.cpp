@@ -28,6 +28,7 @@
 #include "world/world_context.hpp"
 #include "world/world_generator.hpp"
 #include "version/mc_version.hpp"
+#include "world/trf/persist_writer.hpp"
 #include "world/trf/trf_store.hpp"
 #include "commands/registry.hpp"
 #include "server/plugin_runtime.hpp"
@@ -1399,6 +1400,10 @@ int main() {
     // Plugin instances hold engine stores and wasm memory, so they are released while the
     // log still writes.
     plugins.unload();
+
+    // Every column the writer still holds is written before the metadata is flushed and the
+    // stores go away with this function's locals.
+    terila::world::trf::PersistWriter::shared().stop();
 
     if (auto flushed = chunk_store.flush(); !flushed) {
         LOG_WARN(Main, "flushing region metadata failed: {}", flushed.error().detail);
