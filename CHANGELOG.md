@@ -21,6 +21,32 @@ All notable changes to Terila, newest first. Format follows
   loop where width already pays (0.435 ms scalar against 0.193 ms dispatched). Column
   generation is dominated by the structure, ore and column-top stages, which is where a change
   aimed at whole-chunk time has to look
+- Villagers live in the world: `/summon villager` places a person with a career, an offer list
+  built from the game's own trade data, and a day of its own. A career rolls its level's trade
+  set the way the game does — `amount` distinct offers out of the level's tag — so an armorer
+  who appears is not a walking table but one of the armorer's possible shopfronts, and the two
+  careers without trades, `none` and `nitwit`, really have nothing to sell. Prices are live:
+  the first cost grows with the offer's demand and shrinks with the reputation the village
+  holds of the player, both at the trade's own `reputation_discount` scale, and never leaves
+  the one-item floor. A sale takes both costs and hands back the result, refuses before it
+  takes anything when the inventory is full, and runs an offer out of stock at its `max_uses`;
+  a restock comes at most twice a day, the second one 2400 ticks after the first, rolls each
+  offer's demand forward the way `MerchantOffer#updateDemand` does, and starts the day over
+  once a full day has passed. Trading pays the villager the trade's xp, and the five career
+  levels (10, 70, 150, 250 xp) each add their own offers, so a master sells what a novice
+  cannot. The day decides how a villager behaves: work from morning to noon at its own stroll,
+  the noon meeting, then the evening rest and the night's sleep, where it stays exactly where
+  it is instead of wandering off. The tables come from a new generator,
+  `tools/extract_villager_data.py`, which reads `villager_profession.json`, `trade_set.json`,
+  `villager_trade.json` and the villager trade tags; the 27 trades that only some villagers may
+  offer (`merchant_predicate`) and the 34 whose result carries more than its item
+  (`given_item_modifier`, the explorer maps and random enchantments) need systems this server
+  does not have, so the generator leaves them out and says how many on every run; a level whose
+  whole list went that way keeps its row in the ladder and simply offers nothing (the armorer's
+  last two, and the smiths' last levels, are the seven that are empty today). The mob table
+  now carries the villager as well: `tools/extract_mob_data.py` used to drop every Misc type,
+  and a Misc type that thinks (the villager runs on brain activities, not a goal selector) is
+  now a row of its own
 - An operator can see what the plugins did and re-read them without a restart: `/plugins`
   answers one line per package, id and version first, with what the gate decided about it, and
   `/plugins reload <id>` — or `/plugins reload` for every package — releases that instance,

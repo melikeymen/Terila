@@ -744,6 +744,7 @@ namespace terila::entity::data {
         { "minecraft:tropical_fish", MobCategory::WaterAmbient, 0.500f, 0.400f, 3.0f, 0.700f, 2.00f, 32.0f, 0.0f, SpawnPlacement::InWater, SpawnLight::Any, 422, 3, 69, 0 },
         { "minecraft:turtle", MobCategory::Creature, 1.200f, 0.400f, 30.0f, 0.250f, 2.00f, 32.0f, 0.0f, SpawnPlacement::OnGround, SpawnLight::Bright, 425, 9, 69, 1 },
         { "minecraft:vex", MobCategory::Monster, 0.400f, 0.800f, 14.0f, 0.700f, 4.00f, 32.0f, 0.0f, SpawnPlacement::NoRestrictions, SpawnLight::Dark, 434, 7, 70, 0 },
+        { "minecraft:villager", MobCategory::Misc, 0.600f, 1.950f, 20.0f, 0.500f, 2.00f, 32.0f, 0.0f, SpawnPlacement::OnGround, SpawnLight::Any, 441, 0, 70, 0 },
         { "minecraft:vindicator", MobCategory::Monster, 0.600f, 1.950f, 24.0f, 0.350f, 5.00f, 12.0f, 0.0f, SpawnPlacement::NoRestrictions, SpawnLight::Dark, 441, 12, 70, 0 },
         { "minecraft:wandering_trader", MobCategory::Creature, 0.600f, 1.950f, 20.0f, 0.700f, 2.00f, 32.0f, 0.0f, SpawnPlacement::OnGround, SpawnLight::Any, 453, 9, 70, 0 },
         { "minecraft:warden", MobCategory::Monster, 0.900f, 2.900f, 500.0f, 0.300f, 30.00f, 24.0f, 0.0f, SpawnPlacement::NoRestrictions, SpawnLight::Dark, 462, 0, 70, 0 },

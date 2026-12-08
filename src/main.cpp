@@ -1273,7 +1273,7 @@ int main() {
                 --spawn_cooldown;
             }
             spawner.set_difficulty(*world_difficulty);
-            mobs.tick(player_positions, *world_difficulty, clock->night());
+            mobs.tick(player_positions, *world_difficulty, clock->night(), clock->game_time);
 
             // The mobs that landed a hit this tick: only the owning connection can take the
             // damage, so the hub routes it by entity id.
