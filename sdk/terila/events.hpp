@@ -32,6 +32,35 @@ namespace terila::sdk {
     //   extern "C" std::int32_t terila_chat(std::int32_t sender, std::uint32_t text,
     //       std::uint32_t length);
 
+    // One command a player typed, when the host called the plugin that registered that name.
+    // The name lives at abi::kCommandAddress and the argument text in the event window, both
+    // for the call that delivers them only. The arguments are everything after the name, so a
+    // bare command carries none.
+    struct CommandCall {
+        std::int32_t sender = 0;
+        std::string_view name;
+        std::string_view args;
+    };
+
+    [[nodiscard]] inline CommandCall command_call(std::int32_t sender, std::uint32_t name,
+        std::uint32_t name_length, std::uint32_t args, std::uint32_t args_length) noexcept {
+        if (name_length > abi::kMaxCommandName) name_length = abi::kMaxCommandName;
+        if (args_length > abi::kMaxEventText) args_length = abi::kMaxEventText;
+        return CommandCall{ sender,
+            std::string_view(reinterpret_cast<const char*>(static_cast<std::uintptr_t>(name)),
+                name_length),
+            std::string_view(reinterpret_cast<const char*>(static_cast<std::uintptr_t>(args)),
+                args_length) };
+    }
+
+    // The export a plugin declares to answer the command it registered, granted with the same
+    // command.register the name came from. Only the plugin that registered the word is called,
+    // so a chat listener cannot answer for a command it does not own; answering 1 keeps the
+    // server from reading the line as one of its own.
+    //
+    //   extern "C" std::int32_t terila_command(std::int32_t sender, std::uint32_t name,
+    //       std::uint32_t name_length, std::uint32_t args, std::uint32_t args_length);
+
     // One client packet the plugin asked to see. The payload lives in the host's packet window
     // for the call that delivers it, and a packet longer than the window arrives cut to
     // abi::kMaxPacketBytes bytes; length is what the host actually copied.

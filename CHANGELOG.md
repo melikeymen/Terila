@@ -26,6 +26,14 @@ All notable changes to Terila, newest first. Format follows
   timers and windows, and how many keys its store has and where. An operator writing a grant
   therefore reads the request here instead of guessing capability names
 
+- A plugin's registered command reaches it as a command: `command.register` also grants the
+  `terila_command` export, and a line naming a registered word goes to the plugin that
+  registered it — the word in a window of its own and the arguments after the first space in
+  the event window — before any chat listener sees the line, so a plugin answers `/greet hello`
+  without cutting a sentence apart and without also asking for chat.receive. Only the owner of
+  the word is called, an answer other than zero keeps the server's own registry from reading
+  the line, and a module without the export, or one that answers zero, leaves everything as it
+  was
 - A plugin can stop a client packet: `packet.cancel` gives the `packets` service a
   `Packets::cancel` that names an id the plugin may drop, and an answer other than zero from
   its `terila_packet` export keeps the server from handling that packet. A named id is
@@ -172,6 +180,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The WebAssembly side builds again: the host split had left `guest_abi.cpp` holding a second
+  copy of its own helpers along with the constants the header already declares, and the
+  `windows.h` include the `HMODULE` cast needs was missing, so a build with `TERILA_WASMTIME_DIR`
+  set failed before a plugin could ever be linked. The store count is a function the reporter
+  can reach instead of a file-local counter, the little-endian writers are declared once and
+  defined once, and the resolved C API table is inline
 - Every MSVC target compiles with `/bigobj`: without optimization a translation unit keeps a
   section per function and writes more of them than an object file holds by default, so the
   terrain generator test, the chunk pipeline and the worldgen dump stopped a Debug build with

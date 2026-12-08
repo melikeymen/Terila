@@ -19,6 +19,9 @@
 #include "plugin/services.hpp"
 
 #if defined(TERILA_HAVE_WASMTIME)
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <wasmtime.h>
 
 namespace terila::plugin {
@@ -170,7 +173,9 @@ namespace terila::plugin {
             }
         };
 
-        WasmApi& wasm() {
+        // Inline because every translation unit on the wasm side reads it: one instance of the
+        // resolved table is the point, and a second definition would be a link error.
+        inline WasmApi& wasm() {
             static WasmApi api;
             return api;
         }
@@ -207,6 +212,9 @@ namespace terila::plugin {
         // The event export a plugin declares to be given chat lines, and the address in the
         // same window its text arrives at. Answering 1 means the plugin took the line.
         constexpr const char* kChatHandler = "terila_chat";
+        // The export of the plugin that registered a command, called with the word and its
+        // arguments; answering anything but zero keeps the line from the server's own registry.
+        constexpr const char* kCommandHandler = "terila_command";
         constexpr const char* kPacketHandler = "terila_packet";
         constexpr const char* kTimerHandler = "terila_tick";
         // Enough for the packets a plugin realistically inspects and few enough that one
@@ -224,6 +232,10 @@ namespace terila::plugin {
         constexpr const char* kGuiClickHandler = "terila_gui_click";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;
+        // A command name travels in a window of its own, so a handler reads the word and its
+        // arguments instead of cutting a sentence apart. Its length is kMaxCommandName, the
+        // same cap the registration enforces.
+        constexpr std::uint32_t kCommandText = abi::kCommandAddress;
         // A packet gets a window of its own: the text window is sized for a chat line and most
         // of what a client sends in play is longer than one.
         constexpr std::uint32_t kPacketText = abi::kPacketAddress;
@@ -253,6 +265,15 @@ namespace terila::plugin {
 
         // Fuel bounds the work of one call, and every call is given the same budget again.
         void set_fuel(wasmtime_context_t* context, std::int32_t fuel);
+
+        // The values that cross the boundary are fixed width, so they are written out
+        // explicitly little-endian instead of copied from a host struct. The trampolines and the
+        // linker both write them, which is why they are declared here and defined once.
+        void put_u16(std::uint8_t* out, std::uint16_t value);
+        void put_u32(std::uint8_t* out, std::uint32_t value);
+        void put_i32(std::uint8_t* out, std::int32_t value);
+        void put_i64(std::uint8_t* out, std::int64_t value);
+        void put_f64(std::uint8_t* out, double value);
 
         // The guest's own memory window, and the helpers that read a (pointer, length) pair
         // out of it or write the host's records into it.

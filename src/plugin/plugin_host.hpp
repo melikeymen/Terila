@@ -171,6 +171,11 @@ namespace terila::plugin {
         void load_one(const std::filesystem::path& directory,
             const std::filesystem::path& grants);
 
+        // Hands a typed line to the plugin that registered its first word, with the arguments
+        // alone, and answers whether that plugin took it. A word nobody registered is not this
+        // path's business and stays a chat line.
+        bool run_command(std::int32_t sender, std::string_view line);
+
         // Releases a plugin's instance and records why, so a trap run cannot keep calling it.
         void disable(std::string_view id, std::int32_t traps);
 
