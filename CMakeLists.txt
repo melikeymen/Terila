@@ -619,6 +619,7 @@ add_executable(chunk_tests
     "tests/world/villager_test.cpp"
     "src/entity/villager.cpp"
     "tests/world/enchanting_test.cpp"
+    "src/item/enchanting.cpp"
     "tests/world/experience_bottle_test.cpp"
     "tests/world/boat_test.cpp"
     "tests/world/relight_test.cpp"
