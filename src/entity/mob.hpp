@@ -10,6 +10,7 @@
 #include "entity/difficulty.hpp"
 #include "entity/mob_ai.hpp"
 #include "entity/mob_data.hpp"
+#include "entity/villager.hpp"
 #include "log/logger.hpp"
 
 #include <algorithm>
@@ -125,6 +126,12 @@ namespace terila::entity {
         bool needs_attack_fallback = false;
         GoalKind fallback_attack = GoalKind::Melee;
 
+        // A villager is a mob with a career: the offers it makes, the level it trades at and
+        // the day of restocking it keeps. The rest of the mob is unchanged, so a villager
+        // still stands, walks and is hurt like anything else.
+        bool is_villager = false;
+        Villager villager;
+
         data::MobCategory category() const noexcept { return kind; }
         bool is_monster() const noexcept { return kind == data::MobCategory::Monster; }
         bool adult() const noexcept { return !baby; }
@@ -203,6 +210,12 @@ namespace terila::entity {
             mob.baby = baby;
             mob.age_ticks = baby ? 0 : kBabyAge;
             mob.persistent = persistent;
+            if (mob.type_name == "minecraft:villager") {
+                // Nothing here claims a workstation yet, so a villager that appears in the
+                // world takes a career with trades instead of standing around unemployed.
+                mob.is_villager = true;
+                mob.villager = create(random_profession(rng_state_), rng_state_);
+            }
             ground_at(mob);
             mob.yaw = static_cast<float>(next_random() % 360);
             mob.head_yaw = mob.yaw;
@@ -322,7 +335,8 @@ namespace terila::entity {
         }
 
         void tick(const std::vector<PlayerPos>& players,
-            Difficulty difficulty = Difficulty::Normal, bool night = true) {
+            Difficulty difficulty = Difficulty::Normal, bool night = true,
+            std::int64_t game_time = -1) {
             hits_.clear();
 
             for (auto& mob : mobs_) {
@@ -368,11 +382,25 @@ namespace terila::entity {
 
                 mob.in_water = water_resolver_ ? water_resolver_(mob.x, mob.z) : false;
 
+                // A villager's day: the morning and afternoon are for work, the evening and
+                // the night are spent standing still, and a restock waits for the next day.
+                VillagerActivity activity = VillagerActivity::Idle;
+                if (mob.is_villager && game_time >= 0) {
+                    if (should_restock(mob.villager, game_time)) {
+                        restock(mob.villager, game_time);
+                    }
+                    activity = activity_at(game_time % kDayLength);
+                }
+
                 // Knockback wins over steering while it lasts, exactly like a hurt mob.
                 if (mob.knockback > 0.0) {
                     const double step = std::min(mob.knockback, kKnockbackStep);
                     mob.knockback -= step;
                     apply_move(mob, mob.knockback_yaw, step, false);
+                }
+                else if (keeps_still(activity)) {
+                    // Resting: the villager has arrived for the night and stops wandering.
+                    mob.wander_ticks = 0;
                 }
                 else {
                     forget_lost_target(mob, players);
@@ -528,6 +556,14 @@ namespace terila::entity {
         void choose_goal(Mob& mob, const std::vector<PlayerPos>& players) {
             if (mob.spec == nullptr) {
                 mob.goal = GoalKind::Stroll;
+                return;
+            }
+
+            // A villager has no goal selector in the game - it runs on brain activities - so
+            // its working day is a stroll at the villager's own pace. The schedule outside
+            // decides when that stroll stops for the evening.
+            if (mob.is_villager) {
+                set_goal(mob, GoalKind::Stroll, 0.5);
                 return;
             }
 

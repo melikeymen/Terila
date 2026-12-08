@@ -105,6 +105,10 @@ BRIGHT_PREDICATES = {
 
 DEFAULT_LIGHT = {"Monster": "Dark", "Creature": "Bright"}
 
+# Misc entity types that still act on their own; the villager runs on brain activities
+# instead of a goal selector, so nothing in its class file names a goal.
+MISC_WITH_A_MIND = {"minecraft:villager"}
+
 
 def spawn_rules(decompiled):
     """Entity id -> (placement, light rule), straight from SpawnPlacements' static block."""
@@ -303,7 +307,7 @@ def write_mobs(out, decompiled):
     rows = []
     for cls, meta in sorted(classes.items(), key=lambda item: item[1]["id"]):
         data = by_id.get(meta["id"])
-        if data is None or meta["category"] == "Misc":
+        if data is None:
             continue
 
         goals = {}
@@ -319,6 +323,12 @@ def write_mobs(out, decompiled):
                 if value is not None:
                     attributes[key] = value
             current = parent
+
+        # A Misc type is neither an animal nor a monster, and most of them have no mind to run
+        # here (item, painting, armour stand). The villager is the exception: it lives its own
+        # day, so it gets a row even though its behaviour is not a goal selector.
+        if meta["category"] == "Misc" and meta["id"] not in MISC_WITH_A_MIND:
+            continue
 
         rows.append({
             "id": meta["id"],
