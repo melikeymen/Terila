@@ -1069,7 +1069,8 @@ int main() {
     terila::commands::set_plugin_admin({
         [&plugins] { return plugins.report(); },
         [&plugins](std::string_view id) { return plugins.reload(id); },
-        [&plugins](std::string_view id) { return plugins.stop(id); } });
+        [&plugins](std::string_view id) { return plugins.stop(id); },
+        [&plugins](std::string_view id) { return plugins.describe(id); } });
 
     std::vector<std::weak_ptr<terila::network::Connection>> players;
 

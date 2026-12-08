@@ -19,7 +19,12 @@ All notable changes to Terila, newest first. Format follows
   `plugins-state.json` beside the pack directory, so the next start of the server reads the
   package and leaves it disabled without instantiating it; `/plugins reload <id>` is the answer
   that lifts the stop, and `/plugins reload` keeps it, since reading every package is not the
-  same request as wanting this one back
+  same request as wanting this one back. `/plugins info <id>` answers that one package in full:
+  the gate's line, the directory it was read from, and the three capability sets side by side —
+  what the package asked for, what the grant allowed and the intersection that actually runs —
+  with its fuel and event budgets and what it holds right now: the commands it registered, its
+  timers and windows, and how many keys its store has and where. An operator writing a grant
+  therefore reads the request here instead of guessing capability names
 
 - A plugin can stop a client packet: `packet.cancel` gives the `packets` service a
   `Packets::cancel` that names an id the plugin may drop, and an answer other than zero from
@@ -224,6 +229,11 @@ All notable changes to Terila, newest first. Format follows
   comes back empty whatever is typed into it
 - The protocol test binary compiles and links the advancement tree its command tests
   walk, so the build no longer stops on the missing symbols before a test can run
+- The plugin host's printable answers and the operator's stop list are modules of their own:
+  `plugin_report` turns one loaded package into the lines `/plugins` and `/plugins info` show,
+  and `plugin_state` owns the stops file — reading it, adding and removing ids, and writing it
+  through a temporary file — so `plugin_host.cpp` is left with admitting, releasing and calling
+  packages instead of holding their wording and their file format too
 
 ## [v0.26.0] — 2026-11-30
 

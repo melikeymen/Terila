@@ -1,10 +1,12 @@
 // The plugin gate is what decides whether unknown code runs, so it is tested without a
 // WebAssembly runtime: every case below is about documents and directories only.
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -13,6 +15,7 @@
 #include "plugin/capability.hpp"
 #include "plugin/manifest.hpp"
 #include "plugin/plugin_host.hpp"
+#include "plugin/plugin_report.hpp"
 
 namespace fs = std::filesystem;
 using terila::plugin::Plugin;
@@ -2902,4 +2905,96 @@ TEST(PluginHost, AStoppedIdIsNotStartedAgainByReadingEveryPackage) {
     EXPECT_FALSE(after->enabled) << "reading every package is not asking for this one";
     EXPECT_NE(after->status.find("operator"), std::string::npos) << after->status;
     host.unload_all();
+}
+
+TEST(PluginHost, DescribeShowsWhatWasRequestedGrantedAndHeld) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json",
+        request_of("demo", { "chat.send", "log.write", "packet.read" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write", "storage.kv" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+
+    const std::vector<std::string> lines = host.describe("demo");
+    ASSERT_FALSE(lines.empty());
+    const auto has = [&lines](std::string_view needle) {
+        return std::any_of(lines.begin(), lines.end(), [needle](const std::string& line) {
+            return line.find(needle) != std::string::npos;
+        });
+    };
+
+    // The three sets stay apart: what the package claimed, what the operator allowed, and the
+    // intersection that actually runs.
+    EXPECT_TRUE(has("requested: chat.send, log.write, packet.read"));
+    EXPECT_TRUE(has("granted: log.write, storage.kv"));
+    EXPECT_TRUE(has("effective: log.write (1 of 3 requested)"));
+    EXPECT_TRUE(has("limits: "));
+    EXPECT_TRUE(has("directory: " + (tree.root() / "packs" / "demo").string()));
+
+    EXPECT_TRUE(host.describe("ghost").empty());
+    host.unload_all();
+}
+
+TEST(PluginHost, DescribeOfARefusedPackageSaysWhyAndWhatItAskedFor) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    // No grant: the package is still listed, so its request has to be readable here.
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+
+    const std::vector<std::string> lines = host.describe("demo");
+    ASSERT_GE(lines.size(), 2u);
+    EXPECT_NE(lines.front().find("no grant file"), std::string::npos) << lines.front();
+    const auto requested = std::find_if(lines.begin(), lines.end(), [](const std::string& line) {
+        return line.rfind("requested:", 0) == 0;
+    });
+    ASSERT_NE(requested, lines.end()) << "a package waiting for a grant must show its request";
+    EXPECT_NE(requested->find("log.write"), std::string::npos);
+    // Nothing was granted, so there is no effective set to print.
+    EXPECT_EQ(std::count_if(lines.begin(), lines.end(), [](const std::string& line) {
+        return line.rfind("effective:", 0) == 0; }), 0);
+    host.unload_all();
+}
+
+TEST(PluginStopList, KeepsTheIdsAnOperatorStoppedOnDisk) {
+    TempTree tree;
+    terila::plugin::internal::StopList list;
+    list.path = tree.root() / "plugins-state.json";
+    list.read();
+    EXPECT_TRUE(list.ids.empty()) << "a missing file is the ordinary empty list";
+
+    list.add("demo");
+    list.add("other");
+    list.add("demo");
+    EXPECT_TRUE(list.holds("demo"));
+
+    // The list is a file, so a second reader sees exactly what the first one left.
+    terila::plugin::internal::StopList reread;
+    reread.path = list.path;
+    reread.read();
+    EXPECT_EQ(reread.ids, (std::vector<std::string>{ "demo", "other" }));
+
+    list.remove("demo");
+    list.remove("ghost");
+    terila::plugin::internal::StopList again;
+    again.path = list.path;
+    again.read();
+    EXPECT_EQ(again.ids, (std::vector<std::string>{ "other" }));
+}
+
+TEST(PluginReport, AHeadlineSaysWhatTheGateDecided) {
+    Plugin plugin;
+    plugin.manifest.id = "demo";
+    plugin.manifest.version = "0.1.0";
+    plugin.status = "disabled: no grant file";
+
+    EXPECT_EQ(terila::plugin::headline(plugin), "demo 0.1.0: disabled: no grant file");
+
+    plugin.enabled = true;
+    plugin.effective = { "log.write", "chat.send" };
+    EXPECT_EQ(terila::plugin::headline(plugin), "demo 0.1.0: enabled with 2 capabilities");
 }

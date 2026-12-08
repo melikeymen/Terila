@@ -1,6 +1,8 @@
 #include "plugin/guest_abi.hpp"
 #include "plugin/host_state.hpp"
 #include "plugin/plugin_host.hpp"
+#include "plugin/plugin_report.hpp"
+#include "plugin/plugin_state.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -178,7 +180,7 @@ namespace terila::plugin {
         plugins_.erase(found);
         // Asking for a package by id is the operator saying they want it back, which is also
         // the answer the next start reads.
-        forget_stopped(id);
+        stopped_.remove(id);
         load_one(directory, grants_);
         LOG_INFO(Plugin, "{} was read again from {}", id, directory.string());
         return true;
@@ -205,96 +207,28 @@ namespace terila::plugin {
         release(id);
         found->enabled = false;
         found->status = kStoppedStatus;
-        remember_stopped(id);
+        stopped_.add(id);
         LOG_WARN(Plugin, "{} was stopped by an operator", id);
         return true;
-    }
-
-    bool PluginHost::is_stopped(std::string_view id) const {
-        const std::string wanted(id);
-        return std::find(stopped_.begin(), stopped_.end(), wanted) != stopped_.end();
-    }
-
-    void PluginHost::read_stopped() {
-        stopped_.clear();
-        if (state_.empty()) return;
-        std::error_code ec;
-        // No file is the ordinary case: nothing was ever stopped on this server.
-        if (!std::filesystem::is_regular_file(state_, ec)) return;
-
-        nlohmann::json document;
-        std::string error;
-        if (!read_json(state_, document, error)) {
-            // A file an operator broke does not bring every package back: the server starts
-            // with nothing stopped and says so, rather than reading a half-list.
-            LOG_WARN(Plugin, "the stopped list {} {}", state_.string(), error);
-            return;
-        }
-        const auto list = document.find("stopped");
-        if (list == document.end() || !list->is_array()) return;
-        for (const auto& entry : *list) {
-            if (!entry.is_string()) continue;
-            const std::string id = entry.get<std::string>();
-            if (!id.empty()) stopped_.push_back(id);
-        }
-    }
-
-    void PluginHost::write_stopped() const {
-        if (state_.empty()) return;
-
-        nlohmann::json document;
-        document["schema"] = 1;
-        document["stopped"] = stopped_;
-
-        std::error_code ec;
-        if (!state_.parent_path().empty()) {
-            std::filesystem::create_directories(state_.parent_path(), ec);
-        }
-        // Written beside the real file and moved over it, so a server that stops between the
-        // two keeps the list it had instead of a half-written one.
-        const auto temporary = state_.string() + ".tmp";
-        {
-            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-            if (!out) {
-                LOG_WARN(Plugin, "the stopped list could not be written to {}",
-                    state_.string());
-                return;
-            }
-            out << document.dump(2) << '\n';
-        }
-        std::filesystem::rename(temporary, state_, ec);
-        if (ec) {
-            LOG_WARN(Plugin, "the stopped list could not be moved over {}", state_.string());
-        }
-    }
-
-    void PluginHost::remember_stopped(std::string_view id) {
-        if (is_stopped(id)) return;
-        stopped_.emplace_back(id);
-        write_stopped();
-    }
-
-    void PluginHost::forget_stopped(std::string_view id) {
-        const auto found = std::find(stopped_.begin(), stopped_.end(), std::string(id));
-        if (found == stopped_.end()) return;
-        stopped_.erase(found);
-        write_stopped();
     }
 
     std::vector<std::string> PluginHost::report() const {
         std::vector<std::string> lines;
         lines.reserve(plugins_.size());
         for (const Plugin& plugin : plugins_) {
-            const std::string head = plugin.manifest.id + " " + plugin.manifest.version;
-            if (plugin.enabled) {
-                lines.push_back(head + ": enabled with " +
-                    std::to_string(plugin.effective.size()) + " capabilities");
-            }
-            else {
-                lines.push_back(head + ": " + plugin.status);
-            }
+            lines.push_back(headline(plugin));
         }
         return lines;
+    }
+
+    std::vector<std::string> PluginHost::describe(std::string_view id) const {
+        // The wording lives in its own module; the host only decides which package was named.
+        const auto found = std::find_if(plugins_.begin(), plugins_.end(),
+            [id](const Plugin& plugin) { return plugin.manifest.id == id; });
+        if (found == plugins_.end()) {
+            return {};
+        }
+        return describe_plugin(*found);
     }
 
     void PluginHost::unload_all() {
@@ -331,8 +265,8 @@ namespace terila::plugin {
         packs_ = packs;
         grants_ = grants;
         data_ = data;
-        state_ = packs.parent_path() / kStateFile;
-        read_stopped();
+        stopped_.path = packs.parent_path() / kStateFile;
+        stopped_.read();
 
         // The store root is decided before any package is read: an explicit directory wins,
         // and otherwise it sits next to the packs, where an operator already looks.
@@ -489,7 +423,7 @@ namespace terila::plugin {
 
         // An operator's stop is older than this process: the module is not even instantiated,
         // so a package that was stopped is never asked to run until someone reloads it by id.
-        if (is_stopped(plugin.manifest.id)) {
+        if (stopped_.holds(plugin.manifest.id)) {
             stop(kStoppedStatus);
             return;
         }

@@ -1255,3 +1255,32 @@ TEST(CommandDispatchTest, PluginsDisableStopsThePackageById) {
     EXPECT_NE(harness.replies.back().find("No plugin with that id is loaded"),
         std::string::npos);
 }
+
+TEST(CommandDispatchTest, PluginsInfoPrintsTheDetailOfOnePackage) {
+    AdminReset reset;
+    Harness harness;
+    commands::set_plugin_admin({
+        [] { return std::vector<std::string>{}; },
+        [](std::string_view) { return true; },
+        [](std::string_view) { return true; },
+        [](std::string_view id) {
+            if (id != "demo") return std::vector<std::string>{};
+            return std::vector<std::string>{
+                "demo 0.1.0: enabled with 1 capabilities",
+                "requested: log.write",
+            };
+        } });
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    const auto result = harness.registry.run(origin, "plugins info demo", scope);
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.count, 2);
+    ASSERT_EQ(harness.replies.size(), 2u);
+    EXPECT_EQ(harness.replies[0], "demo 0.1.0: enabled with 1 capabilities");
+
+    // An id the host knows nothing about answers the way the other subcommands do.
+    EXPECT_FALSE(harness.registry.run(origin, "plugins info ghost", scope).ok);
+    EXPECT_NE(harness.replies.back().find("No plugin with that id is loaded"),
+        std::string::npos);
+}
