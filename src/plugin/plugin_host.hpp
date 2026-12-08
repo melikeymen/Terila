@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "plugin/manifest.hpp"
+#include "plugin/plugin_state.hpp"
 #include "plugin/services.hpp"
 
 namespace terila::plugin {
@@ -178,22 +179,15 @@ namespace terila::plugin {
         // the list; only what the instance held goes away.
         void release(std::string_view id);
 
-        bool is_stopped(std::string_view id) const;
-        // The list of stopped ids is the operator's, not the package's, so it is a file of its
-        // own next to the pack directory and is written whenever that list changes.
-        void read_stopped();
-        void write_stopped() const;
-        void remember_stopped(std::string_view id);
-        void forget_stopped(std::string_view id);
 
         std::vector<Plugin> plugins_;
         // Where the last scan looked, so a reload reads the same directories a start did.
         std::filesystem::path packs_;
         std::filesystem::path grants_;
         std::filesystem::path data_;
-        // Where the operator's stops are kept, and what it said the last time they were read.
-        std::filesystem::path state_;
-        std::vector<std::string> stopped_;
+        // The operator's stops, read from the file beside the pack directory: the list and the
+        // file that holds it are one module of their own.
+        internal::StopList stopped_;
         void* library_ = nullptr;
         void* engine_ = nullptr;
         std::string runtime_;

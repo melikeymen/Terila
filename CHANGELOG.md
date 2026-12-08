@@ -229,6 +229,11 @@ All notable changes to Terila, newest first. Format follows
   comes back empty whatever is typed into it
 - The protocol test binary compiles and links the advancement tree its command tests
   walk, so the build no longer stops on the missing symbols before a test can run
+- The plugin host's printable answers and the operator's stop list are modules of their own:
+  `plugin_report` turns one loaded package into the lines `/plugins` and `/plugins info` show,
+  and `plugin_state` owns the stops file — reading it, adding and removing ids, and writing it
+  through a temporary file — so `plugin_host.cpp` is left with admitting, releasing and calling
+  packages instead of holding their wording and their file format too
 
 ## [v0.26.0] — 2026-11-30
 

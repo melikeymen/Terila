@@ -15,6 +15,7 @@
 #include "plugin/capability.hpp"
 #include "plugin/manifest.hpp"
 #include "plugin/plugin_host.hpp"
+#include "plugin/plugin_report.hpp"
 
 namespace fs = std::filesystem;
 using terila::plugin::Plugin;
@@ -2957,4 +2958,43 @@ TEST(PluginHost, DescribeOfARefusedPackageSaysWhyAndWhatItAskedFor) {
     EXPECT_EQ(std::count_if(lines.begin(), lines.end(), [](const std::string& line) {
         return line.rfind("effective:", 0) == 0; }), 0);
     host.unload_all();
+}
+
+TEST(PluginStopList, KeepsTheIdsAnOperatorStoppedOnDisk) {
+    TempTree tree;
+    terila::plugin::internal::StopList list;
+    list.path = tree.root() / "plugins-state.json";
+    list.read();
+    EXPECT_TRUE(list.ids.empty()) << "a missing file is the ordinary empty list";
+
+    list.add("demo");
+    list.add("other");
+    list.add("demo");
+    EXPECT_TRUE(list.holds("demo"));
+
+    // The list is a file, so a second reader sees exactly what the first one left.
+    terila::plugin::internal::StopList reread;
+    reread.path = list.path;
+    reread.read();
+    EXPECT_EQ(reread.ids, (std::vector<std::string>{ "demo", "other" }));
+
+    list.remove("demo");
+    list.remove("ghost");
+    terila::plugin::internal::StopList again;
+    again.path = list.path;
+    again.read();
+    EXPECT_EQ(again.ids, (std::vector<std::string>{ "other" }));
+}
+
+TEST(PluginReport, AHeadlineSaysWhatTheGateDecided) {
+    Plugin plugin;
+    plugin.manifest.id = "demo";
+    plugin.manifest.version = "0.1.0";
+    plugin.status = "disabled: no grant file";
+
+    EXPECT_EQ(terila::plugin::headline(plugin), "demo 0.1.0: disabled: no grant file");
+
+    plugin.enabled = true;
+    plugin.effective = { "log.write", "chat.send" };
+    EXPECT_EQ(terila::plugin::headline(plugin), "demo 0.1.0: enabled with 2 capabilities");
 }

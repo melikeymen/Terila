@@ -672,6 +672,8 @@ target_sources(terila PRIVATE
     "src/plugin/guest_abi.cpp"
     "src/plugin/plugin_imports.cpp"
     "src/plugin/plugin_runtime.cpp"
+    "src/plugin/plugin_report.cpp"
+    "src/plugin/plugin_state.cpp"
 )
 target_include_directories(terila PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
 
@@ -685,6 +687,8 @@ add_executable(plugin_tests
     "src/plugin/guest_abi.cpp"
     "src/plugin/plugin_imports.cpp"
     "src/plugin/plugin_runtime.cpp"
+    "src/plugin/plugin_report.cpp"
+    "src/plugin/plugin_state.cpp"
     "tests/plugin/sdk_test.cpp"
     "src/log/logger.cpp"
     "tests/plugin/plugin_host_test.cpp"
@@ -953,6 +957,8 @@ add_executable(all_tests
     "src/plugin/guest_abi.cpp"
     "src/plugin/plugin_imports.cpp"
     "src/plugin/plugin_runtime.cpp"
+    "src/plugin/plugin_report.cpp"
+    "src/plugin/plugin_state.cpp"
     "src/log/logger.cpp"
 )
 
