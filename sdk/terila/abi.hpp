@@ -24,6 +24,12 @@ namespace terila::sdk::abi {
     // The longest event text the host delivers: a chat line, and a chat line is a sentence.
     inline constexpr std::uint32_t kMaxEventText = 512;
 
+    // The command name when the host calls the plugin that registered it: the word alone, at
+    // kCommandAddress, with the arguments in the event window. It is never longer than the name
+    // the registration accepted.
+    inline constexpr std::uint32_t kCommandAddress = 0x0C00;
+    inline constexpr std::uint32_t kMaxCommandName = 32;
+
     // The longest client packet a plugin sees whole. A play packet that carries an edited book
     // or a written sign is past any chat line, so packets are copied into a window of their
     // own; one longer than this still arrives cut rather than not at all.

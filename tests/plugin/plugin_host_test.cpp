@@ -2998,3 +2998,166 @@ TEST(PluginReport, AHeadlineSaysWhatTheGateDecided) {
     plugin.effective = { "log.write", "chat.send" };
     EXPECT_EQ(terila::plugin::headline(plugin), "demo 0.1.0: enabled with 2 capabilities");
 }
+
+#if defined(TERILA_HAVE_WASMTIME)
+
+namespace {
+
+    // A module that registers one command and then answers it: the export records how long the
+    // name and the arguments were in two words of its own memory, so a test reads both windows
+    // back through two small readers instead of trusting the host's own bookkeeping.
+    std::string module_registering_command(const std::string& name, std::int32_t answer) {
+        constexpr std::int32_t kNameAddress = 64;
+        constexpr std::int32_t kArgsLength = 200;
+        constexpr std::int32_t kNameLength = 204;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        std::string types(std::string("\x04", 1));
+        types += std::string("\x60\x01\x7f\x01\x7f", 5);           // the entry point
+        types += std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7);   // the import
+        types += std::string("\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f", 9);
+        types += std::string("\x60\x02\x7f\x7f\x01\x7f", 6);       // the readers
+        section(bytes, 1, types);
+
+        std::string import(std::string("\x01\x06terila", 8));
+        import.push_back(static_cast<char>(23));
+        import += "terila_command_register";
+        import.push_back('\x00');
+        import.push_back('\x01');
+        section(bytes, 2, import);
+
+        section(bytes, 3, std::string("\x04\x00\x02\x03\x03", 5));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x05", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 1);
+        exports += export_of("terila_command", 2);
+        exports += export_of("read_args", 3);
+        exports += export_of("read_name", 4);
+        section(bytes, 7, exports);
+
+        const std::string load32("\x28\x02\x00", 3);
+        const std::string store32("\x36\x02\x00", 3);
+
+        std::string entry(std::string("\x00", 1));
+        entry += i32_const(kFirstHandle);
+        entry += load32;
+        entry += i32_const(kNameAddress);
+        entry += i32_const(static_cast<std::int32_t>(name.size()));
+        entry += std::string("\x10\x00", 2);
+        entry += std::string("\x1a", 1);
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string command(std::string("\x00", 1));
+        command += i32_const(kArgsLength);
+        command += std::string("\x20\x04", 2);
+        command += store32;
+        command += i32_const(kNameLength);
+        command += std::string("\x20\x02", 2);
+        command += store32;
+        command += i32_const(answer);
+        command += std::string("\x0b", 1);
+
+        const auto reader = [&load32](std::int32_t address) {
+            std::string body(std::string("\x00", 1));
+            body += i32_const(address);
+            body += load32;
+            body += std::string("\x0b", 1);
+            return body;
+        };
+        const std::string args_reader = reader(kArgsLength);
+        const std::string name_reader = reader(kNameLength);
+
+        const std::string* bodies[] = { &entry, &command, &args_reader, &name_reader };
+        std::string code(std::string("\x04", 1));
+        for (const std::string* body : bodies) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+
+        std::string data(std::string("\x01", 1));
+        data += std::string("\x00", 1);
+        data += i32_const(kNameAddress);
+        data += std::string("\x0b", 1);
+        data.push_back(static_cast<char>(name.size()));
+        data += name;
+        section(bytes, 11, data);
+        return bytes;
+    }
+
+} // namespace
+
+// A command is delivered to the plugin that registered the word, with the arguments alone: the
+// plugin never sees the whole sentence and never has to cut the name off it.
+TEST(PluginHostRuntime, ACommandReachesThePluginThatRegisteredItWithItsArguments) {
+    TempTree tree;
+    tree.write("packs/greet/plugin.json", manifest_of("greet"));
+    tree.write("packs/greet/permissions.json", request_of("greet", { "command.register" }));
+    tree.write("grants/greet.json", grant_of("greet", { "command.register" }));
+    tree.write_text("packs/greet/plugin.wasm", module_registering_command("greet", 1));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("greet");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    EXPECT_TRUE(host.dispatch_chat(7, "/greet hello world"));
+
+    std::int32_t value = 0;
+    std::string error;
+    EXPECT_TRUE(host.call("greet", "read_args", 0, 0, value, error)) << error;
+    EXPECT_EQ(value, 11);  // "hello world", without the word and without the space
+    EXPECT_TRUE(host.call("greet", "read_name", 0, 0, value, error)) << error;
+    EXPECT_EQ(value, 5);  // "greet"
+}
+
+// A word nobody claimed is not a command, whatever the module would answer for another one.
+TEST(PluginHostRuntime, ACommandWordNobodyRegisteredStaysAChatLine) {
+    TempTree tree;
+    tree.write("packs/greet/plugin.json", manifest_of("greet"));
+    tree.write("packs/greet/permissions.json", request_of("greet", { "command.register" }));
+    tree.write("grants/greet.json", grant_of("greet", { "command.register" }));
+    tree.write_text("packs/greet/plugin.wasm", module_registering_command("greet", 1));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    EXPECT_FALSE(host.dispatch_chat(7, "/hello there"));
+}
+
+// The claim is the name, not the answer: a module that registered a word but has no command
+// export, or one that answers zero, leaves the line to the server exactly as before.
+TEST(PluginHostRuntime, ACommandAnswerOfZeroLeavesTheLineToTheServer) {
+    TempTree tree;
+    tree.write("packs/passing2/plugin.json", manifest_of("passing2"));
+    tree.write("packs/passing2/permissions.json", request_of("passing2", { "command.register" }));
+    tree.write("grants/passing2.json", grant_of("passing2", { "command.register" }));
+    tree.write_text("packs/passing2/plugin.wasm", module_registering_command("greet", 0));
+    tree.write("packs/silent/plugin.json", manifest_of("silent"));
+    tree.write("packs/silent/permissions.json", request_of("silent", { "command.register" }));
+    tree.write("grants/silent.json", grant_of("silent", { "command.register" }));
+    tree.write_text("packs/silent/plugin.wasm", module_registering("quietcmd"));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    ASSERT_TRUE(find_plugin("passing2") != nullptr && find_plugin("passing2")->enabled);
+    ASSERT_TRUE(find_plugin("silent") != nullptr && find_plugin("silent")->enabled);
+    EXPECT_FALSE(host.dispatch_chat(7, "/greet hello"));
+    EXPECT_FALSE(host.dispatch_chat(7, "/quietcmd"));
+}
+
+#endif // TERILA_HAVE_WASMTIME

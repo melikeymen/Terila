@@ -546,15 +546,88 @@ namespace terila::plugin {
 
     std::size_t PluginHost::live_stores() const noexcept {
 #if defined(TERILA_HAVE_WASMTIME)
-        return opened_stores;
+        return internal::opened_stores();
 #else
         return 0;
+#endif
+    }
+
+    bool PluginHost::run_command(std::int32_t sender, std::string_view line) {
+#if defined(TERILA_HAVE_WASMTIME)
+        // The word after the slash names the command; everything past the first space is its
+        // arguments, and a bare word carries none.
+        const auto space = line.find(' ');
+        const std::string_view name = line.substr(1,
+            space == std::string_view::npos ? std::string_view::npos : space - 1);
+        if (name.empty() || name.size() > static_cast<std::size_t>(kMaxCommandName)) return false;
+        const std::string_view args = space == std::string_view::npos ? std::string_view{}
+                                                                    : line.substr(space + 1);
+
+        // Only the plugin that registered the word is asked: a command is one plugin's own
+        // name, so a listener that merely holds chat.receive cannot answer for it.
+        const auto& registry = registered_commands();
+        const auto owner = std::find_if(registry.begin(), registry.end(),
+            [name](const std::pair<std::string, std::string>& entry) {
+                return entry.second == name;
+            });
+        if (owner == registry.end()) return false;
+
+        const auto plugin = std::find_if(plugins_.begin(), plugins_.end(),
+            [&owner](const Plugin& candidate) {
+                return candidate.enabled && candidate.manifest.id == owner->first;
+            });
+        if (plugin == plugins_.end()) return false;
+        const auto found = slots().find(owner->first);
+        if (found == slots().end()) return false;
+
+        Slot& slot = found->second;
+        wasmtime_context_t* context = wasm().store_context(slot.store);
+        std::uint8_t* memory = nullptr;
+        std::size_t size = 0;
+        if (!guest_memory(context, slot.instance, memory, size)) return false;
+        // Both windows are checked against the module's own memory before a byte is written.
+        if (static_cast<std::size_t>(kCommandText) + name.size() > size) return false;
+        if (static_cast<std::size_t>(kEventText) + args.size() > size) return false;
+        std::memcpy(memory + kCommandText, name.data(), name.size());
+        if (!args.empty()) std::memcpy(memory + kEventText, args.data(), args.size());
+
+        wasmtime_val_t values[5]{};
+        values[0].kind = WASMTIME_I32;
+        values[0].of.i32 = sender;
+        values[1].kind = WASMTIME_I32;
+        values[1].of.i32 = static_cast<std::int32_t>(kCommandText);
+        values[2].kind = WASMTIME_I32;
+        values[2].of.i32 = static_cast<std::int32_t>(name.size());
+        values[3].kind = WASMTIME_I32;
+        values[3].of.i32 = static_cast<std::int32_t>(kEventText);
+        values[4].kind = WASMTIME_I32;
+        values[4].of.i32 = static_cast<std::int32_t>(args.size());
+
+        set_fuel(context, slot.fuel);
+        std::int32_t result = 0;
+        std::string error;
+        if (!call_function(context, slot.instance, kCommandHandler, values, 5, result, error)) {
+            // A module without the export leaves the line alone, exactly like a plugin that
+            // never registered the word; a trap counts as it does for any other call.
+            if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(owner->first, slot.traps);
+            return false;
+        }
+        return result != 0;
+#else
+        (void)sender;
+        (void)line;
+        return false;
 #endif
     }
 
     bool PluginHost::dispatch_chat(std::int32_t sender, std::string_view text) {
 #if defined(TERILA_HAVE_WASMTIME)
         if (text.empty() || text.size() > kMaxEventText) return false;
+
+        // A line that names a command belongs to the plugin that registered that word, and it
+        // is called before any chat listener sees it: the claim was made at registration, so
+        // the plugin is handed its arguments rather than a whole sentence to cut apart.
+        if (text.front() == '/' && run_command(sender, text)) return true;
 
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
         // iterating is its own.

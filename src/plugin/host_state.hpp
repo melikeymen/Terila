@@ -5,6 +5,7 @@
 // timers and their own key/value stores. It is declared here so the parts of the host can be
 // separate translation units without either of them owning the others' state.
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -55,6 +56,10 @@ namespace terila::plugin {
             std::map<std::string, std::string> entries;
             bool dirty = false;
         };
+
+        // The stores the host currently owns, counted by the open and close pair in the wasm
+        // side; a build without a runtime has no stores to report.
+        std::size_t& opened_stores();
 
         std::map<std::string, StorageStore>& storage_stores();
         std::filesystem::path& storage_root();
