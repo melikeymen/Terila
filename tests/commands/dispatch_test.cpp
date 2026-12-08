@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -43,6 +45,8 @@ namespace {
         int world_difficulty = 2;
         int default_mode = 0;
         std::vector<std::pair<std::int32_t, std::int32_t>> gifts;
+        // What each player holds, as /enchant reads it.
+        std::map<std::int32_t, commands::GameApi::HeldStack> hands;
         std::vector<std::string> teleports;
         std::vector<std::pair<std::int32_t, int>> modes;
         std::vector<std::string> summons;
@@ -68,6 +72,25 @@ namespace {
         bool give(std::int32_t entity, std::int32_t item_id, std::int32_t count,
             const terila::item::ComponentsPtr&) override {
             gifts.emplace_back(entity, item_id * 1000 + count);
+            return true;
+        }
+
+        std::optional<commands::GameApi::HeldStack> main_hand(
+            std::int32_t entity) const override {
+            const auto found = hands.find(entity);
+            if (found == hands.end()) {
+                return std::nullopt;
+            }
+            return found->second;
+        }
+
+        bool set_main_hand(std::int32_t entity, std::string_view id,
+            const terila::item::ComponentsPtr& components) override {
+            const auto found = hands.find(entity);
+            if (found == hands.end() || found->second.id != id) {
+                return false;
+            }
+            found->second.components = components;
             return true;
         }
 
@@ -1283,4 +1306,134 @@ TEST(CommandDispatchTest, PluginsInfoPrintsTheDetailOfOnePackage) {
     EXPECT_FALSE(harness.registry.run(origin, "plugins info ghost", scope).ok);
     EXPECT_NE(harness.replies.back().find("No plugin with that id is loaded"),
         std::string::npos);
+}
+
+TEST(CommandDispatchTest, EnchantPutsAnEnchantmentOnTheHeldItem) {
+    Harness harness;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_sword", nullptr };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    const auto result = harness.registry.run(origin, "enchant @s minecraft:sharpness 3", scope);
+    ASSERT_TRUE(result.ok);
+    EXPECT_EQ(result.count, 1);
+
+    const auto& held = harness.game.hands[1];
+    ASSERT_NE(held.components, nullptr);
+    ASSERT_EQ(held.components->enchantments.size(), 1u);
+    EXPECT_EQ(held.components->enchantments[0].id, "minecraft:sharpness");
+    EXPECT_EQ(held.components->enchantments[0].level, 3);
+    EXPECT_TRUE(held.components->enchantments_present);
+
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Applied enchantment minecraft:sharpness 3"),
+        std::string::npos);
+}
+
+// Level zero is how the command drops an enchantment, and a stack that carries it is
+// refused first: the game's compatibility check never lets an enchantment sit next to
+// itself, so the removal is reached on a stack that does not have it yet.
+TEST(CommandDispatchTest, EnchantDropsAnEnchantmentAtLevelZero) {
+    Harness harness;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_sword", nullptr };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    ASSERT_TRUE(harness.registry.run(origin, "enchant @s sharpness 0", scope).ok);
+
+    const auto& held = harness.game.hands[1];
+    ASSERT_NE(held.components, nullptr);
+    EXPECT_TRUE(held.components->enchantments.empty());
+    EXPECT_TRUE(held.components->enchantments_present);
+}
+
+// The same enchantment twice is a clash, exactly as the command's own compatibility check
+// reads it, so there is no way to raise a level through /enchant.
+TEST(CommandDispatchTest, EnchantRefusesTheEnchantmentTheItemAlreadyHas) {
+    Harness harness;
+    auto components = std::make_shared<terila::item::Components>();
+    components->enchantments.push_back({ "minecraft:sharpness", 4 });
+    components->enchantments_present = true;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_sword", components };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_FALSE(harness.registry.run(origin, "enchant @s sharpness 5", scope).ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("cannot support that enchantment"),
+        std::string::npos);
+    ASSERT_NE(harness.game.hands[1].components, nullptr);
+    ASSERT_EQ(harness.game.hands[1].components->enchantments.size(), 1u);
+    EXPECT_EQ(harness.game.hands[1].components->enchantments[0].level, 4);
+}
+
+TEST(CommandDispatchTest, EnchantDefaultsToTheFirstLevel) {
+    Harness harness;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_sword", nullptr };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    ASSERT_TRUE(harness.registry.run(origin, "enchant @s minecraft:mending", scope).ok);
+    ASSERT_NE(harness.game.hands[1].components, nullptr);
+    ASSERT_EQ(harness.game.hands[1].components->enchantments.size(), 1u);
+    EXPECT_EQ(harness.game.hands[1].components->enchantments[0].level, 1);
+}
+
+TEST(CommandDispatchTest, EnchantRefusesALevelPastTheCap) {
+    Harness harness;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_sword", nullptr };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_FALSE(harness.registry.run(origin, "enchant @s minecraft:sharpness 6", scope).ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("maximum level of 5"), std::string::npos);
+    EXPECT_EQ(harness.game.hands[1].components, nullptr);
+}
+
+TEST(CommandDispatchTest, EnchantRefusesAnItemTheEnchantmentDoesNotGoOn) {
+    Harness harness;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_pickaxe", nullptr };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_FALSE(harness.registry.run(origin, "enchant @s minecraft:sharpness", scope).ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("cannot support that enchantment"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, EnchantRefusesAnEnchantmentThatClashes) {
+    Harness harness;
+    auto components = std::make_shared<terila::item::Components>();
+    components->enchantments.push_back({ "minecraft:smite", 5 });
+    components->enchantments_present = true;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_sword", components };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_FALSE(harness.registry.run(origin, "enchant @s minecraft:sharpness", scope).ok);
+    ASSERT_NE(harness.game.hands[1].components, nullptr);
+    ASSERT_EQ(harness.game.hands[1].components->enchantments.size(), 1u);
+    EXPECT_EQ(harness.game.hands[1].components->enchantments[0].id, "minecraft:smite");
+}
+
+TEST(CommandDispatchTest, EnchantSaysWhenTheTargetHoldsNothing) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_FALSE(harness.registry.run(origin, "enchant @s minecraft:sharpness", scope).ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("is not holding any item"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, EnchantRejectsANameThatIsNotAnEnchantment) {
+    Harness harness;
+    harness.game.hands[1] = commands::GameApi::HeldStack{ "minecraft:diamond_sword", nullptr };
+
+    auto origin = harness.origin();
+    commands::RunScope scope;
+    EXPECT_FALSE(harness.registry.run(origin, "enchant @s minecraft:nope", scope).ok);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Unknown enchantment"), std::string::npos);
 }

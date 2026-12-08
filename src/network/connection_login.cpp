@@ -431,6 +431,22 @@ namespace terila::network {
                     }
                     return 0;
                 });
+                // /enchant reads and rewrites the stack the player holds, so both halves of
+                // that live on the connection that owns the inventory.
+                hub_->set_hand_reader(entity_id_, [weak_self]() {
+                    PlayerHub::Hand hand;
+                    if (const auto connection = weak_self.lock()) {
+                        hand.held = connection->main_hand(hand.id, hand.components);
+                    }
+                    return hand;
+                });
+                hub_->set_hand_writer(entity_id_, [weak_self](std::string_view id,
+                    const terila::item::ComponentsPtr& components) {
+                    if (const auto connection = weak_self.lock()) {
+                        return connection->set_main_hand(id, components);
+                    }
+                    return false;
+                });
                 // Experience lives on the connection that owns the player, like the health
                 // and the inventory, so a command naming anybody is carried over here.
                 hub_->set_experience_reader(entity_id_, [weak_self]() {

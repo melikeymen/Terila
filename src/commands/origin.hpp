@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,6 +39,26 @@ namespace terila::commands {
         }
         virtual bool give(std::int32_t entity, std::int32_t item_id, std::int32_t count,
             const item::ComponentsPtr& components) = 0;
+        // The stack a target holds in the main hand: the item's name and whatever is on it.
+        // Unset when the hand is empty or the source cannot see it.
+        struct HeldStack {
+            std::string id;
+            item::ComponentsPtr components;
+        };
+        virtual std::optional<HeldStack> main_hand(std::int32_t entity) const {
+            (void)entity;
+            return std::nullopt;
+        }
+        // Replaces the components of the main-hand stack, provided the hand still holds the
+        // item that was read; false when it does not, so a command never rewrites a stack it
+        // never saw.
+        virtual bool set_main_hand(std::int32_t entity, std::string_view id,
+            const item::ComponentsPtr& components) {
+            (void)entity;
+            (void)id;
+            (void)components;
+            return false;
+        }
         virtual bool teleport(std::int32_t entity, double x, double y, double z,
             float yaw, float pitch) = 0;
         // Moves an entity into another dimension. False when the build has no such

@@ -11,8 +11,10 @@ is planned, roughly in order. Nothing here is a promise.
 - [x] Physics: falling blocks (`falling_blocks.hpp`), fluid flow (`fluid_flow.hpp`)
 - [ ] Boats and minecarts — boats done (`boat.hpp`, `connection_boats.cpp`); minecarts pending
 - [ ] Full command set: most of `/tp`, `/gamemode`, `/time`, `/weather`,
-      `/kill`, `/summon`, `/xp`, `/setblock`, `/fill`, `/clone` exist under
-      `src/commands/commands`; still missing `/effect`, `/enchant`
+      `/kill`, `/summon`, `/xp`, `/setblock`, `/fill`, `/clone`, `/enchant` exist under
+      `src/commands/commands`; still missing `/effect`
+- [ ] Enchanting table: the rules and the roll live in `src/item/enchanting.cpp`, but the
+      block has no window yet, so enchantments only arrive through `/enchant`
 
 ### World
 - [x] Player persistence across restarts (inventory, position, health, XP) — `player_data.hpp`
