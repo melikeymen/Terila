@@ -15,7 +15,11 @@ All notable changes to Terila, newest first. Format follows
   whose grant went away comes back disabled with the reason instead of vanishing. `/plugins
   disable <id>` stops one package without touching its files, which is the switch an operator
   reaches for when a plugin misbehaves: its instance, windows, commands and timers go at once,
-  the list keeps saying why nothing answers, and a reload starts it again
+  the list keeps saying why nothing answers, and a reload starts it again. A stop is written to
+  `plugins-state.json` beside the pack directory, so the next start of the server reads the
+  package and leaves it disabled without instantiating it; `/plugins reload <id>` is the answer
+  that lifts the stop, and `/plugins reload` keeps it, since reading every package is not the
+  same request as wanting this one back
 
 - A plugin can stop a client packet: `packet.cancel` gives the `packets` service a
   `Packets::cancel` that names an id the plugin may drop, and an answer other than zero from

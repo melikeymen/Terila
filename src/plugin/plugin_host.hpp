@@ -74,7 +74,9 @@ namespace terila::plugin {
 
         // Stops one plugin now, without touching its files: the package stays in the list with
         // the reason, so an operator can see why nothing answers and start it again with a
-        // reload. False when no package with that id was loaded.
+        // reload. The stop is written down, so the next start of the server reads the package
+        // and leaves it stopped instead of starting something that misbehaved. False when no
+        // package with that id was loaded.
         bool stop(std::string_view id);
 
         // One printable line per package, in load order: what was found and what the gate
@@ -169,11 +171,22 @@ namespace terila::plugin {
         // the list; only what the instance held goes away.
         void release(std::string_view id);
 
+        bool is_stopped(std::string_view id) const;
+        // The list of stopped ids is the operator's, not the package's, so it is a file of its
+        // own next to the pack directory and is written whenever that list changes.
+        void read_stopped();
+        void write_stopped() const;
+        void remember_stopped(std::string_view id);
+        void forget_stopped(std::string_view id);
+
         std::vector<Plugin> plugins_;
         // Where the last scan looked, so a reload reads the same directories a start did.
         std::filesystem::path packs_;
         std::filesystem::path grants_;
         std::filesystem::path data_;
+        // Where the operator's stops are kept, and what it said the last time they were read.
+        std::filesystem::path state_;
+        std::vector<std::string> stopped_;
         void* library_ = nullptr;
         void* engine_ = nullptr;
         std::string runtime_;

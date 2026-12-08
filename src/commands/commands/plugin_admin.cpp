@@ -61,9 +61,9 @@ namespace terila::commands {
                 origin.say("No plugin with that id is loaded");
                 return Result{ 0, false };
             }
-            // The package keeps its files and its line in the list, so a reload is all it
-            // takes to have it back.
-            origin.say("Stopped " + *id + "; reload it to start it again");
+            // The package keeps its files and its line in the list, and the answer is written
+            // down, so a reload by id is all it takes to have it back.
+            origin.say("Stopped " + *id + "; it stays stopped until it is reloaded");
             return Result{ 1, true };
         }
 

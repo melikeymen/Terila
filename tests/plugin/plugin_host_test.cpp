@@ -2846,3 +2846,60 @@ TEST(PluginHost, AnOperatorCanStopAPluginAndReloadStartsItAgain) {
         << "the gate's own answer replaced the operator's: " << find_plugin("demo")->status;
     host.unload_all();
 }
+
+TEST(PluginHost, AStopIsWrittenDownAndOutlivesTheNextStart) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    ASSERT_NE(find_plugin("demo"), nullptr);
+    ASSERT_TRUE(host.stop("demo"));
+
+    // The list is the operator's file, and it sits next to the pack directory.
+    const fs::path state = tree.root() / "plugins-state.json";
+    ASSERT_TRUE(fs::is_regular_file(state)) << state.string();
+    {
+        std::ifstream in(state, std::ios::binary);
+        nlohmann::json document;
+        in >> document;
+        ASSERT_NE(document.find("stopped"), document.end());
+        EXPECT_EQ(document["stopped"], nlohmann::json::array({ "demo" }));
+    }
+
+    // A start of the server reads the same answer instead of starting the package again.
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    const Plugin* restarted = find_plugin("demo");
+    ASSERT_NE(restarted, nullptr);
+    EXPECT_FALSE(restarted->enabled);
+    EXPECT_NE(restarted->status.find("operator"), std::string::npos) << restarted->status;
+
+    // Asking for the package by id is the operator wanting it back, and that answer lasts too.
+    EXPECT_TRUE(host.reload("demo"));
+    EXPECT_EQ(find_plugin("demo")->status.find("operator"), std::string::npos)
+        << find_plugin("demo")->status;
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    EXPECT_EQ(find_plugin("demo")->status.find("operator"), std::string::npos)
+        << "the stop was read again after a reload cleared it";
+    host.unload_all();
+}
+
+TEST(PluginHost, AStoppedIdIsNotStartedAgainByReadingEveryPackage) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    ASSERT_TRUE(host.stop("demo"));
+
+    EXPECT_TRUE(host.reload_all());
+    const Plugin* after = find_plugin("demo");
+    ASSERT_NE(after, nullptr);
+    EXPECT_FALSE(after->enabled) << "reading every package is not asking for this one";
+    EXPECT_NE(after->status.find("operator"), std::string::npos) << after->status;
+    host.unload_all();
+}

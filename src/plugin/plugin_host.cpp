@@ -39,6 +39,10 @@ namespace terila::plugin {
 
         constexpr const char* kManifestFile = "plugin.json";
         constexpr const char* kRequestFile = "permissions.json";
+        // The operator's stops, kept next to the pack directory so a restart reads the same
+        // answer instead of starting a package that misbehaved.
+        constexpr const char* kStateFile = "plugins-state.json";
+        constexpr const char* kStoppedStatus = "disabled: an operator stopped it";
 
         bool read_json(const std::filesystem::path& path, nlohmann::json& out,
             std::string& error) {
@@ -172,6 +176,9 @@ namespace terila::plugin {
         const auto directory = found->directory;
         release(id);
         plugins_.erase(found);
+        // Asking for a package by id is the operator saying they want it back, which is also
+        // the answer the next start reads.
+        forget_stopped(id);
         load_one(directory, grants_);
         LOG_INFO(Plugin, "{} was read again from {}", id, directory.string());
         return true;
@@ -197,9 +204,81 @@ namespace terila::plugin {
         // its windows, its commands and its timers are gone before the status says so.
         release(id);
         found->enabled = false;
-        found->status = "disabled: an operator stopped it";
+        found->status = kStoppedStatus;
+        remember_stopped(id);
         LOG_WARN(Plugin, "{} was stopped by an operator", id);
         return true;
+    }
+
+    bool PluginHost::is_stopped(std::string_view id) const {
+        const std::string wanted(id);
+        return std::find(stopped_.begin(), stopped_.end(), wanted) != stopped_.end();
+    }
+
+    void PluginHost::read_stopped() {
+        stopped_.clear();
+        if (state_.empty()) return;
+        std::error_code ec;
+        // No file is the ordinary case: nothing was ever stopped on this server.
+        if (!std::filesystem::is_regular_file(state_, ec)) return;
+
+        nlohmann::json document;
+        std::string error;
+        if (!read_json(state_, document, error)) {
+            // A file an operator broke does not bring every package back: the server starts
+            // with nothing stopped and says so, rather than reading a half-list.
+            LOG_WARN(Plugin, "the stopped list {} {}", state_.string(), error);
+            return;
+        }
+        const auto list = document.find("stopped");
+        if (list == document.end() || !list->is_array()) return;
+        for (const auto& entry : *list) {
+            if (!entry.is_string()) continue;
+            const std::string id = entry.get<std::string>();
+            if (!id.empty()) stopped_.push_back(id);
+        }
+    }
+
+    void PluginHost::write_stopped() const {
+        if (state_.empty()) return;
+
+        nlohmann::json document;
+        document["schema"] = 1;
+        document["stopped"] = stopped_;
+
+        std::error_code ec;
+        if (!state_.parent_path().empty()) {
+            std::filesystem::create_directories(state_.parent_path(), ec);
+        }
+        // Written beside the real file and moved over it, so a server that stops between the
+        // two keeps the list it had instead of a half-written one.
+        const auto temporary = state_.string() + ".tmp";
+        {
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                LOG_WARN(Plugin, "the stopped list could not be written to {}",
+                    state_.string());
+                return;
+            }
+            out << document.dump(2) << '\n';
+        }
+        std::filesystem::rename(temporary, state_, ec);
+        if (ec) {
+            LOG_WARN(Plugin, "the stopped list could not be moved over {}", state_.string());
+        }
+    }
+
+    void PluginHost::remember_stopped(std::string_view id) {
+        if (is_stopped(id)) return;
+        stopped_.emplace_back(id);
+        write_stopped();
+    }
+
+    void PluginHost::forget_stopped(std::string_view id) {
+        const auto found = std::find(stopped_.begin(), stopped_.end(), std::string(id));
+        if (found == stopped_.end()) return;
+        stopped_.erase(found);
+        write_stopped();
     }
 
     std::vector<std::string> PluginHost::report() const {
@@ -252,6 +331,8 @@ namespace terila::plugin {
         packs_ = packs;
         grants_ = grants;
         data_ = data;
+        state_ = packs.parent_path() / kStateFile;
+        read_stopped();
 
         // The store root is decided before any package is read: an explicit directory wins,
         // and otherwise it sits next to the packs, where an operator already looks.
@@ -403,6 +484,13 @@ namespace terila::plugin {
         plugin.accepted = true;
         if (plugin.effective.empty()) {
             stop("disabled: the grant allows none of the requested capabilities");
+            return;
+        }
+
+        // An operator's stop is older than this process: the module is not even instantiated,
+        // so a package that was stopped is never asked to run until someone reloads it by id.
+        if (is_stopped(plugin.manifest.id)) {
+            stop(kStoppedStatus);
             return;
         }
 
