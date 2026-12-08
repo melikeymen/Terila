@@ -4,7 +4,7 @@
 > production servers. See [SECURITY.md](SECURITY.md) before running it
 > with untrusted players. [status.md](status.md)
 
-A Minecraft server implementation in C++23.
+A Minecraft server written from scratch in C++
 
 ## Build
 

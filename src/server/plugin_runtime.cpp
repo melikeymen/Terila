@@ -192,4 +192,22 @@ namespace terila::server {
         plugin::PluginHost::instance().unload_all();
     }
 
+    std::vector<std::string> PluginRuntime::report() const {
+        return plugin::PluginHost::instance().report();
+    }
+
+    bool PluginRuntime::reload(std::string_view id) {
+        auto& host = plugin::PluginHost::instance();
+        // An empty id is the command's way of asking for every package, and the host answers
+        // false when it was never given a directory to scan.
+        if (id.empty()) {
+            return host.reload_all();
+        }
+        return host.reload(id);
+    }
+
+    bool PluginRuntime::stop(std::string_view id) {
+        return plugin::PluginHost::instance().stop(id);
+    }
+
 } // namespace terila::server

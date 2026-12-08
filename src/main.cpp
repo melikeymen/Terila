@@ -30,6 +30,7 @@
 #include "version/mc_version.hpp"
 #include "world/trf/persist_writer.hpp"
 #include "world/trf/trf_store.hpp"
+#include "commands/registry.hpp"
 #include "server/plugin_runtime.hpp"
 #include <nlohmann/json.hpp>
 #include <memory>
@@ -1061,6 +1062,14 @@ int main() {
     // permission request is not a plugin, and a package without a grant stays disabled.
     terila::server::PluginRuntime plugins;
     plugins.load(executable_directory());
+
+    // The operator's own view of the plugins: /plugins lists what the gate decided about
+    // every package, and /plugins reload reads one again after a rebuild or a grant change,
+    // so the server does not have to restart to pick either up.
+    terila::commands::set_plugin_admin({
+        [&plugins] { return plugins.report(); },
+        [&plugins](std::string_view id) { return plugins.reload(id); },
+        [&plugins](std::string_view id) { return plugins.stop(id); } });
 
     std::vector<std::weak_ptr<terila::network::Connection>> players;
 
