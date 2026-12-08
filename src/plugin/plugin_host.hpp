@@ -83,6 +83,13 @@ namespace terila::plugin {
         // decided about it. This is what an operator reads instead of the server's log.
         std::vector<std::string> report() const;
 
+        // Everything the host knows about one package, one printable line at a time: the gate's
+        // answer, where it was read from, what it asked for and what the grant allowed, its
+        // budgets and what it holds right now. An operator writing a grant reads the request
+        // and the effective set from here instead of guessing capability names. Empty when no
+        // package has that id.
+        std::vector<std::string> describe(std::string_view id) const;
+
         // The server's one way out to the players: target 0 is everyone, a positive id is one
         // player, and the sink answers false when no such player is online. An empty function
         // means nothing is listening, and chat.send answers "unavailable".

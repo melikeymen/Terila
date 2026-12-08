@@ -206,6 +206,10 @@ namespace terila::server {
         return host.reload(id);
     }
 
+    std::vector<std::string> PluginRuntime::describe(std::string_view id) const {
+        return plugin::PluginHost::instance().describe(id);
+    }
+
     bool PluginRuntime::stop(std::string_view id) {
         return plugin::PluginHost::instance().stop(id);
     }

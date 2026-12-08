@@ -39,6 +39,11 @@ namespace terila::server {
         // What /plugins shows: one line per package, in load order.
         std::vector<std::string> report() const;
 
+        // What /plugins info shows for one package: its gate answer, its requested, granted
+        // and effective capabilities, its budgets and what it holds now. Empty when no package
+        // has that id.
+        std::vector<std::string> describe(std::string_view id) const;
+
         // Reads one package again from disk, or every package when the id is empty. False
         // when the id names nothing that loaded.
         bool reload(std::string_view id);

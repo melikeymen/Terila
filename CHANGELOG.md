@@ -19,7 +19,12 @@ All notable changes to Terila, newest first. Format follows
   `plugins-state.json` beside the pack directory, so the next start of the server reads the
   package and leaves it disabled without instantiating it; `/plugins reload <id>` is the answer
   that lifts the stop, and `/plugins reload` keeps it, since reading every package is not the
-  same request as wanting this one back
+  same request as wanting this one back. `/plugins info <id>` answers that one package in full:
+  the gate's line, the directory it was read from, and the three capability sets side by side —
+  what the package asked for, what the grant allowed and the intersection that actually runs —
+  with its fuel and event budgets and what it holds right now: the commands it registered, its
+  timers and windows, and how many keys its store has and where. An operator writing a grant
+  therefore reads the request here instead of guessing capability names
 
 - A plugin can stop a client packet: `packet.cancel` gives the `packets` service a
   `Packets::cancel` that names an id the plugin may drop, and an answer other than zero from

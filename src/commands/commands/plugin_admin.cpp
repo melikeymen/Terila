@@ -50,6 +50,25 @@ namespace terila::commands {
             return Result{ 1, true };
         }
 
+        Result run_info(Exec& exec) {
+            Origin& origin = exec.origin;
+            const auto* id = exec.args.get<std::string>("id");
+            if (id == nullptr || !admin().describe) {
+                origin.say(kUnavailable);
+                return Result{ 0, false };
+            }
+
+            const std::vector<std::string> lines = admin().describe(*id);
+            if (lines.empty()) {
+                origin.say("No plugin with that id is loaded");
+                return Result{ 0, false };
+            }
+            for (const std::string& line : lines) {
+                origin.say(line);
+            }
+            return Result{ static_cast<std::int32_t>(lines.size()), true };
+        }
+
         Result run_stop(Exec& exec) {
             Origin& origin = exec.origin;
             const auto* id = exec.args.get<std::string>("id");
@@ -105,6 +124,9 @@ namespace terila::commands {
 
         Node& disable = plugins.literal("disable", Capability::Owner);
         disable.argument("id", Parser::text()).executes(run_stop);
+
+        Node& info = plugins.literal("info", Capability::Owner);
+        info.argument("id", Parser::text()).executes(run_info);
     }
 
 } // namespace terila::commands

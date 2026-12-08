@@ -1,10 +1,12 @@
 // The plugin gate is what decides whether unknown code runs, so it is tested without a
 // WebAssembly runtime: every case below is about documents and directories only.
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -2901,5 +2903,58 @@ TEST(PluginHost, AStoppedIdIsNotStartedAgainByReadingEveryPackage) {
     ASSERT_NE(after, nullptr);
     EXPECT_FALSE(after->enabled) << "reading every package is not asking for this one";
     EXPECT_NE(after->status.find("operator"), std::string::npos) << after->status;
+    host.unload_all();
+}
+
+TEST(PluginHost, DescribeShowsWhatWasRequestedGrantedAndHeld) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json",
+        request_of("demo", { "chat.send", "log.write", "packet.read" }));
+    tree.write("grants/demo.json", grant_of("demo", { "log.write", "storage.kv" }));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+
+    const std::vector<std::string> lines = host.describe("demo");
+    ASSERT_FALSE(lines.empty());
+    const auto has = [&lines](std::string_view needle) {
+        return std::any_of(lines.begin(), lines.end(), [needle](const std::string& line) {
+            return line.find(needle) != std::string::npos;
+        });
+    };
+
+    // The three sets stay apart: what the package claimed, what the operator allowed, and the
+    // intersection that actually runs.
+    EXPECT_TRUE(has("requested: chat.send, log.write, packet.read"));
+    EXPECT_TRUE(has("granted: log.write, storage.kv"));
+    EXPECT_TRUE(has("effective: log.write (1 of 3 requested)"));
+    EXPECT_TRUE(has("limits: "));
+    EXPECT_TRUE(has("directory: " + (tree.root() / "packs" / "demo").string()));
+
+    EXPECT_TRUE(host.describe("ghost").empty());
+    host.unload_all();
+}
+
+TEST(PluginHost, DescribeOfARefusedPackageSaysWhyAndWhatItAskedFor) {
+    TempTree tree;
+    tree.write("packs/demo/plugin.json", manifest_of("demo"));
+    tree.write("packs/demo/permissions.json", request_of("demo", { "log.write" }));
+    // No grant: the package is still listed, so its request has to be readable here.
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+
+    const std::vector<std::string> lines = host.describe("demo");
+    ASSERT_GE(lines.size(), 2u);
+    EXPECT_NE(lines.front().find("no grant file"), std::string::npos) << lines.front();
+    const auto requested = std::find_if(lines.begin(), lines.end(), [](const std::string& line) {
+        return line.rfind("requested:", 0) == 0;
+    });
+    ASSERT_NE(requested, lines.end()) << "a package waiting for a grant must show its request";
+    EXPECT_NE(requested->find("log.write"), std::string::npos);
+    // Nothing was granted, so there is no effective set to print.
+    EXPECT_EQ(std::count_if(lines.begin(), lines.end(), [](const std::string& line) {
+        return line.rfind("effective:", 0) == 0; }), 0);
     host.unload_all();
 }
