@@ -99,6 +99,19 @@ namespace terila::network {
         // /clear works on the inventory the owning connection holds, the way /give does.
         using Clearer = std::function<std::int32_t(std::int32_t item_id, int max_count)>;
 
+        // /enchant reads the stack in a player's main hand and writes it back, so the two
+        // calls travel to the connection that owns the inventory and this side only holds
+        // the handover.
+        struct Hand {
+            std::string id;
+            terila::item::ComponentsPtr components;
+            bool held = false;
+        };
+
+        using HandReader = std::function<Hand()>;
+        using HandWriter = std::function<bool(std::string_view id,
+            const terila::item::ComponentsPtr& components)>;
+
         // /save-all asks each connection to write the columns it holds, for the same reason:
         // the chunk stores and the overlay live behind it.
         using Saver = std::function<bool()>;
@@ -321,6 +334,38 @@ namespace terila::network {
             if (it != players_.end()) {
                 it->second.clear = std::move(clearer);
             }
+        }
+
+        void set_hand_reader(std::int32_t entity_id, HandReader reader)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.hand_get = std::move(reader);
+            }
+        }
+
+        void set_hand_writer(std::int32_t entity_id, HandWriter writer)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.hand_set = std::move(writer);
+            }
+        }
+
+        Hand hand_of(std::int32_t entity_id) const
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.hand_get
+                ? it->second.hand_get()
+                : Hand{};
+        }
+
+        bool set_hand(std::int32_t entity_id, std::string_view id,
+            const terila::item::ComponentsPtr& components)
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.hand_set &&
+                it->second.hand_set(id, components);
         }
 
         std::int32_t clear_items(std::int32_t entity_id, std::int32_t item_id, int max_count)
@@ -767,6 +812,8 @@ namespace terila::network {
             Damager hurt;
             Killer slay;
             Clearer clear;
+            HandReader hand_get;
+            HandWriter hand_set;
             ExperienceSetter experience_set;
             ExperienceReader experience_get;
             Saver save;

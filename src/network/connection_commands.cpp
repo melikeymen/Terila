@@ -245,6 +245,31 @@ namespace terila::network {
             connection_.spawn_block_drop(terila::world::BlockPos{ x, y, z }, state);
         }
 
+        std::optional<terila::commands::GameApi::HeldStack> main_hand(
+            std::int32_t entity) const override {
+            terila::commands::GameApi::HeldStack held;
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.main_hand(held.id, held.components)
+                    ? std::optional<terila::commands::GameApi::HeldStack>(std::move(held))
+                    : std::nullopt;
+            }
+            const auto hand = connection_.hub_->hand_of(entity);
+            if (!hand.held) {
+                return std::nullopt;
+            }
+            held.id = hand.id;
+            held.components = hand.components;
+            return held;
+        }
+
+        bool set_main_hand(std::int32_t entity, std::string_view id,
+            const terila::item::ComponentsPtr& components) override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.set_main_hand(id, components);
+            }
+            return connection_.hub_->set_hand(entity, id, components);
+        }
+
         std::int32_t clear_items(std::int32_t entity, std::int32_t item_id,
             int max_count) override {
             if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
@@ -389,6 +414,45 @@ namespace terila::network {
     bool Connection::give_item(std::int32_t item_id, std::int32_t count,
         const terila::item::ComponentsPtr& components) {
         return add_to_inventory(item_id, count, components);
+    }
+
+    // The hotbar slot the player selected is the main hand. The name is looked up the same
+    // way the held item refresh does it, so a command and the mob goals agree on the item.
+    bool Connection::main_hand(std::string& id,
+        terila::item::ComponentsPtr& components) const {
+        const std::int32_t index = kMainInventorySlots + carried_slot_;
+        if (index < 0 || index >= kInventorySlots) {
+            return false;
+        }
+        const auto& slot = inventory_[static_cast<std::size_t>(index)];
+        if (slot.count <= 0 || slot.item_id == 0) {
+            return false;
+        }
+        id.clear();
+        for (const auto& [name, item] : data_.item_ids) {
+            if (item == slot.item_id) {
+                id = name;
+                break;
+            }
+        }
+        if (id.empty()) {
+            return false;
+        }
+        components = slot.components;
+        return true;
+    }
+
+    bool Connection::set_main_hand(std::string_view id,
+        const terila::item::ComponentsPtr& components) {
+        std::string held;
+        terila::item::ComponentsPtr current;
+        if (!main_hand(held, current) || held != id) {
+            return false;
+        }
+        const std::int32_t index = kMainInventorySlots + carried_slot_;
+        inventory_[static_cast<std::size_t>(index)].components = components;
+        send_inventory_slot(kFirstInventorySlot + index);
+        return true;
     }
 
     bool Connection::teleport_player(double x, double y, double z, float yaw, float pitch) {

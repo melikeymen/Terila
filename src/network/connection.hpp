@@ -562,6 +562,13 @@ namespace terila::network {
 
         void handle_command(const std::string& command);
         void send_system_message(std::string_view text);
+        // The stack in the main hand, for /enchant: the item's name and the components on
+        // it. False when the hand holds nothing.
+        bool main_hand(std::string& id, terila::item::ComponentsPtr& components) const;
+        // Replaces the components of that stack, provided the hand still holds the item the
+        // command read. False when it does not.
+        bool set_main_hand(std::string_view id,
+            const terila::item::ComponentsPtr& components);
         bool give_item(std::int32_t item_id, std::int32_t count,
             const terila::item::ComponentsPtr& components);
 

@@ -64,6 +64,7 @@ namespace terila::commands {
 
     // Installed by command_*.cpp, one per command family.
     void install_give(Registry& registry);
+    void install_enchant(Registry& registry);
     void install_time(Registry& registry);
     void install_execute(Registry& registry);
     void install_gamemode(Registry& registry);

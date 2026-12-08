@@ -7,6 +7,24 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Enchantments are data now, and `/enchant` writes them: `tools/extract_enchantment_data.py`
+  builds `src/item/enchantment_data.hpp` from the game's enchantment registry, the item
+  enchantability table and the `#minecraft:enchantable/...` item tags — 43 enchantments with
+  their level cap, weight, anvil cost, cost window and the sets they refuse to share an item
+  with. `src/item/enchanting.cpp` reads that the way the game does: a level's cost window is a
+  formula, `supported_items` decides whether an enchantment goes on an item at all and
+  `primary_items` decides whether the table offers it there, and an exclusive set keeps the
+  damage, protection, boot and crossbow families apart. The table's three slots are drawn like
+  `EnchantmentHelper` draws them: bookshelves counted up to fifteen, the slot's own multiplier
+  over the draw, then the item's enchantment value nudging the cost, a weighted first pick, and
+  each further pick rolled against a halved cost once the pool has dropped what clashes with
+  what is already chosen. `/enchant <targets> <enchantment> [level]` is the command side: it
+  works on the main-hand stack, refuses a level past the enchantment's cap, refuses an item the
+  enchantment does not go on and an enchantment that clashes with one already on it (the same
+  enchantment twice included, which is how the command's own compatibility check reads it),
+  and a level of zero drops it from the list. Reading and writing the hand travels to the
+  connection that owns the inventory, so a named player is reached the way `/clear` reaches
+  them.
 - The hot loops have numbers now, and a tool that produces them again: `terila_bench`
   (`tools/bench_hot_loops.cpp`) times column generation against the real generator and the
   checked-in data, chunk section packing, the light engine's flood fill and nibble packing,
