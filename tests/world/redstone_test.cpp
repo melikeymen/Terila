@@ -33,6 +33,12 @@ namespace {
     constexpr std::int32_t kTrapdoorBase = 900;
     constexpr std::int32_t kGateBase = 920;
     constexpr std::int32_t kRedstoneBlock = 950;
+    constexpr std::int32_t kPistonBase = 1000;    // six facings, extended then retracted
+    constexpr std::int32_t kStickyBase = 1040;
+    constexpr std::int32_t kHeadBase = 1080;      // facing, kind, short
+    constexpr std::int32_t kObserverBase = 1140;  // six facings, powered then idle
+    constexpr std::int32_t kObsidian = 1200;
+    constexpr std::int32_t kWater = 1300;
 
     world::RedstoneVariant variant(std::int32_t id,
         std::initializer_list<std::pair<std::string, std::string>> properties) {
@@ -193,6 +199,57 @@ namespace {
             gate_variant(false, true), gate_variant(false, false) };
     }
 
+    std::int32_t piston_id(bool sticky, int dir, bool extended) {
+        return (sticky ? kStickyBase : kPistonBase) + dir * 2 + (extended ? 0 : 1);
+    }
+
+    std::int32_t head_id(int dir, bool sticky, bool short_form) {
+        return kHeadBase + dir * 4 + (sticky ? 2 : 0) + (short_form ? 1 : 0);
+    }
+
+    std::int32_t observer_id(int dir, bool powered) {
+        return kObserverBase + dir * 2 + (powered ? 0 : 1);
+    }
+
+    std::vector<world::RedstoneVariant> piston_variants(bool sticky) {
+        std::vector<world::RedstoneVariant> out;
+        for (int dir = 0; dir < 6; ++dir) {
+            for (int extended = 1; extended >= 0; --extended) {
+                out.push_back(variant(piston_id(sticky, dir, extended != 0), {
+                    { "extended", extended != 0 ? "true" : "false" },
+                    { "facing", world::direction_name(dir) } }));
+            }
+        }
+        return out;
+    }
+
+    std::vector<world::RedstoneVariant> head_variants() {
+        std::vector<world::RedstoneVariant> out;
+        for (int dir = 0; dir < 6; ++dir) {
+            for (int sticky = 1; sticky >= 0; --sticky) {
+                for (int short_form = 1; short_form >= 0; --short_form) {
+                    out.push_back(variant(head_id(dir, sticky != 0, short_form != 0), {
+                        { "facing", world::direction_name(dir) },
+                        { "short", short_form != 0 ? "true" : "false" },
+                        { "type", sticky != 0 ? "sticky" : "normal" } }));
+                }
+            }
+        }
+        return out;
+    }
+
+    std::vector<world::RedstoneVariant> observer_variants() {
+        std::vector<world::RedstoneVariant> out;
+        for (int dir = 0; dir < 6; ++dir) {
+            for (int powered = 1; powered >= 0; --powered) {
+                out.push_back(variant(observer_id(dir, powered != 0), {
+                    { "facing", world::direction_name(dir) },
+                    { "powered", powered != 0 ? "true" : "false" } }));
+            }
+        }
+        return out;
+    }
+
     world::RedstoneStates build_states() {
         world::RedstoneStates states;
         states.wire = world::build_wire_states(wire_variants());
@@ -248,10 +305,22 @@ namespace {
                 out[world::variant_key(variant.properties)] = variant.id;
             }
         };
+        const auto observers = observer_variants();
+        states.observer_powered = world::build_switch(observers, "powered");
+        states.observer_facing = world::build_facing(observers);
+        const auto pistons = piston_variants(false);
+        const auto sticky_pistons = piston_variants(true);
+        states.pistons = world::build_pistons(pistons, sticky_pistons, head_variants());
+        states.immovable.insert(kObsidian);
+        states.replaceable.insert(kAir);
+        states.replaceable.insert(kWater);
+
         fill_placement(levers, states.lever_place);
         fill_placement(buttons, states.button_place);
         fill_placement(repeaters, states.repeater_place);
         fill_placement(comparators, states.comparator_place);
+        fill_placement(pistons, states.piston_place);
+        fill_placement(sticky_pistons, states.piston_place);
         return states;
     }
 
@@ -555,4 +624,139 @@ TEST(RedstoneTest, PowerOpensTrapdoorsAndFenceGates) {
     EXPECT_TRUE(sim.use(0, 0, 3));
     sim.settle();
     EXPECT_EQ(sim.at(0, 0, 2), gate_state(true, true));
+}
+
+namespace {
+
+    // A piston lying on its side, pointing east, with a lever on the block above it.
+    void place_piston(Sim& sim, bool sticky, const char* face = "east") {
+        const int dir = world::direction_of_facing(face);
+        sim.set(0, 0, 0, piston_id(sticky, dir, false));
+        sim.set(0, 1, 0, kLeverOff);
+        sim.changed(0, 1, 0);
+    }
+
+} // namespace
+
+TEST(RedstoneTest, APistonPushesItsRunAndPutsItsHeadInFront) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, kStone);
+    sim.set(2, 0, 0, kStone);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, false));
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, true));
+    EXPECT_EQ(sim.at(1, 0, 0), head_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+    EXPECT_EQ(sim.at(3, 0, 0), kStone);
+    EXPECT_EQ(sim.at(4, 0, 0), kAir);
+}
+
+TEST(RedstoneTest, AStickyPistonPullsOneBlockBack) {
+    Sim sim;
+    sim.set(0, 0, 0, piston_id(true, world::kDirEast, true));
+    sim.set(1, 0, 0, head_id(world::kDirEast, true, false));
+    sim.set(2, 0, 0, kStone);
+    sim.set(0, 1, 0, kLeverOn);
+    sim.changed(0, 1, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(true, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kStone);
+    EXPECT_EQ(sim.at(2, 0, 0), kAir);
+}
+
+TEST(RedstoneTest, APistonRefusesThirteenBlocks) {
+    Sim sim;
+    place_piston(sim, false);
+    for (int x = 1; x <= 13; ++x) {
+        sim.set(x, 0, 0, kStone);
+    }
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kStone);
+    EXPECT_EQ(sim.at(13, 0, 0), kStone);
+    EXPECT_EQ(sim.at(14, 0, 0), kAir);
+}
+
+TEST(RedstoneTest, APistonWillNotMoveAnObsidianBlock) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, kObsidian);
+    sim.set(2, 0, 0, kStone);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kObsidian);
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+}
+
+TEST(RedstoneTest, APistonPushesItsRunIntoWater) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, kStone);
+    sim.set(2, 0, 0, kWater);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(1, 0, 0), head_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+}
+
+TEST(RedstoneTest, AnObserverPulsesOnAChangeAndPowersItsBack) {
+    Sim sim;
+    // It faces east, so the cell it watches is (1,0,0) and the wire sits behind it.
+    sim.set(0, 0, 0, observer_id(world::kDirEast, false));
+    sim.set(-1, 0, 0, Sim::wire(0));
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(-1, 0, 0), Sim::wire(0));
+
+    sim.set(1, 0, 0, kStone);
+    sim.changed(1, 0, 0);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
+    EXPECT_EQ(sim.at(-1, 0, 0), Sim::wire(15));
+
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
+    sim.settle();
+    EXPECT_EQ(sim.at(-1, 0, 0), Sim::wire(0));
+}
+
+TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {
+    Sim sim;
+    sim.set(0, 0, 0, kLeverOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    sim.ticks(3);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
 }

@@ -927,7 +927,8 @@ int main() {
         for (const auto name : { "minecraft:redstone_wire", "minecraft:redstone_torch",
                  "minecraft:redstone_wall_torch", "minecraft:lever", "minecraft:repeater",
                  "minecraft:comparator", "minecraft:redstone_lamp",
-                 "minecraft:redstone_block" }) {
+                 "minecraft:redstone_block", "minecraft:piston", "minecraft:sticky_piston",
+                 "minecraft:piston_head", "minecraft:observer" }) {
             collect(name);
         }
 
@@ -991,7 +992,46 @@ int main() {
         states.trapdoor_powered = terila::world::build_switch(trapdoors, "powered");
         states.gate = terila::world::build_switch(gates, "open");
         states.gate_powered = terila::world::build_switch(gates, "powered");
+        states.pistons = terila::world::build_pistons(variants("minecraft:piston"),
+            variants("minecraft:sticky_piston"), variants("minecraft:piston_head"));
+        states.observer_powered = terila::world::build_switch(
+            variants("minecraft:observer"), "powered");
+        states.observer_facing = terila::world::build_facing(variants("minecraft:observer"));
         states.redstone_block = resolve_block_id("minecraft:redstone_block").value_or(-1);
+
+        // What a piston may never move, name by name, and what it may push into: air, the
+        // fluids and whatever a fluid washes away.
+        for (const auto name : { "minecraft:obsidian", "minecraft:crying_obsidian",
+                 "minecraft:respawn_anchor", "minecraft:enchanting_table",
+                 "minecraft:anvil", "minecraft:chipped_anvil", "minecraft:damaged_anvil",
+                 "minecraft:beacon", "minecraft:bedrock", "minecraft:reinforced_deepslate",
+                 "minecraft:ancient_debris", "minecraft:end_portal",
+                 "minecraft:end_portal_frame", "minecraft:end_gateway", "minecraft:barrier",
+                 "minecraft:command_block", "minecraft:chain_command_block",
+                 "minecraft:repeating_command_block", "minecraft:jigsaw",
+                 "minecraft:structure_block", "minecraft:moving_piston" }) {
+            const auto block = data.block_states.find(std::string(name));
+            if (block == data.block_states.end()) {
+                continue;
+            }
+            for (const auto& variant : block->second) {
+                states.immovable.insert(variant.id);
+            }
+        }
+        states.replaceable.insert(resolve_block_id("minecraft:air").value_or(0));
+        for (const auto state : water_states) {
+            states.replaceable.insert(state);
+        }
+        for (const auto& [name, variants] : data.block_states) {
+            const auto tags = data.block_tags.find(name);
+            if (tags == data.block_tags.end() ||
+                tags->second.count("minecraft:washed_away_by_fluids") == 0) {
+                continue;
+            }
+            for (const auto& variant : variants) {
+                states.replaceable.insert(variant.id);
+            }
+        }
         for (const auto& [state, light] : data.block_light) {
             if (light.collides) {
                 states.solid.insert(state);
@@ -1008,6 +1048,8 @@ int main() {
         fill_placement(buttons, states.button_place);
         fill_placement(variants("minecraft:repeater"), states.repeater_place);
         fill_placement(variants("minecraft:comparator"), states.comparator_place);
+        fill_placement(variants("minecraft:piston"), states.piston_place);
+        fill_placement(variants("minecraft:sticky_piston"), states.piston_place);
 
         const auto attach = [&states](const std::vector<terila::world::RedstoneVariant>& list) {
             for (const auto& [id, dir] : terila::world::build_attachment(list)) {
@@ -1027,9 +1069,10 @@ int main() {
             });
         redstone.set_states(std::move(states));
         LOG_DEBUG(Chunk, "redstone: {} wire states, {} levers, {} repeaters, {} doors, "
-            "{} gates", wire_count, redstone.states().lever.on.size(),
+            "{} gates, {} pistons, {} observers", wire_count, redstone.states().lever.on.size(),
             redstone.states().repeater_powered.on.size(), redstone.states().door.on.size(),
-            redstone.states().gate.on.size());
+            redstone.states().gate.on.size(), redstone.states().pistons.body.size(),
+            redstone.states().observer_powered.on.size());
     }
 
     // A hull floats in that water and rests on the same surface the mobs walk on.

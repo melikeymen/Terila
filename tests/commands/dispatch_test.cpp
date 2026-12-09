@@ -336,6 +336,19 @@ TEST(CommandDispatchTest, GivesAnItemToTheCaller) {
         std::string::npos);
 }
 
+TEST(CommandDispatchTest, ReproGiveDiamondNoTarget) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin, "give diamond", scope);
+
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.count, 1);
+    ASSERT_EQ(harness.game.gifts.size(), 1u);
+    EXPECT_EQ(harness.game.gifts[0].second, 2001);   // item 2, count 1
+}
+
 TEST(CommandDispatchTest, GivesToASelector) {
     Harness harness;
     auto origin = harness.origin();
