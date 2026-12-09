@@ -6,9 +6,14 @@
 // and a torch need, so a server restart leaves no half-powered circuit behind.
 //
 // Power is the 0..15 strength of the game. A source (lever, button, torch, redstone block,
-// diode) emits toward the cells it faces, a solid block carries strong power from whatever
-// is attached to it, and wire loses one level per block it travels. Consumers - lamps,
-// doors, trapdoors and fence gates - look at the power they receive and follow it.
+// diode, observer) emits toward the cells it faces, a solid block carries strong power from
+// whatever is attached to it, and wire loses one level per block it travels. Consumers -
+// lamps, doors, trapdoors and fence gates - look at the power they receive and follow it.
+//
+// A piston is a consumer that moves the world instead: it pushes the run of blocks in front
+// of it, up to the game's twelve, and a sticky one pulls the block behind its head back. An
+// observer is a source that watches the cell it faces and answers a change there with a two
+// tick pulse out of its back.
 
 #include "world/block_world.hpp"
 
@@ -357,6 +362,75 @@ namespace terila::world {
         return out;
     }
 
+    // A piston body's states, its head states and the pairs between them. The head a piston
+    // writes is the long form of its own facing and kind, so a blocked head's short form is
+    // never placed by this code.
+    struct RedstonePistons {
+        RedstoneSwitch extended;
+        std::unordered_map<std::int32_t, int> facing;
+        std::unordered_map<std::int32_t, std::int32_t> head_of;
+        std::unordered_set<std::int32_t> body;
+        std::unordered_set<std::int32_t> sticky;
+        std::unordered_set<std::int32_t> heads;
+
+        bool is_head(std::int32_t state) const { return heads.count(state) != 0; }
+        int facing_of(std::int32_t state) const {
+            const auto it = facing.find(state);
+            return it == facing.end() ? kDirNorth : it->second;
+        }
+    };
+
+    inline RedstonePistons build_pistons(const std::vector<RedstoneVariant>& normal,
+        const std::vector<RedstoneVariant>& sticky,
+        const std::vector<RedstoneVariant>& heads) {
+        RedstonePistons out;
+        out.extended = build_switch(normal, "extended");
+        out.extended.merge(build_switch(sticky, "extended"));
+
+        std::unordered_map<std::string, std::int32_t> long_heads;
+        for (const auto& head : heads) {
+            const auto facing = head.properties.find("facing");
+            const auto type = head.properties.find("type");
+            if (facing == head.properties.end() || type == head.properties.end()) {
+                continue;
+            }
+            out.heads.insert(head.id);
+            const auto short_form = head.properties.find("short");
+            if (short_form != head.properties.end() && short_form->second == "true") {
+                continue;
+            }
+            long_heads[facing->second + ";" + type->second] = head.id;
+        }
+
+        const auto link = [&](const std::vector<RedstoneVariant>& list, const char* type) {
+            for (const auto& body : list) {
+                out.body.insert(body.id);
+                const auto facing = body.properties.find("facing");
+                if (facing == body.properties.end()) {
+                    continue;
+                }
+                const int dir = direction_of_facing(facing->second);
+                if (dir >= 0) {
+                    out.facing[body.id] = dir;
+                }
+                const auto extended = body.properties.find("extended");
+                if (extended == body.properties.end() || extended->second != "true") {
+                    continue;
+                }
+                const auto head = long_heads.find(facing->second + ";" + type);
+                if (head != long_heads.end()) {
+                    out.head_of[body.id] = head->second;
+                }
+            }
+        };
+        link(normal, "normal");
+        link(sticky, "sticky");
+        for (const auto& variant : sticky) {
+            out.sticky.insert(variant.id);
+        }
+        return out;
+    }
+
     struct RedstoneStates {
         RedstoneWireStates wire;
         RedstoneSwitch torch;
@@ -373,6 +447,9 @@ namespace terila::world {
         RedstoneSwitch trapdoor_powered;
         RedstoneSwitch gate;
         RedstoneSwitch gate_powered;
+        RedstonePistons pistons;
+        RedstoneSwitch observer_powered;
+        std::unordered_map<std::int32_t, int> observer_facing;
         RedstoneModes comparator_mode;
         RedstoneDelays repeater_delays;
         std::unordered_map<std::int32_t, int> repeater_facing;
@@ -387,6 +464,11 @@ namespace terila::world {
         std::unordered_map<std::string, std::int32_t> button_place;
         std::unordered_map<std::string, std::int32_t> repeater_place;
         std::unordered_map<std::string, std::int32_t> comparator_place;
+        std::unordered_map<std::string, std::int32_t> piston_place;
+        // Cells a piston may push into: air, the fluids and what a fluid washes away.
+        std::unordered_set<std::int32_t> replaceable;
+        // What a piston may never move: the game's own list, plus pistons and their heads.
+        std::unordered_set<std::int32_t> immovable;
         std::int32_t redstone_block = -1;
 
         bool active() const { return !wire.power.empty() || !lever.on.empty(); }
@@ -429,6 +511,9 @@ namespace terila::world {
         static constexpr int kMaxStepsPerTick = 200000;
         static constexpr int kTorchDelay = 1;
         static constexpr int kButtonTicks = 20;
+        static constexpr int kLampDelay = 4;
+        static constexpr int kObserverPulse = 2;
+        static constexpr int kPistonLimit = 12;
 
         using StateAt = std::function<std::int32_t(const BlockPos&)>;
         using ChangeSink = std::function<void(const BlockPos&, std::int32_t)>;
@@ -482,6 +567,10 @@ namespace terila::world {
                     : states_.button_place;
                 return lookup_placement(table, properties, state);
             }
+            case Kind::Piston:
+                properties = { { "extended", "false" },
+                    { "facing", direction_name(opposite_direction(player)) } };
+                return lookup_placement(states_.piston_place, properties, state);
             default:
                 return state;
             }
@@ -623,6 +712,8 @@ namespace terila::world {
             Door,
             Trapdoor,
             Gate,
+            Piston,
+            Observer,
             RedstoneBlock
         };
 
@@ -686,6 +777,10 @@ namespace terila::world {
             absorb(states_.door, Kind::Door);
             absorb(states_.trapdoor, Kind::Trapdoor);
             absorb(states_.gate, Kind::Gate);
+            for (const auto state : states_.pistons.body) {
+                kind_lut_.try_emplace(state, Kind::Piston);
+            }
+            absorb(states_.observer_powered, Kind::Observer);
             if (states_.redstone_block >= 0) {
                 kind_lut_.try_emplace(states_.redstone_block, Kind::RedstoneBlock);
             }
@@ -746,6 +841,16 @@ namespace terila::world {
             case Kind::Comparator:
                 return states_.comparator_powered.is_on(state) &&
                     facing_of(state, false) == dir ? comparator_output(src) : 0;
+            case Kind::Observer: {
+                if (!states_.observer_powered.is_on(state)) {
+                    return 0;
+                }
+                // The observer watches the cell it faces and answers out of its back.
+                const auto facing = states_.observer_facing.find(state);
+                const int watched = facing == states_.observer_facing.end()
+                    ? kDirNorth : facing->second;
+                return opposite_direction(watched) == dir ? 15 : 0;
+            }
             case Kind::RedstoneBlock:
                 return 15;
             default:
@@ -828,6 +933,7 @@ namespace terila::world {
             case Kind::Button:
             case Kind::Repeater:
             case Kind::Comparator:
+            case Kind::Observer:
             case Kind::RedstoneBlock:
                 return source_signal(pos, toward);
             default:
@@ -891,7 +997,7 @@ namespace terila::world {
             return it == table.end() ? fallback : it->second;
         }
 
-        bool write_block(const BlockPos& pos, std::int32_t state) {
+        bool write_raw(const BlockPos& pos, std::int32_t state) {
             if (state < 0 || !inside(pos) || state_at(pos) == state) {
                 return false;
             }
@@ -902,8 +1008,150 @@ namespace terila::world {
             if (sink_) {
                 sink_(pos, state);
             }
+            return true;
+        }
+
+        bool write_block(const BlockPos& pos, std::int32_t state) {
+            if (!write_raw(pos, state)) {
+                return false;
+            }
             block_changed(pos);
             return true;
+        }
+
+        bool is_replaceable(std::int32_t state) const {
+            return state == air_state_ || states_.replaceable.count(state) != 0;
+        }
+
+        bool blocked_push(std::int32_t state) const {
+            return states_.pistons.body.count(state) != 0 ||
+                states_.pistons.is_head(state) || states_.immovable.count(state) != 0;
+        }
+
+        // A piston takes the run of blocks in its facing direction as far as the game allows:
+        // twelve of them, and only into cells a block may leave.
+        void extend_piston(const BlockPos& pos, std::int32_t state) {
+            const std::int32_t extended = states_.pistons.extended.turned_on(state);
+            if (extended < 0) {
+                return;
+            }
+            const auto head = states_.pistons.head_of.find(extended);
+            if (head == states_.pistons.head_of.end()) {
+                return;
+            }
+            const int dir = states_.pistons.facing_of(state);
+            std::vector<BlockPos> cells;
+            std::vector<std::int32_t> carried;
+            BlockPos cursor = neighbour(pos, dir);
+            while (inside(cursor)) {
+                const std::int32_t here = state_at(cursor);
+                if (is_replaceable(here)) {
+                    break;
+                }
+                if (blocked_push(here) || static_cast<int>(carried.size()) >= kPistonLimit) {
+                    return;
+                }
+                cells.push_back(cursor);
+                carried.push_back(here);
+                cursor = neighbour(cursor, dir);
+            }
+            if (!inside(cursor)) {
+                return;
+            }
+
+            for (std::size_t i = cells.size(); i-- > 0;) {
+                write_raw(neighbour(cells[i], dir), carried[i]);
+            }
+            write_raw(neighbour(pos, dir), head->second);
+            write_raw(pos, extended);
+            block_changed(pos);
+            for (const auto& cell : cells) {
+                block_changed(cell);
+            }
+        }
+
+        void retract_piston(const BlockPos& pos, std::int32_t state) {
+            const int dir = states_.pistons.facing_of(state);
+            const BlockPos head_cell = neighbour(pos, dir);
+            const BlockPos front = neighbour(head_cell, dir);
+            const std::int32_t head_state = state_at(head_cell);
+            const bool owned = states_.pistons.is_head(head_state);
+
+            // A sticky piston brings one block back with the head, if that block may move.
+            bool pulled = false;
+            std::int32_t pulled_state = air_state_;
+            if (owned && states_.pistons.sticky.count(state) != 0 && inside(front)) {
+                const std::int32_t front_state = state_at(front);
+                if (!is_replaceable(front_state) && !blocked_push(front_state)) {
+                    pulled = true;
+                    pulled_state = front_state;
+                }
+            }
+
+            const std::int32_t retracted = states_.pistons.extended.turned_off(state);
+            write_raw(pos, retracted < 0 ? state : retracted);
+            if (owned) {
+                write_raw(head_cell, air_state_);
+            }
+            if (pulled) {
+                write_raw(front, air_state_);
+                write_raw(head_cell, pulled_state);
+            }
+            block_changed(pos);
+            block_changed(head_cell);
+            if (pulled) {
+                block_changed(front);
+            }
+        }
+
+        void step_piston(const BlockPos& pos, std::int32_t state) {
+            const bool powered = weak_power_at(pos) > 0;
+            const bool extended = states_.pistons.extended.is_on(state);
+            if (powered == extended) {
+                return;
+            }
+            if (powered) {
+                extend_piston(pos, state);
+            }
+            else {
+                retract_piston(pos, state);
+            }
+        }
+
+        // An observer remembers what it saw, and a change under its face is a pulse of two
+        // ticks out of the back. A second change during the pulse holds it on.
+        void step_observer(const BlockPos& pos, std::int32_t state) {
+            const auto key = key_of(pos);
+            const auto facing = states_.observer_facing.find(state);
+            const int watched = facing == states_.observer_facing.end()
+                ? kDirNorth : facing->second;
+            const std::int32_t seen = state_at(neighbour(pos, watched));
+            const bool powered = states_.observer_powered.is_on(state);
+
+            const auto memory = observer_seen_.find(key);
+            if (memory == observer_seen_.end()) {
+                observer_seen_[key] = seen;
+                return;
+            }
+            if (memory->second != seen) {
+                memory->second = seen;
+                pulse_until_[key] = now_ + kObserverPulse;
+                if (!powered) {
+                    write_block(pos, states_.observer_powered.turned_on(state));
+                }
+                schedule(pos, kObserverPulse);
+                return;
+            }
+            if (!powered) {
+                return;
+            }
+            const auto until = pulse_until_.find(key);
+            if (until != pulse_until_.end() && now_ < until->second) {
+                schedule(pos, static_cast<int>(until->second - now_));
+                return;
+            }
+            pulse_until_.erase(key);
+            write_block(pos, states_.observer_powered.turned_off(state));
         }
 
         void evaluate(const BlockPos& pos) {
@@ -918,6 +1166,8 @@ namespace terila::world {
             case Kind::Button: step_button(pos, state); break;
             case Kind::Repeater: step_repeater(pos, state); break;
             case Kind::Comparator: step_comparator(pos, state); break;
+            case Kind::Piston: step_piston(pos, state); break;
+            case Kind::Observer: step_observer(pos, state); break;
             case Kind::Lamp:
             case Kind::Door:
             case Kind::Trapdoor:
@@ -1127,11 +1377,33 @@ namespace terila::world {
             const bool powered = weak_power_at(pos) > 0;
             switch (kind_of(state)) {
             case Kind::Lamp: {
-                if (states_.lamp.is_on(state) == powered) {
+                // A lamp lights at once and goes dark four ticks after the power leaves it.
+                const bool lit = states_.lamp.is_on(state);
+                const auto key = key_of(pos);
+                if (powered) {
+                    lamp_timer_.erase(key);
+                    if (!lit) {
+                        write_block(pos, states_.lamp.turned_on(state));
+                    }
                     return;
                 }
-                write_block(pos, powered ? states_.lamp.turned_on(state)
-                    : states_.lamp.turned_off(state));
+                if (!lit) {
+                    lamp_timer_.erase(key);
+                    return;
+                }
+                const auto timer = lamp_timer_.find(key);
+                if (timer == lamp_timer_.end()) {
+                    // The tick that carries the change is the first of the four.
+                    lamp_timer_[key] = now_ + kLampDelay - 1;
+                    schedule(pos, kLampDelay - 1);
+                    return;
+                }
+                if (now_ < timer->second) {
+                    schedule(pos, static_cast<int>(timer->second - now_));
+                    return;
+                }
+                lamp_timer_.erase(timer);
+                write_block(pos, states_.lamp.turned_off(state));
                 return;
             }
             case Kind::Trapdoor: {
@@ -1239,6 +1511,9 @@ namespace terila::world {
         std::unordered_map<std::uint64_t, std::int64_t> torch_timer_;
         std::unordered_map<std::uint64_t, std::int64_t> button_timer_;
         std::unordered_map<std::uint64_t, PendingPower> pending_;
+        std::unordered_map<std::uint64_t, std::int64_t> lamp_timer_;
+        std::unordered_map<std::uint64_t, std::int32_t> observer_seen_;
+        std::unordered_map<std::uint64_t, std::int64_t> pulse_until_;
         std::int64_t now_ = 0;
         mutable int probe_depth_ = 0;
         // state id -> component kind, flattened from states_ once per set_states call.

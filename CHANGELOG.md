@@ -7,6 +7,22 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Pistons move the world, observers watch it, and a lamp no longer goes dark at once.
+  `minecraft:piston` and `minecraft:sticky_piston` are consumers like a lamp: power in,
+  and the run of blocks in front of them moves one cell forward, up to the game's twelve,
+  with the head written into the cell the piston now owns. A retracting sticky piston brings
+  the block behind its head back with it. The cells a piston may push into are the air, the
+  fluids and whatever a fluid washes away, and what it may never move is named one block at
+  a time - obsidian, bedrock, the anvils, the command blocks, the portals, the end frame -
+  next to pistons and their heads, so a machine cannot swallow the blocks the game itself
+  refuses to move. A run of thirteen blocks is refused whole rather than pushed part way.
+  `minecraft:observer` is a source with a memory: it remembers the state of the cell it
+  faces, a change there turns it on for two ticks out of its back, and a second change inside
+  that window holds it on, which is what makes an observer a clock as well as a detector. A
+  redstone lamp keeps its light for four ticks after the power leaves it, as the game's lamp
+  does, so a pulse that ends is still visible. All three read their state tables from the
+  registry by the same builders as the rest, so a piston's six facings and a head's short
+  form are the ids the dump carries
 - Minecraft 26.4 is a target: `src/version/mc_version.hpp` carries the row (protocol 778,
   world data version 5136, core pack 26.4) next to 26.3, and the login path follows the two
   payload changes the release made. `ClientboundLoginFinishedPacket` now names the connection
