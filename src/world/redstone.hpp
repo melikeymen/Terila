@@ -437,6 +437,10 @@ namespace terila::world {
         RedstoneSwitch wall_torch;
         RedstoneSwitch lever;
         RedstoneSwitch button;
+        // How many ticks a pressed button keeps its signal, per state. A wooden button
+        // holds it longer than a stone one, and a state the table does not name keeps
+        // the short hold.
+        std::unordered_map<std::int32_t, int> button_ticks;
         RedstoneSwitch repeater_powered;
         RedstoneSwitch repeater_locked;
         RedstoneSwitch comparator_powered;
@@ -616,8 +620,9 @@ namespace terila::world {
                 if (!write_block(pos, next)) {
                     return true;
                 }
-                button_timer_[key_of(pos)] = now_ + kButtonTicks;
-                schedule(pos, kButtonTicks);
+                const int hold = button_hold(state);
+                button_timer_[key_of(pos)] = now_ + hold;
+                schedule(pos, hold);
                 return true;
             }
             case Kind::Repeater: {
@@ -792,6 +797,11 @@ namespace terila::world {
             }
             const auto it = kind_lut_.find(state);
             return it == kind_lut_.end() ? Kind::None : it->second;
+        }
+
+        int button_hold(std::int32_t state) const {
+            const auto it = states_.button_ticks.find(state);
+            return it == states_.button_ticks.end() ? kButtonTicks : it->second;
         }
 
         int facing_of(std::int32_t state, bool repeater) const {

@@ -999,6 +999,19 @@ int main() {
         states.observer_facing = terila::world::build_facing(variants("minecraft:observer"));
         states.redstone_block = resolve_block_id("minecraft:redstone_block").value_or(-1);
 
+        // A wooden button stays pressed one and a half seconds where a stone one holds
+        // for one, so the hold comes from the game's own wooden button list.
+        for (const auto& [name, variants] : data.block_states) {
+            const auto tags = data.block_tags.find(name);
+            if (tags == data.block_tags.end() ||
+                tags->second.count("minecraft:wooden_buttons") == 0) {
+                continue;
+            }
+            for (const auto& variant : variants) {
+                states.button_ticks[variant.id] = 30;
+            }
+        }
+
         // What a piston may never move, name by name, and what it may push into: air, the
         // fluids and whatever a fluid washes away.
         for (const auto name : { "minecraft:obsidian", "minecraft:crying_obsidian",
