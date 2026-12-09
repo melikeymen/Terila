@@ -642,6 +642,9 @@ namespace terila::network {
         std::chrono::steady_clock::time_point last_action_ = std::chrono::steady_clock::now();
         std::string username_;
         std::string remote_;
+        // The protocol number the client put in its handshake, so a login from a client this
+        // build does not speak can be refused with a reason instead of malformed packets.
+        std::int32_t client_protocol_ = -1;
         bool joined_ = false;
         bool logged_first_entity_ = false;
         int view_distance_ = 10;

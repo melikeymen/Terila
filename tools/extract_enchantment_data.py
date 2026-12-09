@@ -19,9 +19,11 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(ROOT, "input/enchantments/minecraft.json")
-ENCHANTABLE = os.path.join(ROOT, "input/items/enchantable.json")
-ITEM_TAGS = os.path.join(ROOT, "input/tags/items.json")
+# A checkout may hold one directory per release; point TERILA_INPUT_DIR at the one to read.
+INPUT = os.environ.get("TERILA_INPUT_DIR", os.path.join(ROOT, "input"))
+DATA = os.path.join(INPUT, "enchantments/minecraft.json")
+ENCHANTABLE = os.path.join(INPUT, "items/enchantable.json")
+ITEM_TAGS = os.path.join(INPUT, "tags/items.json")
 
 
 def load(path):

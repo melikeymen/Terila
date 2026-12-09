@@ -47,3 +47,19 @@
 //
 // The guard matters: the block must not run when an older release is compiled after a newer
 // one already exists.
+
+// ---- 26.4 ---------------------------------------------------------------------------------
+#if TERILA_MC_AT_LEAST(26, 4)
+// Login finished carries option flags after the session id: bit 0 means encryption, bit 1
+// compression. A plain offline login applies neither, so the byte is zero.
+#  define TERILA_HAS_CONNECTION_OPTIONS 1
+// The common spawn info dropped the world seed and the debug world flag from the join packet.
+#  define TERILA_HAS_SPAWN_INFO_WITHOUT_SEED 1
+// Two registries joined the synchronized set. The client rebuilds the item components from
+// them, so a registry that is not sent leaves a holder missing and stops the join.
+#  define TERILA_HAS_SYNCED_BLOCK_SOUND_SET 1
+#  define TERILA_HAS_SYNCED_DISPENSE_BEHAVIOR 1
+// A command argument is now one entry of minecraft:command_argument_type and carries that
+// entry's own stream codec. The old parser id and its property bytes do not line up with it.
+#  define TERILA_HAS_SERIALIZABLE_ARGUMENTS 1
+#endif

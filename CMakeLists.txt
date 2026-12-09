@@ -9,7 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Minecraft protocol this build speaks. The buildable targets are listed in
 # src/version/mc_version.hpp; this picks one of them and refuses anything older than 26.3
 # there, at compile time.
-set(TERILA_MC_TARGET "26.3" CACHE STRING "Minecraft protocol target, for example 26.3")
+set(TERILA_MC_TARGET "26.4" CACHE STRING "Minecraft protocol target, for example 26.4")
 
 # "26.3" -> 2603, the same value TERILA_MC_CODE produces in src/version/mc_version.hpp.
 string(REPLACE "." ";" TERILA_MC_TARGET_PARTS "${TERILA_MC_TARGET}")
@@ -281,50 +281,38 @@ target_sources(terila PRIVATE
 # src/data/input_store.cpp, so with this on it starts without an input/ directory at all;
 # with it off (the default) the same code reads the directory at run time.
 option(TERILA_EMBED_INPUT "Compile the data files the server reads into the binary" OFF)
-set(TERILA_INPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/input" CACHE PATH
+# A checkout may hold one directory per release, input/26.4 next to input/26.3. The compiled
+# target picks its own, and a flat input/ stays the fallback for a single release checkout.
+set(TERILA_INPUT_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/input")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/input/${TERILA_MC_TARGET}/_meta.json")
+    set(TERILA_INPUT_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/input/${TERILA_MC_TARGET}")
+endif()
+set(TERILA_INPUT_DIR "${TERILA_INPUT_DEFAULT}" CACHE PATH
     "Data directory read at run time, or embedded when TERILA_EMBED_INPUT is on")
 
 if(TERILA_EMBED_INPUT)
-    # Exactly the files the server loads at startup. A new read through input_store belongs
-    # here too, otherwise the embedded build reports it as not compiled in.
-    set(TERILA_EMBED_FILES
-        "packets/ids.json"
-        "registries/index.json"
-        "registries/dump/minecraft/data_component_type.json"
-        "registries/dump/minecraft/command_argument_type.json"
-        "registries/dump/minecraft/enchantment.json"
-        "tags/client_tags.bin"
-        "tags/items.json"
-        "tags/blocks.json"
-        "recipes/minecraft.nbt"
-        "recipes/minecraft.json"
-        "loot/minecraft.nbt"
-        "advancements/minecraft.nbt"
-        "commands/tree.nbt"
-        "blocks/state_ids.json"
-        "blocks/minecraft.json"
-        "worldgen/biomes.json"
-        "worldgen/biome_parameters.json"
-        "worldgen/density_functions.json"
-        "worldgen/noise_settings.json"
-        "worldgen/dimensions.json"
-        "registries/dump/minecraft/worldgen/material_condition.json"
-        "registries/dump/minecraft/worldgen/material_rule.json"
-        "registries/dump/minecraft/worldgen/noise.json"
-        "entities/minecraft.json"
-        "items/minecraft.json"
-    )
-    file(GLOB_RECURSE TERILA_EMBED_REGISTRY_PAYLOADS CONFIGURE_DEPENDS
-        RELATIVE "${TERILA_INPUT_DIR}" "${TERILA_INPUT_DIR}/registries/nbt/*.nbt")
-    list(APPEND TERILA_EMBED_FILES ${TERILA_EMBED_REGISTRY_PAYLOADS})
+    # The whole data directory goes in. A file the server reads but this build skipped used
+    # to show up only on a running server, as "not compiled in", so the set follows the
+    # directory instead of a list that has to be kept in step with the code.
+    file(GLOB_RECURSE TERILA_EMBED_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false
+        RELATIVE "${TERILA_INPUT_DIR}" "${TERILA_INPUT_DIR}/*")
     list(SORT TERILA_EMBED_FILES)
+    list(LENGTH TERILA_EMBED_FILES terila_embed_file_count)
+    if(terila_embed_file_count EQUAL 0)
+        message(FATAL_ERROR "TERILA_EMBED_INPUT found no file under ${TERILA_INPUT_DIR}")
+    endif()
 
     set(TERILA_EMBED_DIR "${CMAKE_CURRENT_BINARY_DIR}/embedded")
     file(MAKE_DIRECTORY "${TERILA_EMBED_DIR}")
 
     # A chunk is 512 KiB of raw data, which becomes a few megabytes of C++ at most: no single
-    # translation unit should carry a whole multi-megabyte data file.
+    # array should carry a whole multi-megabyte data file.
     set(TERILA_EMBED_CHUNK_BYTES 524288)
+    # Chunks share a translation unit up to this much data, so a data set of ten thousand
+    # small files is a hundred-odd compiles instead of ten thousand.
+    set(TERILA_EMBED_GROUP_BYTES 2097152)
+    set(terila_embed_group 0)
+    set(terila_embed_group_bytes 0)
     set(terila_embed_manifest "")
     string(APPEND terila_embed_manifest "input_dir ${TERILA_INPUT_DIR}\n")
     string(APPEND terila_embed_manifest "chunk_bytes ${TERILA_EMBED_CHUNK_BYTES}\n")
@@ -341,7 +329,10 @@ if(TERILA_EMBED_INPUT)
 
         file(SIZE "${full}" size)
         if(size EQUAL 0)
-            message(FATAL_ERROR "TERILA_EMBED_INPUT cannot embed the empty file ${relative}")
+            # An empty file reads back as nothing, so it stays out of the table; a read of
+            # it then says "not compiled in" rather than failing the build.
+            message(WARNING "TERILA_EMBED_INPUT skips the empty file ${relative}")
+            continue()
         endif()
 
         math(EXPR chunk_count "((${size} - 1) / ${TERILA_EMBED_CHUNK_BYTES}) + 1")
@@ -355,8 +346,15 @@ if(TERILA_EMBED_INPUT)
             if(remaining LESS length)
                 set(length ${remaining})
             endif()
+            math(EXPR group_full "${terila_embed_group_bytes} + ${length}")
+            if(terila_embed_group_bytes GREATER 0 AND group_full GREATER ${TERILA_EMBED_GROUP_BYTES})
+                math(EXPR terila_embed_group "${terila_embed_group} + 1")
+                set(terila_embed_group_bytes 0)
+                math(EXPR group_full "${length}")
+            endif()
+            math(EXPR terila_embed_group_bytes "${group_full}")
             string(APPEND terila_embed_manifest
-                "chunk ${terila_embed_chunks} ${offset} ${length} ${relative}\n")
+                "chunk ${terila_embed_chunks} ${offset} ${length} ${terila_embed_group} ${relative}\n")
             math(EXPR offset "${offset} + ${length}")
             math(EXPR terila_embed_chunks "${terila_embed_chunks} + 1")
         endforeach()
@@ -371,9 +369,8 @@ if(TERILA_EMBED_INPUT)
     set(TERILA_EMBED_SOURCES
         "${TERILA_EMBED_DIR}/embedded_input.hpp"
         "${TERILA_EMBED_DIR}/embedded_input_table.cpp")
-    math(EXPR terila_embed_last_chunk "${terila_embed_chunks} - 1")
-    foreach(index RANGE 0 ${terila_embed_last_chunk})
-        list(APPEND TERILA_EMBED_SOURCES "${TERILA_EMBED_DIR}/embedded_${index}.cpp")
+    foreach(index RANGE 0 ${terila_embed_group})
+        list(APPEND TERILA_EMBED_SOURCES "${TERILA_EMBED_DIR}/embedded_group_${index}.cpp")
     endforeach()
 
     add_executable(terila_embed_input "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_input.cpp")
@@ -391,8 +388,10 @@ if(TERILA_EMBED_INPUT)
     target_sources(terila PRIVATE ${TERILA_EMBED_SOURCES})
     target_include_directories(terila PRIVATE "${TERILA_EMBED_DIR}")
     target_compile_definitions(terila PRIVATE TERILA_EMBEDDED_INPUT=1)
+    math(EXPR terila_embed_groups "${terila_embed_group} + 1")
     message(STATUS
-        "TERILA_EMBED_INPUT: ${terila_embed_index} files, ${terila_embed_chunks} chunks")
+        "TERILA_EMBED_INPUT: ${terila_embed_index} files, ${terila_embed_chunks} chunks, "
+        "${terila_embed_groups} compile units")
 else()
     message(STATUS "TERILA_EMBED_INPUT: off, the server reads ${TERILA_INPUT_DIR} at run time")
 endif()

@@ -3,7 +3,7 @@
 // Which Minecraft protocol this build speaks.
 //
 // The tree keeps the supported releases side by side and compiles exactly one of them: CMake
-// turns -DTERILA_MC_TARGET=26.3 into TERILA_MC_TARGET and everything else follows from here.
+// turns -DTERILA_MC_TARGET=26.4 into TERILA_MC_TARGET and everything else follows from here.
 // 26.3 is the floor. Anything older is a build error instead of a runtime fallback, so a
 // stale target cannot quietly produce packets the client will not understand.
 //
@@ -24,7 +24,7 @@
 #define TERILA_MC_FLOOR TERILA_MC_CODE(26, 3)
 
 #ifndef TERILA_MC_TARGET
-#define TERILA_MC_TARGET TERILA_MC_CODE(26, 3)
+#define TERILA_MC_TARGET TERILA_MC_CODE(26, 4)
 #endif
 
 #if TERILA_MC_TARGET < TERILA_MC_FLOOR
@@ -39,8 +39,8 @@ namespace terila::version {
     struct Protocol {
         int code = 0;                     // TERILA_MC_CODE form, compared, never printed
         std::string_view name{};          // "26.3", exactly as clients and packs report it
-        std::int32_t number = 0;          // handshake protocol, 777 in 26.3
-        std::int32_t data_version = 0;    // level format version, 5023 in 26.3
+        std::int32_t number = 0;          // handshake protocol, 778 in 26.4
+        std::int32_t data_version = 0;    // level format version, 5136 in 26.4
         std::string_view known_packs{};   // "core" version in select_known_packs
     };
 
@@ -48,6 +48,7 @@ namespace terila::version {
     // it is edited.
     inline constexpr Protocol table[] = {
         {TERILA_MC_CODE(26, 3), "26.3", 777, 5023, "26.3"},
+        {TERILA_MC_CODE(26, 4), "26.4", 778, 5136, "26.4"},
     };
 
     inline constexpr std::size_t row_count = sizeof(table) / sizeof(table[0]);
@@ -78,7 +79,7 @@ namespace terila::version {
     inline constexpr std::int32_t data_version() noexcept { return target.data_version; }
     inline constexpr std::string_view known_packs() noexcept { return target.known_packs; }
 
-    // "26.3 (protocol 777)": one string for logs, so no call site repeats the numbers.
+    // "26.4 (protocol 778)": one string for logs, so no call site repeats the numbers.
     inline std::string label() {
         return std::string(target.name) + " (protocol " + std::to_string(target.number) + ")";
     }

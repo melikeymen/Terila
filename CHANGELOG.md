@@ -7,6 +7,50 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Minecraft 26.4 is a target: `src/version/mc_version.hpp` carries the row (protocol 778,
+  world data version 5136, core pack 26.4) next to 26.3, and the login path follows the two
+  payload changes the release made. `ClientboundLoginFinishedPacket` now names the connection
+  options after the session id — a byte whose bits say whether encryption and compression were
+  applied, zero here because this server runs with neither — and the common spawn info dropped
+  the world seed and the debug flag, so the join and respawn packets are shorter by nine bytes.
+  New packet ids and the shifted play ids come from `input/packets/ids.json` as before, so the
+  added `add_entity_motion` packet and the configuration-phase command packet need no code.
+  `TERILA_HAS_CONNECTION_OPTIONS` and `TERILA_HAS_SPAWN_INFO_WITHOUT_SEED` are the flags the
+  two writers ask, and 26.4 is the default target.
+- The build and the report take one Minecraft release at a time. `input/<version>/` holds the
+  game data of each release (`input/26.3`, `input/26.4`), the input store reads the directory
+  of the compiled target and still accepts a flat `input/`, and `TERILA_INPUT_DIR` defaults to
+  that directory. The build & test workflow runs six jobs — 26.3 and 26.4 on gcc, clang and
+  cl — and the Update Status workflow measures each release in its own job, clones the data
+  extractor at the tag that speaks it (`1.0.0-beta.1+26.3` for 26.3, `1.1.0-rc` for 26.4),
+  writes `status/<version>.md` from its own measurement and lets `status.md` index both.
+- The embedded build carries the whole of `input/`, not a list of the files the code reads
+  today. That list had to be kept in step with every new read, and a file it missed appeared
+  only on a running server as "not compiled in" — a missing features dump meant no
+  vegetation, no carvers and no structures. `CMakeLists.txt` now takes every file under
+  `TERILA_INPUT_DIR` with one recursive glob, sorts it, and leaves an empty file out with a
+  configure-time warning, so the embedded set follows the data pack by itself. Chunks share a
+  translation unit up to 2 MiB of data, so the 10 878 files of the current pack become 133
+  compile units instead of one per file.
+- The 26.4 command tree is the packet that client reads. 26.4 names an argument by its entry
+  in `minecraft:command_argument_type` and sends that entry's own bytes: the three text
+  arguments are separate entries with no payload, and `minecraft:vec3` carries one flag for a
+  bare coordinate. A suggestion is an entry of `minecraft:command_suggestion_type` instead of a
+  name. The old layout moved every byte after the first argument, so a 26.4 client stopped
+  with "Failed to decode packet 'clientbound/minecraft:commands'";
+  `TERILA_HAS_SERIALIZABLE_ARGUMENTS` picks the new layout, and a 26.3 build keeps the parser
+  id, its property bytes and the suggestion name.
+- 26.4 syncs two more registries, `minecraft:block_sound_set` and `minecraft:dispense_behavior`,
+  and the client builds the item components from them: without the dispense behavior its own
+  `Item.Properties.initDefault` asks for the `default` entry, finds nothing and the join stops
+  with "Missing element ResourceKey[minecraft:dispense_behavior / minecraft:default]" before the
+  first play packet. Both are in the data dump (`registries/nbt/minecraft/…`), so they now pass
+  the registry filter that decides what goes to a client; the filter is guarded so a 26.3
+  build keeps sending exactly the registries a 26.3 client knows.
+- A login from a client of another release is refused with a reason. The handshake's protocol
+  number is kept on the connection, and when it is not the number this build speaks the login
+  is answered with a `login_disconnect` that says both figures, instead of the packets of a
+  different release, which a newer client reports as "failed to decode login finished packet".
 - Enchantments are data now, and `/enchant` writes them: `tools/extract_enchantment_data.py`
   builds `src/item/enchantment_data.hpp` from the game's enchantment registry, the item
   enchantability table and the `#minecraft:enchantable/...` item tags — 43 enchantments with

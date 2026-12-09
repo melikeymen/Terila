@@ -3,6 +3,7 @@
 #include "protocol/primitives.hpp"
 #include "protocol/string.hpp"
 #include "protocol/varint.hpp"
+#include "version/features.hpp"
 
 #include <cstdint>
 #include <string>
@@ -10,9 +11,11 @@
 
 namespace terila::protocol {
 
-    // ClientboundCommandsPacket, 26.3: flags (kind in bits 0-1, executable 0x04,
-    // redirect 0x08, suggestions 0x10, restricted 0x20), children, name, parser id and
-    // its property bytes, then the root index.
+    // ClientboundCommandsPacket: flags (kind in bits 0-1, executable 0x04, redirect 0x08,
+    // suggestions 0x10, restricted 0x20), children, name, argument type id and the bytes
+    // that type carries, then the root index. 26.4 names the argument type by its registry
+    // entry and gives the suggestion as a registry entry too, where 26.3 used one parser id
+    // with property bytes and a suggestion name.
     struct CommandNode {
         enum Kind : std::uint8_t { Root = 0, Literal = 1, Argument = 2 };
 
@@ -25,9 +28,10 @@ namespace terila::protocol {
         std::string name;
         std::int32_t parser = -1;
         std::vector<std::uint8_t> properties;
-        // The provider the client asks for this argument's words, by name; empty leaves the
-        // argument to whatever the client itself can suggest.
+        // The provider the client asks for this argument's words. 26.3 sends its name, so
+        // an empty name means no provider; 26.4 sends its registry entry, so -1 means none.
         std::string suggestions;
+        std::int32_t suggestion = -1;
     };
 
     // The client rejects a tree that cannot be walked into a Brigadier graph (it throws
@@ -46,7 +50,12 @@ namespace terila::protocol {
             if (node.restricted) {
                 flags |= 0x20;
             }
-            if (!node.suggestions.empty()) {
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+            const bool has_suggestion = node.suggestion >= 0;
+#else
+            const bool has_suggestion = !node.suggestions.empty();
+#endif
+            if (has_suggestion) {
                 flags |= 0x10;
             }
             out.push_back(flags);
@@ -64,8 +73,16 @@ namespace terila::protocol {
             if (node.kind == CommandNode::Argument) {
                 write_varint(out, node.parser);
                 out.insert(out.end(), node.properties.begin(), node.properties.end());
-                if (!node.suggestions.empty() && !write_string(out, node.suggestions)) {
-                    return {};
+                if (has_suggestion) {
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+                    // The entry of minecraft:command_suggestion_type; the ones this server
+                    // uses ask the client to keep asking the server, so they add no bytes.
+                    write_varint(out, node.suggestion);
+#else
+                    if (!write_string(out, node.suggestions)) {
+                        return {};
+                    }
+#endif
                 }
             }
         }
@@ -74,7 +91,8 @@ namespace terila::protocol {
         return out;
     }
 
-    // brigadier:string properties: 0 single word, 1 quoted phrase, 2 greedy phrase.
+    // 26.3 brigadier:string properties: 0 single word, 1 quoted phrase, 2 greedy phrase.
+    // 26.4 has one argument entry per reading mode and sends no property bytes.
     inline std::vector<std::uint8_t> greedy_string_properties() {
         std::vector<std::uint8_t> properties;
         write_varint(properties, 2);

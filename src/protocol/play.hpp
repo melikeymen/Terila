@@ -7,6 +7,7 @@
 #include "protocol/packet.hpp"
 #include "protocol/primitives.hpp"
 #include "protocol/packet_ids.hpp"
+#include "version/features.hpp"
 #include <vector>
 #include <cstdint>
 #include <string>
@@ -46,14 +47,18 @@ namespace terila::protocol {
 
         write_varint(payload, dimension_type);
         write_string(payload, dimension);
+#ifndef TERILA_HAS_SPAWN_INFO_WITHOUT_SEED
         payload.insert(payload.end(), 8, 0);
+#endif
         payload.push_back(gamemode);
-        payload.push_back(0);
-        payload.push_back(0);
-        payload.push_back(0);
-        payload.push_back(0);
-        write_varint(payload, 0);
-        write_varint(payload, 63);
+        payload.push_back(0);           // previous gamemode, absent
+#ifndef TERILA_HAS_SPAWN_INFO_WITHOUT_SEED
+        payload.push_back(0);           // debug world
+#endif
+        payload.push_back(0);           // superflat
+        payload.push_back(0);           // no last death location
+        write_varint(payload, 0);       // portal cooldown
+        write_varint(payload, 63);      // sea level
 
         payload.push_back(0);
         payload.push_back(0);

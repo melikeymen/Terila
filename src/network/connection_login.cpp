@@ -26,6 +26,19 @@ namespace terila::network {
         const auto& ids = terila::protocol::packet_ids();
 
         if (id == ids.login_start) {
+            // Every packet this build writes is laid out for its own target, so a client that
+            // speaks another release cannot read them: the login finishes as a decode error
+            // on its side and looks like a server bug. Refusing here names both numbers.
+            if (client_protocol_ != terila::version::protocol()) {
+                LOG_WARN(Network, "{} speaks protocol {}, this build runs Minecraft {} ({})",
+                    remote_, client_protocol_, terila::version::name(),
+                    terila::version::protocol());
+                disconnect_with("This server runs Minecraft " + std::string(terila::version::name()) +
+                    " (protocol " + std::to_string(terila::version::protocol()) +
+                    "), your client sent protocol " + std::to_string(client_protocol_));
+                return;
+            }
+
             bool rejected = false;
             auto result = terila::protocol::read_login_start(read_accum_.data(),
                 read_accum_.size(), &rejected);

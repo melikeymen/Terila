@@ -13,7 +13,7 @@ namespace terila::world {
         std::vector<std::int32_t> block_states;            // 4096; index (indirect) or value (direct)
         std::uint8_t  biome_bits = 0;
         std::vector<std::int32_t> biome_palette;
-        std::vector<std::int32_t> biome_states;            // 64
+        std::vector<std::int32_t> biome_states;            // 4096
     };
 
     struct Heightmap {

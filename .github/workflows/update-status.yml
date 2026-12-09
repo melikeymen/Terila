@@ -1,9 +1,14 @@
 # Measures the world generation for every commit and writes the report in status.md.
 #
-# Nothing is taken from a checked in number: the run clones the data extractor, builds the game
-# data it needs into input/, generates the same three by three chunk area with the real server and
-# with this generator, and compares the two block by block. Only the report is committed, because
-# everything else in the run is a product of the run itself.
+# Nothing is taken from a checked in number: the run clones the data extractor at the release
+# that speaks the target Minecraft version, builds the game data it needs into input/<version>,
+# generates the same three by three chunk area with the real server and with this generator,
+# and compares the two block by block. Only the report is committed, because everything else in
+# the run is a product of the run itself.
+#
+# Every supported release is a job of its own. The matrix entry names the release, the
+# extractor tag that produced its data and therefore its own input directory, so a change that
+# only shows in one release cannot be hidden by the other.
 
 name: Update Status
 
@@ -18,7 +23,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MINECRAFT_VERSION: "26.3"
   SEED: "12345"
   EXTRACTOR_REPOSITORY: "https://github.com/melikeymen/terila-data-extractor.git"
   RCON_PORT: "25575"
@@ -26,11 +30,26 @@ env:
 
 jobs:
   status:
+    name: ${{ matrix.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "26.3"
+            extractor_ref: "1.0.0-beta.1+26.3"
+          - version: "26.4"
+            extractor_ref: "1.1.0-rc"
+
+    env:
+      MINECRAFT_VERSION: ${{ matrix.version }}
+
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
       - uses: actions/setup-java@v4
         with:
@@ -41,21 +60,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The data set under input/ is a quarter of a gigabyte of extracted game data, so it is
-      # produced here rather than stored in the repository. The extractor resolves the version
-      # from the launcher manifest, downloads what it needs and writes build/extractor_output.
-      - name: Extract the game data into input
+      # The data set of one release is a quarter of a gigabyte of extracted game data, so it is
+      # produced here rather than stored in the repository. The extractor tag decides which
+      # release it extracts; the output lands in that release's own input directory.
+      - name: Extract the game data into input/${{ matrix.version }}
         run: |
           start=$(date +%s)
-          git clone --depth 1 "$EXTRACTOR_REPOSITORY" "$RUNNER_TEMP/extractor"
+          git clone --depth 1 --branch "${{ matrix.extractor_ref }}" "$EXTRACTOR_REPOSITORY" "$RUNNER_TEMP/extractor"
           cd "$RUNNER_TEMP/extractor"
           ./gradlew --no-daemon extractAll
-          mv build/extractor_output "$GITHUB_WORKSPACE/input"
+          mkdir -p "$GITHUB_WORKSPACE/input"
+          mv build/extractor_output "$GITHUB_WORKSPACE/input/${{ matrix.version }}"
+          echo "GAME_INPUT=$GITHUB_WORKSPACE/input/${{ matrix.version }}" >> "$GITHUB_ENV"
           echo "EXTRACT_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
       - name: Build the dump tool
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -S .
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DTERILA_MC_TARGET=${{ matrix.version }} \
+            -DTERILA_INPUT_DIR="$GAME_INPUT" -S .
           cmake --build build --parallel 2 --target worldgen_dump
 
       - name: Generate the area with this generator
@@ -64,7 +87,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/terila"
           for chunk_x in -1 0 1; do
             for chunk_z in -1 0 1; do
-              ./build/worldgen_dump input "$SEED" "$chunk_x" "$chunk_z" \
+              ./build/worldgen_dump "$GAME_INPUT" "$SEED" "$chunk_x" "$chunk_z" \
                 "$RUNNER_TEMP/terila/${chunk_x}_${chunk_z}.txt"
             done
           done
@@ -212,109 +235,74 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vanilla"
           for chunk_x in -1 0 1; do
             for chunk_z in -1 0 1; do
-              python tools/parity/vanilla_dump.py input \
+              python tools/parity/vanilla_dump.py "$GAME_INPUT" \
                 "$region/r.$((chunk_x >> 5)).$((chunk_z >> 5)).mca" "$chunk_x" "$chunk_z" \
                 "$RUNNER_TEMP/vanilla/${chunk_x}_${chunk_z}.txt"
             done
           done
 
-      - name: Write the report
+      # One measurement per release, and one report per release. The measurement is not kept:
+      # the report is written from it here, and the index job below lists the reports, so each
+      # release keeps its own numbers and its own input directory.
+      - name: Measure and write the report
         run: |
-          python - <<'PY'
-          import datetime, os, sys
-
-          sys.path.insert(0, "tools/parity")
-          import compare
-
-          result = compare.summarize_area("input", os.path.join(os.environ["RUNNER_TEMP"], "vanilla"),
-                                          os.path.join(os.environ["RUNNER_TEMP"], "terila"))
-          commit = os.environ.get("GITHUB_SHA", "")[:8]
-          blocks = result["blocks"]
-          biomes = result.get("biomes", {})
-          chunks = result.get("chunks", {})
-          if chunks.get("count") != 9:
-              raise SystemExit("only %s of the 9 chunk dumps were compared" % chunks.get("count"))
-
-          lines = [
-              "# Project status",
-              "",
-              "Measured by the Update Status workflow for commit `%s` on %s. The run extracts the "
-              "game data, generates the same %d chunks with a real %s server and with this "
-              "generator, and compares them block by block."
-              % (commit, datetime.date.today().isoformat(), chunks.get("count", 0),
-                 os.environ["MINECRAFT_VERSION"]),
-              "",
-              "## Benchmark",
-              "",
-              "| Stage | Time (seconds) |",
-              "| --- | --- |",
-              "| Extracting the game data (Minecraft %s) | %s |"
-              % (os.environ["MINECRAFT_VERSION"], os.environ.get("EXTRACT_SECONDS", "?")),
-              "| Generating the area with the real server | %s |"
-              % os.environ.get("SERVER_SECONDS", "?"),
-              "| Generating the area with this generator | %s |"
-              % os.environ.get("TERILA_SECONDS", "?"),
-              "",
-              "## World generation parity",
-              "",
-              "Seed %s, %d chunks compared block by block." % (os.environ["SEED"],
-                                                              chunks.get("count", 0)),
-              "",
-              "| Measurement | Result |",
-              "| --- | --- |",
-              "| Blocks matching vanilla | %d / %d (%.2f%%)"
-              % (blocks["matched"], blocks["compared"], blocks["percent"]),
-          ]
-          if biomes:
-              lines.append("| Biomes matching vanilla | %d / %d (%.2f%%)"
-                           % (biomes["matched"], biomes["compared"], biomes["percent"]))
-          lines += [
-              "",
-              "### Blocks that differ, by height",
-              "",
-              "| Height | Mismatched | Total | Share |",
-              "| --- | --- | --- | --- |",
-          ]
-          for band in result["bands"]:
-              lines.append("| %s | %d | %d | %.2f%% |"
-                           % (band["band"], band["wrong"], band["total"], band["percent"]))
-          lines += [
-              "",
-              "### Chunks furthest from vanilla",
-              "",
-              "| Chunk | Blocks matching | Biomes matching |",
-              "| --- | --- | --- |",
-          ]
-          for chunk in chunks.get("worst", []):
-              lines.append("| %s | %.2f%% | %.2f%% |"
-                           % (chunk["chunk"], chunk["blocks"], chunk["biomes"]))
-          lines += [
-              "",
-              "### Most common remaining differences",
-              "",
-              "| Vanilla | Terila | Blocks |",
-              "| --- | --- | --- |",
-          ]
-          for pair in result["pairs"]:
-              lines.append("| %s | %s | %d |" % (pair["vanilla"], pair["terila"], pair["count"]))
-          lines.append("")
-
-          with open("status.md", "w", encoding="utf-8", newline="\n") as file:
-              file.write("\n".join(lines))
-          print("blocks %.2f%%, biomes %.2f%%" % (blocks["percent"],
-                                                 biomes.get("percent", 0.0)))
-          PY
+          mkdir -p "status"
+          python tools/status/update_status.py --measure \
+            "$RUNNER_TEMP/vanilla" "$RUNNER_TEMP/terila" \
+            --version "${{ matrix.version }}" \
+            --input "$GAME_INPUT" \
+            --extract-seconds "$EXTRACT_SECONDS" \
+            --server-seconds "$SERVER_SECONDS" \
+            --terila-seconds "$TERILA_SECONDS" \
+            --output "status/${{ matrix.version }}.md"
 
       - name: Commit the report when it changed
         run: |
-          if git diff --quiet -- status.md; then
+          if [ -z "$(git status --porcelain -- "status/${{ matrix.version }}.md")" ]; then
+            echo "the ${{ matrix.version }} report is up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "status/${{ matrix.version }}.md"
+          # A fresh commit keeps every other commit and its signature intact; rewriting the
+          # commit that triggered the run would drop what the author signed.
+          git commit -m "docs(status): refresh the ${{ matrix.version }} world generation benchmark"
+          # Both releases push their own report, so a rejected push is a race with the other
+          # job, not a failure: rebase and try again.
+          for attempt in 1 2 3; do
+            if git pull --rebase --autostash origin "$GITHUB_REF_NAME" && git push; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+
+  index:
+    name: status.md
+    needs: status
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Write the index
+        run: python tools/status/update_status.py --index
+
+      - name: Commit the index when it changed
+        run: |
+          if [ -z "$(git status --porcelain -- status.md)" ]; then
             echo "status.md is up to date"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add status.md
-          # A fresh commit keeps every other commit and its signature intact; rewriting the
-          # commit that triggered the run would drop what the author signed.
-          git commit -m "docs(status): refresh the world generation benchmark"
+          git commit -m "docs(status): list every measured release"
           git push

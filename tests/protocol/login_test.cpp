@@ -133,7 +133,15 @@ TEST(LoginTest, WriteLoginSuccessRoundTrip) {
 
     EXPECT_EQ(packet->payload[0], 0xAA);
 
+    // The session id closes the profile. A release that also names the applied connection
+    // options adds one flag byte after it.
+#ifdef TERILA_HAS_CONNECTION_OPTIONS
+    ASSERT_GE(packet->payload.size(), 2u);
+    EXPECT_EQ(packet->payload[packet->payload.size() - 2], 0xBB);
+    EXPECT_EQ(packet->payload.back(), 0x00);
+#else
     EXPECT_EQ(packet->payload[packet->payload.size() - 1], 0xBB);
+#endif
 }
 
 TEST(LoginTest, WriteLoginSuccessEmptyUsername) {

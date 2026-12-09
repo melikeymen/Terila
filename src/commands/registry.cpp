@@ -3,6 +3,7 @@
 #include "commands/cursor.hpp"
 #include "commands/arguments/text.hpp"
 #include "protocol/varint.hpp"
+#include "version/features.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -115,6 +116,33 @@ namespace terila::commands {
                 }
             }
         }
+
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+        // 26.4 knows one entry per reading mode instead of one string argument with the mode
+        // in its property bytes, so the parser's name is translated before the lookup.
+        std::string argument_entry(const Parser& parser) {
+            if (parser.wire == "brigadier:integer") {
+                return "minecraft:integer";
+            }
+            if (parser.wire == "brigadier:double") {
+                return "minecraft:double";
+            }
+            if (parser.wire == "brigadier:bool") {
+                return "minecraft:bool";
+            }
+            if (parser.wire != "brigadier:string") {
+                return parser.wire;
+            }
+            switch (parser.text_mode) {
+            case 1:
+                return "minecraft:quoted_string";
+            case 2:
+                return "minecraft:greedy_string";
+            default:
+                return "minecraft:word";
+            }
+        }
+#endif
 
     } // namespace
 
@@ -272,7 +300,17 @@ namespace terila::commands {
             built.suggestions = node.suggestions;
 
             if (node.is_argument) {
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+                built.parser = parser_id(argument_entry(node.parser), -1);
+                if (!node.suggestions.empty()) {
+                    const auto found = data_.command_suggestion_types.find(node.suggestions);
+                    built.suggestion = found == data_.command_suggestion_types.end()
+                        ? -1
+                        : found->second;
+                }
+#else
                 built.parser = parser_id(node.parser.wire, -1);
+#endif
                 if (built.parser < 0) {
                     nodes.pop_back();
                     return -1;
@@ -292,11 +330,20 @@ namespace terila::commands {
                     break;
                 case ParserKind::Text:
                 case ParserKind::GreedyText:
+#ifndef TERILA_HAS_SERIALIZABLE_ARGUMENTS
                     // Only the brigadier string carries a reading mode; a message argument
-                    // is greedy by definition and its parser has no property bytes.
+                    // is greedy by definition and its parser has no property bytes. 26.4
+                    // names the mode in the entry itself and sends nothing here.
                     if (node.parser.wire == "brigadier:string") {
                         protocol::write_varint(built.properties, node.parser.text_mode);
                     }
+#endif
+                    break;
+                case ParserKind::Position:
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+                    // One flag: whether a bare coordinate lands on the block centre.
+                    built.properties.push_back(0x01);
+#endif
                     break;
                 case ParserKind::PlayerNames:
                 case ParserKind::OnePlayer: {

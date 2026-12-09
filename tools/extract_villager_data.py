@@ -20,8 +20,10 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DUMPS = os.path.join(ROOT, "input/registries/dump/minecraft")
-TAGS = os.path.join(ROOT, "input/tags/villager_trades.json")
+# A checkout may hold one directory per release; point TERILA_INPUT_DIR at the one to read.
+INPUT = os.environ.get("TERILA_INPUT_DIR", os.path.join(ROOT, "input"))
+DUMPS = os.path.join(INPUT, "registries/dump/minecraft")
+TAGS = os.path.join(INPUT, "tags/villager_trades.json")
 
 
 def load(name):

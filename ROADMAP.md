@@ -1,7 +1,8 @@
 ﻿# Roadmap
 
-Terila is a clean-room Minecraft 26.3 (protocol 777) server. This is what
-is planned, roughly in order. Nothing here is a promise.
+Terila is a clean-room Minecraft 26.4 (protocol 778) server that also speaks
+26.3 (protocol 777). This is what is planned, roughly in order. Nothing here is a
+promise.
 
 ## Now
 
