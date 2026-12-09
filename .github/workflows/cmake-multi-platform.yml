@@ -65,6 +65,7 @@ jobs:
       with:
         key: ${{ runner.os }}-${{ matrix.cpp_compiler }}-${{ matrix.minecraft_version }}-ccache
         max-size: 500M
+        update-package-index: true
 
     - name: Cache FetchContent
       uses: actions/cache@v4
