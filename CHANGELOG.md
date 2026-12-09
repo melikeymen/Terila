@@ -298,6 +298,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A wooden button holds its signal for thirty ticks and a stone one for twenty, as the
+  game's own button registration says. Every button used to release after twenty ticks, so
+  a wooden button cut a pulse short by ten ticks and a door or a piston timed from it moved
+  early. The hold comes from the `minecraft:wooden_buttons` block tag in the data, and a
+  button the tag does not name keeps the twenty-tick hold.
 - A block that a torch, lever or diode strongly powers now hands that power to what
   touches it, so the classic contraptions work: a torch under a stone block lights the
   lamp beside the block, and dust beside that block takes the full fifteen instead of

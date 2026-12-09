@@ -21,6 +21,8 @@ namespace {
     constexpr std::int32_t kLeverOff = 301;
     constexpr std::int32_t kButtonOn = 310;
     constexpr std::int32_t kButtonOff = 311;
+    constexpr std::int32_t kWoodButtonOn = 312;
+    constexpr std::int32_t kWoodButtonOff = 313;
     constexpr std::int32_t kWallLeverOn = 320;
     constexpr std::int32_t kWallLeverOff = 321;
     constexpr std::int32_t kWallLeverEastOn = 322;
@@ -87,6 +89,10 @@ namespace {
             variant(kButtonOn, { { "face", "floor" }, { "facing", "north" },
                 { "powered", "true" } }),
             variant(kButtonOff, { { "face", "floor" }, { "facing", "north" },
+                { "powered", "false" } }),
+            variant(kWoodButtonOn, { { "face", "wall" }, { "facing", "south" },
+                { "powered", "true" } }),
+            variant(kWoodButtonOff, { { "face", "wall" }, { "facing", "south" },
                 { "powered", "false" } }) };
     }
 
@@ -261,6 +267,8 @@ namespace {
         states.lever = world::build_switch(levers, "powered");
         const auto buttons = button_variants();
         states.button = world::build_switch(buttons, "powered");
+        states.button_ticks[kWoodButtonOn] = 30;
+        states.button_ticks[kWoodButtonOff] = 30;
 
         const auto repeaters = repeater_variants();
         states.repeater_powered = world::build_switch(repeaters, "powered");
@@ -577,6 +585,28 @@ TEST(RedstoneTest, AButtonReleasesAfterTwentyTicks) {
     EXPECT_EQ(sim.at(0, 0, 0), kButtonOff);
     sim.settle();
     EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+}
+
+TEST(RedstoneTest, AWoodenButtonHoldsItsSignalThirtyTicks) {
+    Sim sim;
+    sim.set(0, 0, 0, kWoodButtonOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+
+    EXPECT_EQ(sim.redstone.states().button.turned_on(kWoodButtonOff), kWoodButtonOn);
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    EXPECT_EQ(sim.at(0, 0, 0), kWoodButtonOn);
+
+    // A stone button would have let go by now, a wooden one holds nine ticks more.
+    sim.ticks(20);
+    EXPECT_EQ(sim.at(0, 0, 0), kWoodButtonOn);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    sim.ticks(9);
+    EXPECT_EQ(sim.at(0, 0, 0), kWoodButtonOn);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kWoodButtonOff);
 }
 
 TEST(RedstoneTest, APoweredRepeaterLocksItsNeighbour) {
