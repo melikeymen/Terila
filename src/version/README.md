@@ -20,14 +20,14 @@ CMake turns `26.3` into `2603` with `TERILA_MC_CODE(26, 3)` and passes
 `TERILA_MC_TARGET=2603`. `TERILA_MC_IS(26, 3)` expands to the comparison
 `TERILA_MC_TARGET == TERILA_MC_CODE(26, 3)`, so it is true only when the selected target is
 26.3. Both macros can be used in `#if` expressions. Without the CMake option, the build uses
-the newest row in the table, which today is 26.3.
+the newest row in the table, which today is 26.4.
 
 ## Release table
 
 Each `version::table` row has five fields:
 
 ```cpp
-{TERILA_MC_CODE(26, 4), "26.4", 780, 5050, "26.4"}
+{TERILA_MC_CODE(26, 4), "26.4", 778, 5136, "26.4"}
 ```
 
 In order, these are the comparison code, release name, handshake protocol number, world data
@@ -67,10 +67,11 @@ keeps it in one file.
 
 Two edits, both additive:
 
-1. Append one row to `version::table`:
+1. Append one row to `version::table`, using the handshake protocol and the world data
+   version the release reports:
 
    ```cpp
-   {TERILA_MC_CODE(26, 4), "26.4", 780, 5050, "26.4"},
+   {TERILA_MC_CODE(26, 4), "26.4", 778, 5136, "26.4"},
    ```
 
 2. Append one guarded block to `features.hpp` listing **only what changed**:
@@ -84,8 +85,9 @@ Two edits, both additive:
    #endif
    ```
 
-Everything the previous blocks define stays defined for the new target, so unchanged
-behaviour is inherited and never repeated. A flag that is not touched keeps its meaning for
+Code that writes a payload reads the flag, never the version, and both branches sit next to
+each other. Everything the previous blocks define stays defined for the new target, so
+unchanged behaviour is inherited and never repeated. A flag that is not touched keeps its meaning for
 every later release, which is exactly what "only add what changed" needs.
 
 Code that has to branch inside one function keeps the two paths next to each other:

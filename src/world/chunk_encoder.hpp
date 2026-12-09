@@ -17,9 +17,14 @@ namespace terila::world::encode {
             std::uint8_t bits,
             const std::vector<std::int32_t>& palette,
             const std::vector<std::int32_t>& states,
-            int entry_count, int min_bits_direct)
+            int entry_count, int min_bits_direct, int direct_bits)
         {
-            out.push_back(bits);
+            const bool is_direct = bits != 0 && bits >= min_bits_direct;
+            // A direct palette stores global registry ids, and the client always reads them
+            // back at the registry's own width (16 bits for 26.4 block states), no matter
+            // which marker byte arrives. The byte only needs to land in the global range.
+            const int wire_bits = is_direct ? direct_bits : bits;
+            out.push_back(static_cast<std::uint8_t>(wire_bits));
 
             if (bits == 0) {
                 const std::int32_t v = palette.empty() ? 0 : palette[0];
@@ -27,22 +32,21 @@ namespace terila::world::encode {
                 return;
             }
 
-            const bool is_direct = bits >= min_bits_direct;
             if (!is_direct) {
                 terila::protocol::write_varint(out, static_cast<std::int32_t>(palette.size()));
                 for (auto v : palette) terila::protocol::write_varint(out, v);
             }
 
-            const int entries_per_long = 64 / bits;
+            const int entries_per_long = 64 / wire_bits;
             const int long_count = (entry_count + entries_per_long - 1) / entries_per_long;
             std::vector<std::uint64_t> longs(static_cast<std::size_t>(long_count), 0);
-            const std::uint64_t mask = (bits >= 64) ? ~0ull : ((1ull << bits) - 1);
+            const std::uint64_t mask = (wire_bits >= 64) ? ~0ull : ((1ull << wire_bits) - 1);
             for (int i = 0; i < entry_count; ++i) {
                 std::uint64_t v = (i < static_cast<int>(states.size()))
                     ? static_cast<std::uint64_t>(states[i]) : 0ull;
                 v &= mask;
                 const int li = i / entries_per_long;
-                const int off = (i % entries_per_long) * bits;
+                const int off = (i % entries_per_long) * wire_bits;
                 longs[li] |= (v << off);
             }
             for (auto l : longs) {
@@ -73,9 +77,9 @@ namespace terila::world::encode {
             terila::protocol::write_uint16(data_buf, sec.block_count);
             terila::protocol::write_uint16(data_buf, sec.fluid_count);
             detail::encode_palette_container(data_buf, sec.block_bits,
-                sec.block_palette, sec.block_states, 4096, 9);
+                sec.block_palette, sec.block_states, 4096, 9, 16);
             detail::encode_palette_container(data_buf, sec.biome_bits,
-                sec.biome_palette, sec.biome_states, 64, 4);
+                sec.biome_palette, sec.biome_states, 4096, 9, 7);
         }
         terila::protocol::write_varint(out, static_cast<std::int32_t>(data_buf.size()));
         out.insert(out.end(), data_buf.begin(), data_buf.end());

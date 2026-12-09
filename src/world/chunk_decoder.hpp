@@ -158,7 +158,7 @@ namespace terila::world::decode {
                 return std::nullopt;
             }
             if (!detail::decode_palette_container(data_start, data_size, sub_pos,
-                64, 4, sec.biome_bits, sec.biome_palette, sec.biome_states)) {
+                4096, 9, sec.biome_bits, sec.biome_palette, sec.biome_states)) {
                 LOG_WARN(Chunk, "decode: biome palette failed at section {}", s);
                 return std::nullopt;
             }

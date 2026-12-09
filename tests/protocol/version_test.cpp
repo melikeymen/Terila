@@ -18,6 +18,12 @@ namespace {
     constexpr bool has_registry_data_packet = false;
 #endif
 
+#ifdef TERILA_HAS_CONNECTION_OPTIONS
+    constexpr bool has_connection_options = true;
+#else
+    constexpr bool has_connection_options = false;
+#endif
+
 }
 
 TEST(Version, code_orders_like_a_version) {
@@ -60,4 +66,10 @@ TEST(Version, a_dump_from_another_protocol_is_a_mismatch) {
 TEST(Version, the_floor_keeps_its_features) {
     EXPECT_TRUE(has_chunk_batch);
     EXPECT_TRUE(has_registry_data_packet);
+}
+
+// 26.4 names the connection options in the login finished packet; the flag is set for it and
+// stays set for every later release.
+TEST(Version, connection_options_follow_the_target) {
+    EXPECT_EQ(has_connection_options, TERILA_MC_AT_LEAST(26, 4));
 }

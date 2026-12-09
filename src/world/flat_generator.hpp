@@ -106,7 +106,7 @@ namespace terila::world::flat {
             sec.block_states.assign(4096, 0);
             sec.biome_bits = 0;
             sec.biome_palette = { biome_id };
-            sec.biome_states.assign(64, 0);
+            sec.biome_states.assign(4096, 0);
             sec.block_count = 0;
         }
 

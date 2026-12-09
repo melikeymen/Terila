@@ -21,6 +21,8 @@ namespace terila::network {
         LOG_DEBUG(Network, "handshake: protocol={} address={} port={} next_state={}",
             hs->protocol, hs->address, hs->port, hs->next_state);
 
+        client_protocol_ = hs->protocol;
+
         if (hs->next_state == 1) {
             state_ = State::Status;
             LOG_DEBUG(Network, "state: Handshake → Status");

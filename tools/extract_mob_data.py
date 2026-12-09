@@ -20,8 +20,11 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_DECOMPILED = os.path.join(
-    ROOT, "..", "..", "mc", "server", "26.3", "decompiled", "net", "minecraft")
+# A checkout may hold one directory per release; TERILA_INPUT_DIR and TERILA_DECOMPILED pick
+# the game data and the sources of the release to read.
+INPUT = os.environ.get("TERILA_INPUT_DIR", os.path.join(ROOT, "input"))
+DEFAULT_DECOMPILED = os.environ.get("TERILA_DECOMPILED", os.path.join(
+    ROOT, "..", "..", "mc", "server", "26.3", "decompiled", "net", "minecraft"))
 
 # LivingEntity.createLivingAttributes() / Mob.createMobAttributes(): the values every mob
 # starts from before its own class adds to them.
@@ -171,7 +174,7 @@ def number(token, fallback):
 
 def item_tags():
     """Item tag name -> the item ids it holds, from input/tags/items.json."""
-    tags = json.load(open(os.path.join(ROOT, "input/tags/items.json"), encoding="utf-8"))["data"]
+    tags = json.load(open(os.path.join(INPUT, "tags/items.json"), encoding="utf-8"))["data"]
     by_key = {entry["id"]: entry.get("values", []) for entry in tags}
 
     resolved = {}
@@ -291,7 +294,7 @@ def parse_class(path):
 
 
 def write_mobs(out, decompiled):
-    entities = json.load(open(os.path.join(ROOT, "input/entities/minecraft.json"),
+    entities = json.load(open(os.path.join(INPUT, "entities/minecraft.json"),
                               encoding="utf-8"))["data"]
     by_id = {entry["id"]: entry for entry in entities}
     classes = entity_classes(DEFAULT_DECOMPILED)
@@ -510,7 +513,7 @@ def spawn_count(value):
 
 
 def write_biome_spawns(out):
-    biomes = json.load(open(os.path.join(ROOT, "input/worldgen/biomes.json"),
+    biomes = json.load(open(os.path.join(INPUT, "worldgen/biomes.json"),
                             encoding="utf-8"))["data"]
     entries = []
     rows = []

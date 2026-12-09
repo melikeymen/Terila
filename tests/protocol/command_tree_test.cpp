@@ -2,6 +2,7 @@
 
 #include "commands/registry.hpp"
 #include "protocol/command_tree.hpp"
+#include "version/features.hpp"
 
 #include <cstdint>
 #include <string>
@@ -11,8 +12,25 @@ namespace protocol = terila::protocol;
 
 namespace {
 
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+    // 26.4 names each argument by its entry in minecraft:command_argument_type, so the
+    // fixture carries those names and the ids the real registry gives them.
+    constexpr std::int32_t kGreedy = 20;
+    constexpr std::int32_t kInteger = 24;
+    constexpr std::int32_t kDouble = 11;
+    constexpr std::int32_t kEntity = 12;
+    constexpr std::int32_t kVec3 = 61;
+#else
+    constexpr std::int32_t kGreedy = 5;
+    constexpr std::int32_t kInteger = 3;
+    constexpr std::int32_t kDouble = 2;
+    constexpr std::int32_t kEntity = 6;
+    constexpr std::int32_t kVec3 = 15;
+#endif
+
     terila::data::RegistryData command_data() {
         terila::data::RegistryData data;
+#ifndef TERILA_HAS_SERIALIZABLE_ARGUMENTS
         data.command_argument_types = {
             { "brigadier:bool", 0 },
             { "brigadier:double", 2 },
@@ -27,6 +45,27 @@ namespace {
             { "minecraft:message", 20 },
             { "minecraft:resource_location", 21 },
         };
+#else
+        // The release keeps no brigadier: entry, so a name that is not translated here
+        // leaves the argument out of the tree the client is sent.
+        data.command_argument_types = {
+            { "minecraft:bool", 4 },
+            { "minecraft:double", 11 },
+            { "minecraft:integer", 24 },
+            { "minecraft:word", 62 },
+            { "minecraft:quoted_string", 42 },
+            { "minecraft:greedy_string", 20 },
+            { "minecraft:block_state", 3 },
+            { "minecraft:entity", 12 },
+            { "minecraft:item_stack", 28 },
+            { "minecraft:vec3", 61 },
+            { "minecraft:rotation", 47 },
+            { "minecraft:gamemode", 19 },
+            { "minecraft:message", 33 },
+            { "minecraft:resource_location", 44 },
+        };
+#endif
+        data.command_suggestion_types = { { "minecraft:ask_server", 0 } };
         data.item_ids = { { "minecraft:stone", 1 } };
         return data;
     }
@@ -54,8 +93,14 @@ namespace {
     bool ends_in_a_greedy_phrase(const std::vector<protocol::CommandNode>& nodes,
         const protocol::CommandNode& node) {
         if (node.children.empty()) {
-            return node.executable && node.kind == protocol::CommandNode::Argument &&
-                node.parser == 5 && node.properties == std::vector<std::uint8_t>{ 2 };
+            const bool greedy = node.parser == kGreedy;
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+            return node.executable && node.kind == protocol::CommandNode::Argument && greedy &&
+                node.properties.empty();
+#else
+            return node.executable && node.kind == protocol::CommandNode::Argument && greedy &&
+                node.properties == std::vector<std::uint8_t>{ 2 };
+#endif
         }
         for (const auto child : node.children) {
             if (!ends_in_a_greedy_phrase(nodes, nodes[static_cast<std::size_t>(child)])) {
@@ -103,9 +148,8 @@ namespace {
         }
     };
 
-    // brigadier:integer 3, brigadier:long 4, brigadier:double 2, brigadier:float 1,
-    // brigadier:string 5, minecraft:entity 6; every other parser of the tree has no
-    // property bytes.
+    // brigadier:integer, brigadier:double and minecraft:entity carry bounds or flags in both
+    // releases; 26.4 adds the centre flag of vec3 and drops the string reading mode.
     bool walk_tree(const std::vector<std::uint8_t>& bytes) {
         WireReader reader{ bytes };
         const auto count = reader.varint();
@@ -120,31 +164,41 @@ namespace {
             }
 
             const int type = flags & 0x03;
+            if (type == 1 || type == 2) {
+                reader.skip(reader.varint());   // the literal or argument name
+            }
             if (type == 2) {
-                reader.skip(reader.varint());   // the argument name
                 const auto parser = reader.varint();
-                if (parser == 3 || parser == 4) {
+                if (parser == kInteger) {
                     const auto bounds = reader.byte();
                     reader.skip((bounds & 0x01) != 0 ? 4 : 0);
                     reader.skip((bounds & 0x02) != 0 ? 4 : 0);
                 }
-                else if (parser == 2 || parser == 1) {
+                else if (parser == kDouble) {
                     const auto bounds = reader.byte();
                     reader.skip((bounds & 0x01) != 0 ? 8 : 0);
                     reader.skip((bounds & 0x02) != 0 ? 8 : 0);
                 }
-                else if (parser == 5) {
-                    (void)reader.varint();      // the reading mode
-                }
-                else if (parser == 6) {
+                else if (parser == kEntity) {
                     (void)reader.byte();        // single / players only
                 }
-                if ((flags & 0x10) != 0) {
-                    reader.skip(reader.varint());   // the suggestion identifier
+                else if (parser == kGreedy) {
+#ifndef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+                    (void)reader.varint();  // the reading mode
+#endif
                 }
-            }
-            else if (type == 1) {
-                reader.skip(reader.varint());       // the literal name
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+                else if (parser == kVec3) {
+                    (void)reader.byte();        // the centre flag
+                }
+#endif
+                if ((flags & 0x10) != 0) {
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+                    (void)reader.varint();  // the suggestion entry
+#else
+                    reader.skip(reader.varint());   // the suggestion identifier
+#endif
+                }
             }
         }
 
@@ -165,8 +219,10 @@ TEST(CommandTreeTest, EncodesCountRootIndexAndGreedyArguments) {
 
     nodes[2].kind = protocol::CommandNode::Argument;
     nodes[2].name = "item";
-    nodes[2].parser = 5;   // brigadier:string
+    nodes[2].parser = kGreedy;
+#ifndef TERILA_HAS_SERIALIZABLE_ARGUMENTS
     nodes[2].properties = protocol::greedy_string_properties();
+#endif
     nodes[2].executable = true;
 
     const auto bytes = protocol::write_command_tree(nodes, 0);
@@ -176,11 +232,17 @@ TEST(CommandTreeTest, EncodesCountRootIndexAndGreedyArguments) {
     EXPECT_EQ(bytes.front(), 3);
     EXPECT_EQ(bytes.back(), 0);
 
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+    // The argument node closes the payload: its entry id, then the root index.
+    ASSERT_GE(bytes.size(), 2u);
+    EXPECT_EQ(bytes[bytes.size() - 2], kGreedy);
+#else
     // The argument node closes the payload: parser id, then the greedy property
     // (varint 2), then the root index.
     ASSERT_GE(bytes.size(), 3u);
-    EXPECT_EQ(bytes[bytes.size() - 3], 5);   // brigadier:string
+    EXPECT_EQ(bytes[bytes.size() - 3], kGreedy);
     EXPECT_EQ(bytes[bytes.size() - 2], 2);   // greedy phrase
+#endif
 }
 
 TEST(CommandTreeTest, RootCarriesEveryBuiltInCommand) {
@@ -231,8 +293,14 @@ TEST(CommandTreeTest, TeleportCarriesItsPositionAndRotationArguments) {
     const auto* location = find_child(nodes, *teleport, "location");
     ASSERT_NE(location, nullptr);
     EXPECT_EQ(location->kind, protocol::CommandNode::Argument);
-    EXPECT_EQ(location->parser, 15);   // minecraft:vec3
+    EXPECT_EQ(location->parser, kVec3);
     EXPECT_TRUE(location->executable);
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+    ASSERT_EQ(location->properties.size(), 1u);
+    EXPECT_EQ(location->properties[0], 0x01);   // a bare coordinate lands on the centre
+#else
+    EXPECT_TRUE(location->properties.empty());
+#endif
 
     const auto* targets = find_child(nodes, *teleport, "targets");
     ASSERT_NE(targets, nullptr);
@@ -338,6 +406,9 @@ TEST(CommandTreeTest, AdvancementAsksTheServerForTheWordsOnlyItKnows) {
     ASSERT_NE(id, nullptr);
 
     EXPECT_EQ(id->suggestions, "minecraft:ask_server");
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+    EXPECT_EQ(id->suggestion, 0);
+#endif
     const auto* criterion = find_child(nodes, *id, "criterion");
     ASSERT_NE(criterion, nullptr);
     EXPECT_EQ(criterion->suggestions, "minecraft:ask_server");
@@ -353,6 +424,7 @@ TEST(CommandTreeTest, AProviderRidesAlongWithTheNode) {
         nodes[1].parser = 0;
         if (provider) {
             nodes[1].suggestions = "minecraft:ask_server";
+            nodes[1].suggestion = 0;
         }
         return protocol::write_command_tree(nodes, 0);
     };
@@ -365,7 +437,13 @@ TEST(CommandTreeTest, AProviderRidesAlongWithTheNode) {
     // Root flags, child list and index first, so the argument's own flag is the fifth byte.
     EXPECT_EQ(plain[4], 0x02);
     EXPECT_EQ(with[4], 0x12);
+#ifdef TERILA_HAS_SERIALIZABLE_ARGUMENTS
+    // The payload ends with the suggestion entry, then the root index.
+    ASSERT_GE(with.size(), 2u);
+    EXPECT_EQ(with[with.size() - 2], 0);   // minecraft:ask_server
+#else
     const std::string provider = "minecraft:ask_server";
     const std::vector<std::uint8_t> needle(provider.begin(), provider.end());
     EXPECT_TRUE(std::search(with.begin(), with.end(), needle.begin(), needle.end()) != with.end());
+#endif
 }

@@ -27,6 +27,7 @@
 #include "world/world_clock.hpp"
 #include "world/world_context.hpp"
 #include "world/world_generator.hpp"
+#include "version/features.hpp"
 #include "version/mc_version.hpp"
 #include "world/trf/persist_writer.hpp"
 #include "world/trf/trf_store.hpp"
@@ -319,7 +320,13 @@ int main() {
             "minecraft:zombie_nautilus_variant", "minecraft:sulfur_cube_archetype", "minecraft:dimension_type",
             "minecraft:test_environment", "minecraft:test_instance", "minecraft:dialog",
             "minecraft:instrument", "minecraft:world_clock", "minecraft:timeline",
-            "minecraft:block_transformer", "minecraft:worldgen/block_state_provider"
+            "minecraft:block_transformer", "minecraft:worldgen/block_state_provider",
+#ifdef TERILA_HAS_SYNCED_BLOCK_SOUND_SET
+            "minecraft:block_sound_set",
+#endif
+#ifdef TERILA_HAS_SYNCED_DISPENSE_BEHAVIOR
+            "minecraft:dispense_behavior",
+#endif
         };
         for (const auto& entry : idx["index"]) {
             if (entry["source"] != "datapack") continue;
@@ -368,6 +375,8 @@ int main() {
         "registries/dump/minecraft/data_component_type.json");
     terila::data::load_command_argument_types(data.command_argument_types,
         "registries/dump/minecraft/command_argument_type.json");
+    terila::data::load_command_argument_types(data.command_suggestion_types,
+        "registries/dump/minecraft/command_suggestion_type.json");
     terila::data::load_enchantment_ids(data.enchantment_ids,
         "registries/dump/minecraft/enchantment.json");
 

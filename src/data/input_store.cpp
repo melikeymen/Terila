@@ -1,6 +1,7 @@
 #include "data/input_store.hpp"
 
 #include "log/logger.hpp"
+#include "version/mc_version.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -39,8 +40,21 @@ namespace terila::data::input {
 
 #endif
 
+        // A dump that holds one directory per release, input/26.4 next to input/26.3, is read
+        // through the directory of the compiled target. A flat dump keeps working, which is
+        // what a single checkout of the current release looks like.
+        std::filesystem::path version_root() {
+            const std::filesystem::path base(g_root);
+            const std::filesystem::path per_release = base / std::string(terila::version::name());
+            std::error_code ec;
+            if (std::filesystem::is_directory(per_release, ec) && !ec) {
+                return per_release;
+            }
+            return base;
+        }
+
         bool read_disk(std::string_view relative, std::vector<std::uint8_t>& out) {
-            const std::filesystem::path path = std::filesystem::path(g_root) / std::string(relative);
+            const std::filesystem::path path = version_root() / std::string(relative);
 
             std::ifstream file(path, std::ios::binary);
             if (!file) {
@@ -70,7 +84,7 @@ namespace terila::data::input {
         std::vector<std::string> files_under_disk(std::string_view prefix) {
             std::vector<std::string> files;
 
-            const std::filesystem::path base(g_root);
+            const std::filesystem::path base = version_root();
             std::error_code ec;
             if (!std::filesystem::exists(base, ec) || ec) {
                 return files;
@@ -196,7 +210,8 @@ namespace terila::data::input {
         }
         return "embedded, " + std::to_string(file_count()) + " files, " + buffer;
 #else
-        return "disk, " + (g_root.empty() ? std::string("(not mounted)") : g_root);
+        return "disk, " + (g_root.empty() ? std::string("(not mounted)")
+                                          : version_root().string());
 #endif
     }
 

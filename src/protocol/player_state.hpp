@@ -13,6 +13,7 @@
 #include "protocol/primitives.hpp"
 #include "protocol/string.hpp"
 #include "protocol/varint.hpp"
+#include "version/features.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -97,19 +98,26 @@ namespace terila::protocol {
         return true;
     }
 
-    // CommonPlayerSpawnInfo (dimension type, dimension, seed, gamemode, previous gamemode,
-    // debug, flat, last death, portal cooldown, sea level) followed by dataToKeep. The bytes
-    // mirror write_login_play, which the client already accepts for the first spawn.
+    // CommonPlayerSpawnInfo (dimension type, dimension, gamemode, previous gamemode, flat,
+    // last death, portal cooldown, sea level) followed by dataToKeep. The bytes mirror
+    // write_login_play, which the client already accepts for the first spawn.
     inline bool write_respawn(std::vector<std::uint8_t>& output, const std::string& dimension,
         std::int64_t seed, std::uint8_t gamemode, int sea_level,
         std::int32_t dimension_type = 0) {
         std::vector<std::uint8_t> payload;
         write_varint(payload, dimension_type);
         write_string(payload, dimension);
+#ifdef TERILA_HAS_SPAWN_INFO_WITHOUT_SEED
+        // The release dropped the seed from the spawn info; only the two fields below moved on.
+        (void)seed;
+#else
         write_int64(payload, seed);
+#endif
         payload.push_back(gamemode);
         payload.push_back(0);                // previous gamemode: absent
+#ifndef TERILA_HAS_SPAWN_INFO_WITHOUT_SEED
         payload.push_back(0);                // isDebug
+#endif
         payload.push_back(0);                // isFlat
         payload.push_back(0);                // last death location: absent
         write_varint(payload, 0);            // portal cooldown

@@ -17,7 +17,7 @@ namespace terila::protocol {
 
     struct StatusResponse {
         std::string      version_name;      // "26.3"
-        std::int32_t version_protocol;      // 777
+        std::int32_t version_protocol;      // 778 in 26.4
         std::int32_t      players_max;      // 20
         std::int32_t   players_online;      // 0
         std::string       description;      // "Terila Server"

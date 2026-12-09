@@ -7,11 +7,16 @@ on:
 
 jobs:
   build:
+    name: ${{ matrix.minecraft_version }} / ${{ matrix.os }} / ${{ matrix.cpp_compiler }}
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
+        # Every supported release is built and tested on its own, on all three toolchains.
+        # The version reaches the build as TERILA_MC_TARGET, so a job only ever compiles the
+        # protocol it names and a break in one release cannot hide behind the other.
+        minecraft_version: [ "26.3", "26.4" ]
         os: [ubuntu-latest, windows-latest]
         build_type: [Debug]
         c_compiler: [gcc, clang, cl]
@@ -53,30 +58,31 @@ jobs:
         (command -v ninja && ninja --version) || echo "ninja not present"
 
     # ccache wraps the compiler: unchanged translation units are served from the cache
-    # instead of being recompiled. The key is per-os and per-compiler so the matrix jobs
-    # never share entries.
+    # instead of being recompiled. The key is per-os, per-compiler and per-release so the
+    # matrix jobs never share entries.
     - name: Set up ccache
       uses: hendrikmuhs/ccache-action@v1.2
       with:
-        key: ${{ runner.os }}-${{ matrix.cpp_compiler }}-ccache
+        key: ${{ runner.os }}-${{ matrix.cpp_compiler }}-${{ matrix.minecraft_version }}-ccache
         max-size: 500M
 
     - name: Cache FetchContent
       uses: actions/cache@v4
       with:
         path: ${{ steps.strings.outputs.build-output-dir }}/_deps
-        key: ${{ runner.os }}-${{ matrix.cpp_compiler }}-deps-${{ hashFiles('CMakeLists.txt') }}
+        key: ${{ runner.os }}-${{ matrix.cpp_compiler }}-${{ matrix.minecraft_version }}-deps-${{ hashFiles('CMakeLists.txt') }}
         restore-keys: |
           ${{ runner.os }}-${{ matrix.cpp_compiler }}-deps-
 
     - name: Configure CMake
-      run: >
+      run: >-
         cmake -B ${{ steps.strings.outputs.build-output-dir }}
         -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
         -DCMAKE_C_COMPILER=${{ matrix.c_compiler }}
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
         -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+        -DTERILA_MC_TARGET=${{ matrix.minecraft_version }}
         -S ${{ github.workspace }}
 
     # Three jobs at a time: the asio and simdjson headers make every translation unit heavy

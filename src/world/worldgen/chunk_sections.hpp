@@ -64,6 +64,18 @@ namespace terila::world::worldgen {
                 section.block_bits = 0;
                 section.block_palette = { palette[0] };
             }
+            else if (palette.size() > 256) {
+                // Past 256 distinct states the client switches to the global palette: the
+                // wire carries raw state ids at the registry width, so the palette is
+                // dropped and every index is resolved through it once, here.
+                section.block_bits = 9;
+                section.block_palette.clear();
+                section.block_states.resize(4096);
+                for (int i = 0; i < 4096; ++i) {
+                    section.block_states[static_cast<std::size_t>(i)] =
+                        palette[static_cast<std::size_t>(indices[static_cast<std::size_t>(i)])];
+                }
+            }
             else {
                 int bits = 4;
                 while (bits < 8 && (1u << bits) < palette.size()) {
@@ -74,8 +86,11 @@ namespace terila::world::worldgen {
                 section.block_states = indices;
             }
 
+            // 26.4 stores biomes at full block resolution: the section container is
+            // 16x16x16 like the block states, so each of the 64 climate samples on the
+            // 4x4x4 grid below stands for the 4x4x4 block cells it covers.
             std::vector<std::int32_t> biome_palette;
-            std::vector<std::int32_t> biome_indices(64, 0);
+            std::vector<std::int32_t> biome_sample_index(64, 0);
             for (int cy = 0; cy < 4; ++cy) {
                 for (int cz = 0; cz < 4; ++cz) {
                     for (int cxx = 0; cxx < 4; ++cxx) {
@@ -92,7 +107,17 @@ namespace terila::world::worldgen {
                             index = static_cast<std::int32_t>(biome_palette.size());
                             biome_palette.push_back(biome_id);
                         }
-                        biome_indices[static_cast<std::size_t>((cy * 4 + cz) * 4 + cxx)] = index;
+                        biome_sample_index[static_cast<std::size_t>((cy * 4 + cz) * 4 + cxx)] = index;
+                    }
+                }
+            }
+            std::vector<std::int32_t> biome_indices(4096, 0);
+            for (int by = 0; by < 16; ++by) {
+                for (int bz = 0; bz < 16; ++bz) {
+                    for (int bx = 0; bx < 16; ++bx) {
+                        biome_indices[static_cast<std::size_t>((by * 16 + bz) * 16 + bx)] =
+                            biome_sample_index[static_cast<std::size_t>(
+                                (((by >> 2) * 4 + (bz >> 2)) * 4) + (bx >> 2))];
                     }
                 }
             }
@@ -102,7 +127,7 @@ namespace terila::world::worldgen {
             }
             else {
                 int bits = 1;
-                while (bits < 4 && (1u << bits) < biome_palette.size()) {
+                while (bits < 8 && (1u << bits) < biome_palette.size()) {
                     ++bits;
                 }
                 section.biome_bits = static_cast<std::uint8_t>(bits);

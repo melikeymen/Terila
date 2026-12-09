@@ -73,6 +73,8 @@ namespace terila::data {
         std::unordered_map<std::string, std::int32_t> enchantment_ids;
         // minecraft:command_argument_type, needed to describe arguments in the command tree.
         std::unordered_map<std::string, std::int32_t> command_argument_types;
+        // minecraft:command_suggestion_type, the words the client asks the server to fill in.
+        std::unordered_map<std::string, std::int32_t> command_suggestion_types;
         // The tree the client is shown. Shared because every connection reads the same one
         // and a login sends it whole instead of rebuilding it per player.
         std::shared_ptr<const world::advancements::Tree> advancements;

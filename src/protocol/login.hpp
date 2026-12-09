@@ -5,6 +5,7 @@
 #include "protocol/packet_ids.hpp"
 #include "protocol/string.hpp"
 #include "log/logger.hpp"
+#include "version/features.hpp"
 #include <vector>
 #include <optional>
 #include <cstdint>
@@ -122,6 +123,12 @@ namespace terila::protocol {
 		write_varint(payload, 0);
 
 		payload.insert(payload.end(), session_id.begin(), session_id.end());
+
+#ifdef TERILA_HAS_CONNECTION_OPTIONS
+		// The client is told which of the optional login steps were applied: this server runs
+		// without encryption and without compression, so no flag of the pair is set.
+		payload.push_back(0);
+#endif
 
 		if (!write_packet(output, packet_ids().login_success, payload)) {
 			LOG_WARN(Protocol, "write_login_success: failed to write packet for username={}", username);
