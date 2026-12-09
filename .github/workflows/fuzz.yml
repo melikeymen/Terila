@@ -63,7 +63,7 @@ jobs:
           mkdir -p fuzz-artifacts corpus
           pids=()
           for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz; do
-            mkdir -p "corpus/$t"
+            mkdir -p "corpus/$t" "fuzz-artifacts/$t"
             ./build-fuzz/"$t" "corpus/$t" \
               -artifact_prefix="fuzz-artifacts/$t/" \
               -max_total_time=2700 -print_final_stats=1 \
