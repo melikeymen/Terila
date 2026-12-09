@@ -82,7 +82,7 @@ jobs:
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
         -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-        -DTERILA_MC_TARGET=${{ matrix.minecraft_version }}
+        -DTERILA_MC_TARGET="${{ matrix.minecraft_version }}"
         -S ${{ github.workspace }}
 
     # Three jobs at a time: the asio and simdjson headers make every translation unit heavy
