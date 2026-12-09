@@ -298,6 +298,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A block that a torch, lever or diode strongly powers now hands that power to what
+  touches it, so the classic contraptions work: a torch under a stone block lights the
+  lamp beside the block, and dust beside that block takes the full fifteen instead of
+  staying dark. Before this, a mechanism only saw the sources that touched it directly,
+  so a circuit that powered a block and read it from the side did nothing. A block that
+  only has dust running into it stays weak, as the game's own distinction says, so dust
+  still does not jump a block that is merely dust-powered.
 - The WebAssembly side builds again: the host split had left `guest_abi.cpp` holding a second
   copy of its own helpers along with the constants the header already declares, and the
   `windows.h` include the `HMODULE` cast needs was missing, so a build with `TERILA_WASMTIME_DIR`

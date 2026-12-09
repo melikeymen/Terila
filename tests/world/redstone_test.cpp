@@ -312,6 +312,7 @@ namespace {
         const auto sticky_pistons = piston_variants(true);
         states.pistons = world::build_pistons(pistons, sticky_pistons, head_variants());
         states.immovable.insert(kObsidian);
+        states.solid.insert(kStone);
         states.replaceable.insert(kAir);
         states.replaceable.insert(kWater);
 
@@ -759,4 +760,55 @@ TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {
     EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
     sim.ticks(1);
     EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+}
+
+TEST(RedstoneTest, APoweredBlockLightsTheLampBesideIt) {
+    Sim sim;
+    // The torch under the stone block strongly powers it, and the lamp touching the
+    // block reads that power even though no source touches the lamp.
+    sim.set(0, -1, 0, kTorchOn);
+    sim.set(0, 0, 0, kStone);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), kStone);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    EXPECT_EQ(sim.redstone.pending(), 0u);
+}
+
+TEST(RedstoneTest, APoweredBlockTopsTheDustBesideIt) {
+    Sim sim;
+    sim.set(0, -1, 0, kTorchOn);
+    sim.set(0, 0, 0, kStone);
+    sim.set(1, 0, 0, Sim::wire(0));
+    sim.set(2, 0, 0, Sim::wire(0));
+    sim.changed(1, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(2, 0, 0), Sim::wire(14));
+}
+
+TEST(RedstoneTest, DustIntoABlockDoesNotPowerTheDustBesideIt) {
+    Sim sim;
+    // A wire that runs into a block only powers that block weakly, which is not enough
+    // to feed another wire on the far side - the game's own distinction.
+    sim.set(0, 0, 0, kLeverOn);
+    sim.set(1, 0, 0, Sim::wire(0));
+    sim.set(2, 0, 0, kStone);
+    sim.set(3, 0, 0, Sim::wire(0));
+    sim.changed(0, 0, 0);
+    sim.settle();
+    ASSERT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+
+    EXPECT_EQ(sim.at(3, 0, 0), Sim::wire(0));
+
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(0));
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(3, 0, 0), Sim::wire(0));
 }

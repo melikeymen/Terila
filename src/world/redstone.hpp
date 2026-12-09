@@ -906,15 +906,24 @@ namespace terila::world {
             return 0;
         }
 
-        // What a mechanism at `pos` receives: strong power of its own block and every
-        // source, wire included, that touches it.
+        // What a mechanism at `pos` receives: strong power of its own block, every source,
+        // wire included, that touches it, and the power a solid block beside it carries.
+        // The last part is the game's own rule for a powered block: a torch under a stone
+        // block lets the lamp next to that block light, even though no source touches the
+        // lamp itself.
         int weak_power_at(const BlockPos& pos) const {
             int best = strong_power_at(pos);
             for (int dir = 0; dir < 6; ++dir) {
-                const int signal = source_signal(neighbour(pos, dir),
-                    opposite_direction(dir));
+                const BlockPos side = neighbour(pos, dir);
+                const int signal = source_signal(side, opposite_direction(dir));
                 if (signal > best) {
                     best = signal;
+                }
+                if (states_.solid.count(state_at(side)) != 0) {
+                    const int carried = strong_power_at(side);
+                    if (carried > best) {
+                        best = carried;
+                    }
                 }
             }
             return best;
@@ -1199,6 +1208,15 @@ namespace terila::world {
                 const int signal = source_signal(side, opposite_direction(dir));
                 if (signal > target) {
                     target = signal;
+                }
+                // Dust beside a strongly powered solid block takes that block's strength,
+                // as it does from the block it stands on. A block that only has dust
+                // running into it never carries power this way.
+                if (states_.solid.count(beside) != 0) {
+                    const int carried = strong_power_at(side);
+                    if (carried > target) {
+                        target = carried;
+                    }
                 }
             }
 

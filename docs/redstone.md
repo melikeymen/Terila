@@ -1,0 +1,165 @@
+# Redstone — audit, parity plan and performance design
+
+Scope: `src/world/redstone.hpp` (commit `f8c6063`), its wiring in `src/main.cpp`
+and `src/network/connection*.cpp`, and `tests/world/redstone_test.cpp`.
+Vanilla reference: decompiled 26.4 client sources (`mc/client/26.4/decompiled`),
+primarily `net.minecraft.world.level.redstone.*`, `block.RedStoneWireBlock`,
+`block.piston.*`, `block.ObserverBlock`, `level.block.Blocks`.
+
+The current design is sound: an overlay simulation like the fluid one, fed by
+`block_changed` notifications, with all delayed behaviour expressed as
+scheduled jobs. What follows is (A) where it diverges from vanilla, (B) where
+it burns CPU, and (C) the order to fix both.
+
+---
+
+## A. Vanilla parity audit
+
+### A.1 Confirmed or suspected divergences
+
+| # | Area | Terila today | Vanilla | Severity |
+|---|------|--------------|---------|----------|
+| 1 | Strong power through opaque blocks | `weak_power_at(pos)` = `strong_power_at(pos)` + direct sources. A mechanism next to a *solid block that is itself strongly powered* (torch/repeater/lever feeding the block) reads **0**. `strong_power_at` is only ever evaluated on the powered block itself (wire below-check), never propagated to neighbours of that block. | A strongly powered opaque block powers every adjacent mechanism. RB → block → lamp/repeater/piston must work. | **High — likely broken contraptions** |
+| 2 | Redstone block strong power | `Kind::RedstoneBlock` only feeds `source_signal` (weak). `strong_power_at` does not consider it. | Vanilla `RedStoneBlock` emits a direct (strong) signal to all six neighbours — dust on top of the adjacent block and mechanisms touching it both work. | High |
+| 3 | Sticky piston chain pull | Retract pulls exactly one block (`pulled` bool). | Sticky piston pulls the front block **plus everything attached to it** — slime/honey blocks drag their neighbours, creating multi-block pulls. | Medium — breaks common flying machines |
+| 4 | Piston push rules | Hand-maintained `immovable` name list + `blocked_push` (piston body/head). | Vanilla decides via `PushReaction` (`BLOCK`/`DESTROY`/`IGNORE`/`NORMAL`/`PUSH_ONLY`) plus `PistonStructureResolver` rules: e.g. beds explode (`DESTROY`), water/lava cells are `IGNORE`-ish replaceable, piston heads with `short=true` behave differently. Name lists drift every content update. | Medium — data-driven fix exists in registry dumps? verify |
+| 5 | Button duration | `kButtonTicks = 20` for every button. | Stone/wood/polished variants differ (wood ≈ 30? verify per material in `AbstractBlockSetButtonBlock`/`ButtonBlock`). | Low |
+| 6 | Torch delay | `kTorchDelay = 1` tick. | Verify against `RedStoneTorchBlock` scheduled-tick delay (historically 2 game ticks). Torch towers are timing-critical. | Medium |
+| 7 | Lamp off delay | `kLampDelay = 4`. | Verify (`RedstoneLampBlock` scheduled tick). | Low |
+| 8 | Comparator inputs | `input_signal` covers wire/sources/strong power only. | Vanilla comparator also reads **containers** (chest/furnace analog signal), item frames, and `hasAnalogOutputSignal` blocks (jukebox, note? target?). Chest/furnace menus already exist — the data path is the gap. | Medium |
+| 9 | Observer semantics | Compares watched cell's **state id** each eval; memory in `observer_seen_`. | Observer triggers on *block updates*, which include some same-state changes (e.g. certain property-neutral updates are rare, but also fires when the watched block is updated by pistons moving *through*). Also: observer output is a fixed 2-tick pulse; retrigger extends — terila matches. Missed case: observer should also pulse when the watched cell changes **chunk residency** or is replaced by an equal-state different block (bed→bed same id? edge). Mostly OK; document. | Low |
+| 10 | Wire connection rules | `wire_shape` connects to any `Kind != None` or `solid` (collides) block; "up" if wire sits on the neighbour's top. | Vanilla `shouldConnectTo`/`canSurviveOn`: dust does **not** connect to or survive on glass panes, fences? (verify per block), connects to slabs/stairs/trapdoors per face rules, has the `dot` state, and cannot exist on blocks it can't survive on (pop-off). Also dust powers the block **below** it weakly — check `step_wire` covers downward power. | Medium-High — visual + functional drift |
+| 11 | Update ordering | Single global queue, FIFO-ish. | Vanilla has the infamous locational/alternative update order (dust updates in a specific scan order). Deliberately **not** replicating is fine, but quasi-random-order bugs in player builds will differ. Document as known divergence. | Info |
+| 12 | Dimensions | `simulates_here()` = Overworld only. | Nether has full redstone. | Low (design choice, document) |
+| 13 | Persistence | All timers (`torch_timer_`, `pending_`, `observer_seen_`, `pulse_until_`, `button_timer_`, `lamp_timer_`) are memory-only. | Vanilla serialises scheduled ticks; a restart mid-pulse loses them. Terila's claim "no half-powered circuit" holds for steady state, but a repeater mid-delay or observer mid-pulse resets. Acceptable; document. Chunk-unload: queued cells in unloaded chunks fall back to `state_at_` (terrain) and may `world_->set` into unloaded space — **needs residency gating** (see B.4). | Medium |
+| 14 | Entities | Pistons don't push mobs/items; pressure plates don't exist. | Vanilla pushes entities, pops items. | Deferred (needs entity physics) |
+
+### A.2 Missing components (registry data already present)
+
+Ordered by player-visible value:
+
+1. **Pressure plates** — stone/wood/gold/iron + weighted. Needs player/entity position
+   sampling each tick (positions already tracked for players).
+2. **Note blocks** — powered → play sound; needs a `send_sound`-style packet to clients.
+3. **Daylight detector** — needs world time + sky height check.
+4. **Tripwire hook + string** — entity crossing detection.
+5. **Target block** — projectile hits.
+6. **Comparator container mode** — chest/furnace analog output (see A.1.8).
+7. **Dispenser/dropper** — needs inventory + item ejection (furnace menus exist).
+8. **TNT / primed TNT** — needs explosion + block destroy.
+9. **Powered/detector/activator rails** — needs minecart entities (defer with entities).
+10. **Sculk sensor/shrieker/catalyst, calibrated sculk** — newer content, defer.
+11. **Redstone in the Nether** — instantiate a second `Redstone` per dimension
+    (the class is already dimension-agnostic; only `simulates_here` gates it).
+
+---
+
+## B. Performance audit
+
+`redstone.tick()` runs every server tick on the main thread. Costs today:
+
+### B.1 Algorithmic
+
+1. **`tick()` queue scan is O(n²).** Each while-iteration scans all of `queue_`
+   for a due job, then `remove_if` compacts. With a big clock or wire grid this
+   dominates. → Replace with **bucketed timing**: delays are small bounded
+   integers (0..~64; observer 2, torch ~2, repeater ≤8, button 20, lamp 4).
+   Ring buffer of `due` buckets, or two queues (current / future). Vanilla does
+   the same via per-chunk `LevelTicks` lists.
+2. **`wire_shape()` allocates a `std::string` per wire update** (~30+ byte heap
+   alloc, plus `unordered_map<std::string,…>` probes in `by_shape`/`shape_of`).
+   → Encode the four connection values as a **bitmask** (2 bits × 4 dirs = 1 byte;
+   keep an `up` variant bit if needed → uint16). `by_shape` becomes
+   `unordered_map<uint32_t, array<int32_t,16>>`. Eliminates the hot-path alloc.
+3. **Every table is an `unordered_map<int32_t,…>`.** `kind_of`, `wire.power_of`,
+   `with_power`, `at_power[level]`, every `RedstoneSwitch`, delays, facing,
+   attachment, `solid`, `immovable`, `replaceable` — each lookup is a hash probe,
+   and `state_at`+`kind_of` pairs run ~20–40× per component evaluation.
+   → State ids are dense registry indices (max ~30k). Build **flat vectors**
+   once in `set_states`: `vector<uint8_t> kind`, `vector<int8_t> wire_power`,
+   `vector<int32_t> next_state[…]` per table. ~1 MB total, O(1) array reads.
+   This is the single biggest win.
+4. **Chunk residency.** `schedule()` accepts positions in unloaded chunks;
+   `state_at` then reads generated terrain and `world_->set` writes overlay for
+   chunks nobody has. Vanilla only ticks loaded chunks. → Gate `evaluate` /
+   `block_changed` on chunk residency (the dirty-chunk set already exists for
+   persistence; reuse or add a loaded-set check).
+5. **`block_changed` fan-out.** Up to 13 `schedule()` calls per write, each a
+   hash insert + vector push. After dedup via `queued_` this is OK, but every
+   wire power change re-evaluates 6 neighbours which each rescan 6 neighbours —
+   inherent O(frontier). Acceptable once lookups are flat; measure before
+   redesigning propagation.
+6. **`state_at` cost.** `world_->get(pos, generated)` per call — overlay hash +
+   chunk lookup. After flat LUTs the remaining cost is this. If profiling still
+   shows it hot, add a per-tick memo keyed by `key_of` with a write-version
+   stamp (invalidated by `write_raw`). Only if needed — vanilla doesn't cache.
+
+### B.2 Memory
+
+- `queue_`/`queued_`/timers keyed by `u64` pos — fine at current scale; revisit
+  only if a benchmark shows allocation pressure.
+- Flat LUTs (B.1.3) *reduce* memory vs ~20 hash maps.
+
+### B.3 Benchmarks to add (`tools/bench_hot_loops.cpp`)
+
+- 64×64 wire grid powered at one corner (worst-case frontier).
+- Torch tower / repeater clock (sustained pending jobs).
+- Observer 2×2 clock.
+- Piston pushing a 12-block run per tick.
+- Target: report `tick()` ms; keep a baseline like the existing benches.
+
+---
+
+## C. Work plan
+
+### Phase 1 — Correctness (parity fixes)
+
+1. Propagate strong power through opaque blocks: `weak_power_at` must also
+   consider `strong_power_at(neighbour)` for solid neighbours (verify exact
+   vanilla rule in decompiled `Level`/`SignalGetter` first — the subtlety is
+   *which* neighbours and whether wire counts).
+2. Make `RedstoneBlock` a strong source (A.1.2).
+3. Sticky-piston chain pull via slime/honey attachment (A.1.3) — needs an
+   "attached-to" rule (`PistonStructureResolver` equivalent, small BFS).
+4. Replace `immovable` name list with registry-driven push reaction if the dump
+   carries it; otherwise extend list per vanilla `isPushable` audit (A.1.4).
+5. Verify and fix timings: torch delay, button per-material, lamp off (A.1.5–7).
+6. Chunk-residency gating (B.1.4) — prevents unloaded-chunk writes.
+7. Wire connection/survival rules vs `shouldConnectTo`/`canSurviveOn` (A.1.10).
+
+Each fix lands with a regression test in `tests/world/redstone_test.cpp`
+(tests already use synthetic state ids — extend the fixture tables).
+
+### Phase 2 — Performance
+
+1. Flat LUTs for all state→data tables (B.1.3).
+2. Bitmask wire shape (B.1.2).
+3. Bucketed tick queue (B.1.1).
+4. Add the four redstone benches; record baseline before/after.
+
+### Phase 3 — New components
+
+Pressure plates → note blocks → daylight detector → comparator container
+signal → tripwire/target → (defer: dispensers, TNT, rails, sculk, nether).
+
+### Phase 4 — Hardening & docs
+
+- Document known divergences (update order, entity pushing, persistence of
+  mid-pulse state) in `src/world/redstone.hpp` header comment.
+- Fuzz target `fuzz_redstone` (random placements + ticks; assert queue bounded,
+  no OOB) — fuzz infra already exists.
+- Status/CHANGELOG updates per repo convention.
+
+---
+
+## D. Test strategy
+
+- **Unit (existing style):** every Phase-1 fix gets a synthetic-state test.
+- **Timing-exact tests:** torch tower delay, repeater clock period, observer
+  retrigger extension, lamp off delay — assert on `tick()` counts, not just
+  final state.
+- **Circuit tests:** RB→block→lamp (A.1.1/2), sticky chain pull, piston into
+  water, comparator subtract through dust, door powered-flag both halves.
+- **Bench regression:** benches must not regress >10% after Phase 2.
+- **Manual checklist** for the client: lever→lamp, torch tower, repeater lock,
+  observer clock, sticky flying machine — before calling Phase 1 done.

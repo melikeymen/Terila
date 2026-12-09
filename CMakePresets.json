@@ -49,6 +49,14 @@
       }
     },
     {
+      "name": "x64-debug-264",
+      "displayName": "x64 Debug 26.4 — protocol 778",
+      "inherits": "x64-debug",
+      "cacheVariables": {
+        "TERILA_MC_TARGET": "26.4"
+      }
+    },
+    {
       "name": "x64-release-264",
       "displayName": "x64 Release 26.4 — protocol 778",
       "inherits": "x64-release",
@@ -80,38 +88,6 @@
         "TERILA_BUILD_FUZZERS": "ON",
         "TERILA_FUZZ_SANITIZER": "address"
       }
-    },
-    {
-      "name": "x64-fuzz-asan",
-      "displayName": "x64 Fuzz — ASan (address sanitizer)",
-      "inherits": "x64-fuzz",
-      "cacheVariables": {
-        "TERILA_FUZZ_SANITIZER": "address"
-      }
-    },
-    {
-      "name": "x64-fuzz-tsan",
-      "displayName": "x64 Fuzz — TSan (thread sanitizer, needs clang-cl)",
-      "inherits": "x64-fuzz",
-      "cacheVariables": {
-        "TERILA_FUZZ_SANITIZER": "thread"
-      }
-    },
-    {
-      "name": "x64-fuzz-ubsan",
-      "displayName": "x64 Fuzz — UBSan (undefined behaviour, needs clang-cl)",
-      "inherits": "x64-fuzz",
-      "cacheVariables": {
-        "TERILA_FUZZ_SANITIZER": "undefined"
-      }
-    },
-    {
-      "name": "x64-fuzz-nosan",
-      "displayName": "x64 Fuzz — no sanitizer",
-      "inherits": "x64-fuzz",
-      "cacheVariables": {
-        "TERILA_FUZZ_SANITIZER": "none"
-      }
     }
   ],
   "buildPresets": [
@@ -122,6 +98,10 @@
     {
       "name": "x64-release",
       "configurePreset": "x64-release"
+    },
+    {
+      "name": "x64-debug-264",
+      "configurePreset": "x64-debug-264"
     },
     {
       "name": "x64-release-264",
@@ -138,26 +118,6 @@
     {
       "name": "x64-fuzz",
       "configurePreset": "x64-fuzz",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
-    },
-    {
-      "name": "x64-fuzz-asan",
-      "configurePreset": "x64-fuzz-asan",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
-    },
-    {
-      "name": "x64-fuzz-tsan",
-      "configurePreset": "x64-fuzz-tsan",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
-    },
-    {
-      "name": "x64-fuzz-ubsan",
-      "configurePreset": "x64-fuzz-ubsan",
-      "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
-    },
-    {
-      "name": "x64-fuzz-nosan",
-      "configurePreset": "x64-fuzz-nosan",
       "targets": [ "fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz" ]
     }
   ]
