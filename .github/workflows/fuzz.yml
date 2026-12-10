@@ -1,4 +1,4 @@
-# Runs the libFuzzer targets for an hour every night. The fuzzers are built with
+﻿# Runs the libFuzzer targets for an hour every night. The fuzzers are built with
 # ASan on clang, which is the only toolchain here that carries -fsanitize=fuzzer;
 # the release and debug presets stay untouched, so this job's cost is one extra
 # configure on a runner that would otherwise sit idle.
@@ -54,32 +54,101 @@ jobs:
       - name: Build fuzz targets
         run: cmake --build build-fuzz --parallel 2
 
-      # All five targets at once: the runner has four cores and libFuzzer is
-      # single-threaded per process, so the fifth one only costs a little
-      # contention. Forty-five minutes leaves room for the build above inside
-      # the job timeout.
+      # Fuzzing with live output streaming and background process tracking
       - name: Fuzz for 45 minutes
         run: |
           mkdir -p fuzz-artifacts corpus
+          targets=(fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz)
           pids=()
-          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz; do
+
+          for t in "${targets[@]}"; do
             mkdir -p "corpus/$t" "fuzz-artifacts/$t"
-            ./build-fuzz/"$t" "corpus/$t" \
+            
+            stdbuf -oL ./build-fuzz/"$t" "corpus/$t" \
               -artifact_prefix="fuzz-artifacts/$t/" \
               -max_total_time=2700 -print_final_stats=1 \
               > "fuzz-artifacts/$t.log" 2>&1 &
+            
             pids+=($!)
+            echo "Started fuzzer $t with PID ${pids[-1]}"
           done
+
+          echo "All fuzzers started. Streaming logs or waiting for completion..."
+          
           rc=0
-          for p in "${pids[@]}"; do wait "$p" || rc=1; done
+          for i in "${!targets[@]}"; do
+            t="${targets[$i]}"
+            p="${pids[$i]}"
+            echo "Waiting for $t (PID $p)..."
+            if ! wait "$p"; then
+              echo "::error::Fuzzer $t exited with non-zero status code."
+              rc=1
+            fi
+            
+            echo "=== Final Log for $t ==="
+            tail -n 20 "fuzz-artifacts/$t.log" || true
+          done
+
           exit $rc
 
-      - name: Upload artifacts
+      # Generate corpus statistics and append summary report to step summary
+      - name: Generate Fuzz Summary Report
+        if: always()
+        run: |
+          echo "## Nightly Fuzzing Execution Report" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Fuzzer Target | Corpus File Count | Total Corpus Size | Status / Last Stats |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
+          
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz; do
+            if [ -d "corpus/$t" ]; then
+              count=$(find "corpus/$t" -type f | wc -l)
+              size=$(du -sh "corpus/$t" | cut -f1)
+            else
+              count=0
+              size="0B"
+            fi
+            
+            if [ -f "fuzz-artifacts/$t.log" ]; then
+              exec_units=$(grep "stat::number_of_executed_units" "fuzz-artifacts/$t.log" | tail -n 1 || echo "Completed")
+              [ -z "$exec_units" ] && exec_units="Finished"
+            else
+              exec_units="Log missing"
+            fi
+            
+            echo "| \`$t\` | $count | $size | $exec_units |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Artifacts Info: Check downloadable artifacts for full raw logs, crash dumps, and the updated test corpus." >> "$GITHUB_STEP_SUMMARY"
+
+      # Upload raw crash dumps and execution artifacts
+      - name: Upload Fuzz Artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts-${{ github.run_id }}
           path: fuzz-artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # Upload isolated log files for download
+      - name: Upload Fuzz Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-logs-${{ github.run_id }}
+          path: fuzz-artifacts/*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # Upload updated corpus directory for persistence and reuse
+      - name: Upload Fuzz Corpus
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus-${{ github.run_id }}
+          path: corpus/
           if-no-files-found: ignore
           retention-days: 30
 
