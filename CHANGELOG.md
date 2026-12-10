@@ -244,6 +244,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The light pass keeps its buffers. A column of the overworld asked for about three megabytes
+  of cells on every compute - the two level arrays and the packed properties of the band - and
+  each fresh allocation faulted those pages in again for every chunk a worker lit. The three
+  buffers and the flood fill's queue now live in a per-thread scratch a worker reuses, so only
+  the cells of the current band are cleared. The levels a chunk comes out with are the same:
+  the whole light and relight suites still pass. On the bench's light case the median of a run
+  fell from about 18.8 to 18.0 ms for twelve columns, roughly five percent, which is close to
+  the spread between two runs of one binary.
 - A chunk fill no longer asks the vein store about its own blocks. Every deep block of a
   filled column took a shared lock and walked the eight layers of the last decorated chunks,
   which is a cost the fill can never win with: the ore pass of a chunk runs after its fill,

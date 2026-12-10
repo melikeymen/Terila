@@ -159,8 +159,12 @@ namespace terila::world {
             const int world_top = chunk.min_y + height - 1;
             const int side = 16 + 2 * kRadius;
 
-            // Sky source of every column of the chunk plus its halo.
-            std::vector<int> source(static_cast<std::size_t>(side) * side, 0);
+            Scratch& work = scratch();
+
+            // Sky source of every column of the chunk plus its halo. Every cell of it is
+            // written below, so a reused buffer needs no clearing.
+            std::vector<int>& source = work.source;
+            source.resize(static_cast<std::size_t>(side) * side);
             const auto source_at = [&](int x, int z) -> int& {
                 return source[static_cast<std::size_t>(z + kRadius) * side +
                     static_cast<std::size_t>(x + kRadius)];
@@ -203,11 +207,14 @@ namespace terila::world {
             const std::size_t cells = static_cast<std::size_t>(side) * side *
                 static_cast<std::size_t>(top_band - bottom_band + 1);
 
-            std::vector<std::uint8_t> sky(cells, 0);
-            std::vector<std::uint8_t> block(cells, 0);
+            std::vector<std::uint8_t>& sky = work.sky;
+            std::vector<std::uint8_t>& block = work.block;
             // 0 means "not looked up yet"; the packed value stores opacity, emission and
             // the sky flag together.
-            std::vector<std::uint16_t> props(cells, 0);
+            std::vector<std::uint16_t>& props = work.props;
+            sky.assign(cells, 0);
+            block.assign(cells, 0);
+            props.assign(cells, 0);
 
             const auto index_of = [&](int x, int y, int z) -> std::size_t {
                 return (static_cast<std::size_t>(y - bottom_band) * side +
@@ -280,9 +287,12 @@ namespace terila::world {
             // A flood fill visits every cell it lights once, so the queue is read forward and
             // never popped: a deque frees a block of cells on every pop_front, which costs
             // more than the lighting work the cells stand for.
-            std::vector<int> queue_x;
-            std::vector<int> queue_y;
-            std::vector<int> queue_z;
+            std::vector<int>& queue_x = work.queue_x;
+            std::vector<int>& queue_y = work.queue_y;
+            std::vector<int>& queue_z = work.queue_z;
+            queue_x.clear();
+            queue_y.clear();
+            queue_z.clear();
             std::size_t queue_head = 0;
 
             const auto push = [&](int x, int y, int z) {
@@ -389,6 +399,25 @@ namespace terila::world {
         }
 
     private:
+        // The buffers of one compute, kept per thread. A column of the overworld asks for
+        // three megabytes of them - two level arrays and the packed properties of every cell
+        // of the band - and a fresh allocation pays for the pages it touches on the way, so a
+        // worker that lights chunk after chunk would fault them in again and again.
+        struct Scratch {
+            std::vector<int> source;
+            std::vector<std::uint8_t> sky;
+            std::vector<std::uint8_t> block;
+            std::vector<std::uint16_t> props;
+            std::vector<int> queue_x;
+            std::vector<int> queue_y;
+            std::vector<int> queue_z;
+        };
+
+        static Scratch& scratch() {
+            static thread_local Scratch buffers;
+            return buffers;
+        }
+
         // A chunk's palette names every block state it holds, so whether it can light
         // anything is a handful of palette reads instead of a walk over its 98k blocks.
         static bool holds_emitter(const Chunk& chunk, const LightRules& rules) {
