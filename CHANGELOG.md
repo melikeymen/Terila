@@ -308,6 +308,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A returning player streams the chunks around his saved spot. The join packet already
+  sent him to his saved position, but the centre chunk and the first chunk area came from
+  the world spawn, so a player who resumed far from spawn received the wrong region and had
+  to walk until his own chunks asked for themselves.
 - A dimension change puts the player in the column he stands in. The centre chunk was
   taken from a position cut towards zero, so a player at x = -0.5 was told to stream the
   column at 0 and its neighbour on the other side of the border never arrived.

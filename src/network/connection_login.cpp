@@ -253,8 +253,10 @@ namespace terila::network {
             }
             send(out); out.clear();
 
+            // The centre follows the position the player actually joins at, which is his
+            // saved spot when he resumes and the world spawn only on a first join.
             if (!terila::protocol::write_set_center_chunk(out,
-                chunk_coordinate(spawn_x_), chunk_coordinate(spawn_z_))) {
+                chunk_coordinate(spawn_x), chunk_coordinate(spawn_z))) {
                 LOG_ERROR(Network, "set_center_chunk failed");
                 close();
                 return;
@@ -324,8 +326,8 @@ namespace terila::network {
             LOG_INFO(Network, "{} joined the game", username_);
 
             // From here chunks stream in batches, both at spawn and while walking.
-            center_cx_ = chunk_coordinate(spawn_x_);
-            center_cz_ = chunk_coordinate(spawn_z_);
+            center_cx_ = chunk_coordinate(spawn_x);
+            center_cz_ = chunk_coordinate(spawn_z);
             player_x_ = spawn_x;
             player_y_ = spawn_y;
             player_z_ = spawn_z;
