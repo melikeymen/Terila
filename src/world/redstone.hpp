@@ -524,7 +524,9 @@ namespace terila::world {
     class Redstone {
     public:
         static constexpr int kMaxStepsPerTick = 200000;
-        static constexpr int kTorchDelay = 1;
+        // A torch answers a signal change two game ticks after the change, which is the
+        // delay the game gives the tick it schedules from the neighbour update.
+        static constexpr int kTorchDelay = 2;
         static constexpr int kButtonTicks = 20;
         static constexpr int kLampDelay = 4;
         static constexpr int kObserverPulse = 2;
@@ -597,14 +599,21 @@ namespace terila::world {
             if (!inside(pos)) {
                 return;
             }
-            schedule(pos);
+            const auto touch = [this](const BlockPos& cell) {
+                if (!inside(cell)) {
+                    return;
+                }
+                changed_at_.try_emplace(key_of(cell), now_);
+                schedule(cell);
+                };
+            touch(pos);
             for (int dir = 0; dir < 6; ++dir) {
-                schedule(neighbour(pos, dir));
+                touch(neighbour(pos, dir));
             }
             const auto strong = strong_target(pos, state_at(pos));
             if (strong.x != pos.x || strong.y != pos.y || strong.z != pos.z) {
                 for (int dir = 0; dir < 6; ++dir) {
-                    schedule(neighbour(strong, dir));
+                    touch(neighbour(strong, dir));
                 }
             }
         }
@@ -1281,10 +1290,15 @@ namespace terila::world {
                 return;
             }
             const std::int32_t state = state_at(pos);
+            const auto heard = changed_at_.find(key_of(pos));
+            const std::int64_t changed_at = heard == changed_at_.end() ? now_ : heard->second;
+            if (heard != changed_at_.end()) {
+                changed_at_.erase(heard);
+            }
             switch (kind_of(state)) {
             case Kind::Wire: step_wire(pos, state); break;
             case Kind::Torch:
-            case Kind::WallTorch: step_torch(pos, state); break;
+            case Kind::WallTorch: step_torch(pos, state, changed_at); break;
             case Kind::Button: step_button(pos, state); break;
             case Kind::Repeater: step_repeater(pos, state); break;
             case Kind::Comparator: step_comparator(pos, state); break;
@@ -1423,7 +1437,7 @@ namespace terila::world {
             return key;
         }
 
-        void step_torch(const BlockPos& pos, std::int32_t state) {
+        void step_torch(const BlockPos& pos, std::int32_t state, std::int64_t changed_at) {
             const bool lit = kind_of(state) == Kind::Torch
                 ? states_.torch.is_on(state) : states_.wall_torch.is_on(state);
             const auto attachment = states_.attachment.find(state);
@@ -1437,8 +1451,9 @@ namespace terila::world {
 
             const auto timer = torch_timer_.find(key_of(pos));
             if (timer == torch_timer_.end()) {
-                torch_timer_[key_of(pos)] = now_ + kTorchDelay;
-                schedule(pos, kTorchDelay);
+                const std::int64_t due = changed_at + kTorchDelay;
+                torch_timer_[key_of(pos)] = due;
+                schedule(pos, static_cast<int>(std::max<std::int64_t>(0, due - now_)));
                 return;
             }
             if (now_ < timer->second) {
@@ -1681,6 +1696,7 @@ namespace terila::world {
         ChangeSink sink_;
         std::vector<Job> queue_;
         std::unordered_set<std::uint64_t> queued_;
+        std::unordered_map<std::uint64_t, std::int64_t> changed_at_;
         std::unordered_map<std::uint64_t, std::int64_t> torch_timer_;
         std::unordered_map<std::uint64_t, std::int64_t> button_timer_;
         std::unordered_map<std::uint64_t, PendingPower> pending_;

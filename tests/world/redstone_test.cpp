@@ -502,17 +502,43 @@ TEST(RedstoneTest, ATorchInvertsTheBlockItRestsOn) {
     EXPECT_EQ(sim.at(1, 1, 0), kLampOn);
 
     EXPECT_TRUE(sim.use(0, 0, 1));
-    // The torch notices the powered block one tick later.
-    sim.ticks(2);
+    // The torch answers the powered block two ticks later, never after one.
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 1, 0), kTorchOn);
+    sim.ticks(1);
     EXPECT_EQ(sim.at(0, 1, 0), kTorchOff);
     sim.settle();
     EXPECT_EQ(sim.at(1, 1, 0), kLampOff);
 
     EXPECT_TRUE(sim.use(0, 0, 1));
-    sim.ticks(2);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 1, 0), kTorchOff);
+    sim.ticks(1);
     EXPECT_EQ(sim.at(0, 1, 0), kTorchOn);
     sim.settle();
     EXPECT_EQ(sim.at(1, 1, 0), kLampOn);
+}
+
+TEST(RedstoneTest, ATorchBehindARepeaterKeepsTheGamesTwoTicks) {
+    Sim sim;
+    // A repeater drives the block the torch rests on, so the torch hears the change in
+    // the same tick the repeater writes. It still waits two ticks from that write.
+    sim.set(3, 0, 0, kLeverOff);
+    sim.set(2, 0, 0, repeater_id(1, false, false));
+    sim.set(1, 0, 0, kStone);
+    sim.set(1, 1, 0, kTorchOn);
+    sim.changed(2, 0, 0);
+    sim.settle();
+    ASSERT_EQ(sim.at(1, 1, 0), kTorchOn);
+
+    EXPECT_TRUE(sim.use(3, 0, 0));
+    sim.ticks(3);
+    EXPECT_EQ(sim.at(2, 0, 0), repeater_id(1, true, false));
+    EXPECT_EQ(sim.at(1, 1, 0), kTorchOn);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 1, 0), kTorchOn);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 1, 0), kTorchOff);
 }
 
 TEST(RedstoneTest, ARepeaterDelaysTheSignalByTwoTicksPerStep) {

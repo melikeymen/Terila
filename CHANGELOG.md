@@ -298,6 +298,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A redstone torch waits the game's two ticks. The delay is now counted from the block
+  change the torch heard, not from the tick that evaluates it, so a repeater, a piston or
+  any other component that writes in the middle of a tick no longer makes the torch answer
+  after a single tick. A torch tower built on diodes runs at the speed of the game again,
+  and a test holds the two-tick answer for both a lever and a repeater.
 - Redstone dust draws its connections the way the game does. It joins another wire in every
   direction, a repeater only along its own line, an observer only behind its face, and the
   sources that drive it - torches, levers, buttons, comparators and the redstone block. A
