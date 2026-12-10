@@ -1948,12 +1948,19 @@ namespace terila::world::worldgen {
         ColumnCache& thread_cache() const {
             struct Local {
                 ColumnCache cache;
+                std::uint64_t world = 0;
                 std::uint32_t seed = 0;
+                bool valid = false;
             };
             static thread_local Local local;
-            if (local.seed != seed_) {
+            // The three dimensions share their seed, so the seed alone cannot tell their
+            // columns apart: a thread that filled a column for one of them would hand it to
+            // another. The generator's own id is what separates them.
+            if (!local.valid || local.world != world_id_ || local.seed != seed_) {
                 local.cache = ColumnCache{};
+                local.world = world_id_;
                 local.seed = seed_;
+                local.valid = true;
             }
             return local.cache;
         }

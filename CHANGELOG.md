@@ -308,6 +308,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A worker keeps one column cache per dimension. The cache was cleared only when the seed
+  changed, and the overworld, the Nether and the End share their seed, so a thread that had
+  just built an overworld column could answer the Nether with it - the same coordinates but
+  another terrain, and with them the wrong heights, biomes and structure sites. The
+  generator's own id now decides, as the density, grid and carver caches already did.
 - A returning player streams the chunks around his saved spot. The join packet already
   sent him to his saved position, but the centre chunk and the first chunk area came from
   the world spawn, so a player who resumed far from spawn received the wrong region and had

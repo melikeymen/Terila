@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -138,6 +139,39 @@ TEST(WorldContextTest, HoldsADifferentGeneratorPerDimension) {
         &context.generator(DimensionKind::End));
     EXPECT_NE(&context.chunks(DimensionKind::Overworld),
         &context.chunks(DimensionKind::Nether));
+}
+
+TEST(DimensionCacheTest, DoesNotHandAColumnToAnotherDimension) {
+    if (!input_available()) {
+        GTEST_SKIP() << "input/ is not next to the build tree";
+    }
+    terila::world::WorldGenerator overworld;
+    ASSERT_TRUE(init_dimension(overworld, DimensionKind::Overworld));
+    terila::world::WorldGenerator nether;
+    ASSERT_TRUE(init_dimension(nether, DimensionKind::Nether));
+
+    // A nether generator on a fresh thread answers from columns nobody else touched, so
+    // its answer is the one the nether owes for this column.
+    int expected_biome = -1;
+    std::int32_t expected_state = -1;
+    std::thread worker([&] {
+        terila::world::WorldGenerator fresh;
+        if (!init_dimension(fresh, DimensionKind::Nether)) {
+            return;
+        }
+        expected_biome = fresh.biome_at(4, 4);
+        expected_state = fresh.state_at(4, 40, 4);
+    });
+    worker.join();
+    ASSERT_GE(expected_biome, 0);
+
+    // The three dimensions share their seed, so the overworld asking for the same column
+    // first must not change what the nether sees there.
+    (void)overworld.biome_at(4, 4);
+    EXPECT_EQ(nether.biome_at(4, 4), expected_biome)
+        << "the nether read the overworld's column";
+    EXPECT_EQ(nether.state_at(4, 40, 4), expected_state)
+        << "the nether block came from the overworld's column";
 }
 
 TEST(NetherGeneratorTest, FillsItsSeaWithLavaUnderANetherrackCeiling) {
