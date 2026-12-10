@@ -1012,6 +1012,20 @@ int main() {
             }
         }
 
+        // Slime and honey hold the blocks around them when a piston moves one, but they
+        // never hold each other, so the two kinds stay in separate tables.
+        for (const auto& [name, variants] : data.block_states) {
+            auto* held = name == "minecraft:slime_block" ? &states.slime
+                : name == "minecraft:honey_block" ? &states.honey
+                : nullptr;
+            if (held == nullptr) {
+                continue;
+            }
+            for (const auto& variant : variants) {
+                held->insert(variant.id);
+            }
+        }
+
         // What a piston may never move, name by name, and what it may push into: air, the
         // fluids and whatever a fluid washes away.
         for (const auto name : { "minecraft:obsidian", "minecraft:crying_obsidian",

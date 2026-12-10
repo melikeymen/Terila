@@ -298,6 +298,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A piston now moves a slime or honey block together with the blocks that block holds, and
+  a sticky piston pulls the same group back. Every sticky block on the moved run takes the
+  runs that hold on to its sides with it, so a slime block carries a machine and a chain of
+  two slime blocks comes back as one piece. Slime and honey never hold each other, and a
+  block that cannot move - the ground under a slime block, for one - stops the whole group,
+  as the game's own resolver does. Until now a sticky piston pulled exactly one block back
+  and a pushed slime block left every neighbour behind.
 - A wooden button holds its signal for thirty ticks and a stone one for twenty, as the
   game's own button registration says. Every button used to release after twenty ticks, so
   a wooden button cut a pulse short by ten ticks and a door or a piston timed from it moved
