@@ -43,6 +43,8 @@ namespace {
     constexpr std::int32_t kWater = 1300;
     constexpr std::int32_t kSlime = 1350;
     constexpr std::int32_t kHoney = 1351;
+    constexpr std::int32_t kWireEastBase = 1400;   // power 0..15, a side wire east
+    constexpr std::int32_t kWireEastUpBase = 1450; // power 0..15, a wire up the east block
 
     world::RedstoneVariant variant(std::int32_t id,
         std::initializer_list<std::pair<std::string, std::string>> properties) {
@@ -61,6 +63,14 @@ namespace {
                 { "power", std::to_string(power) },
                 { "north", "none" }, { "south", "none" },
                 { "east", "none" }, { "west", "none" } }));
+            out.push_back(variant(kWireEastBase + power, {
+                { "power", std::to_string(power) },
+                { "north", "none" }, { "south", "none" },
+                { "east", "side" }, { "west", "none" } }));
+            out.push_back(variant(kWireEastUpBase + power, {
+                { "power", std::to_string(power) },
+                { "north", "none" }, { "south", "none" },
+                { "east", "up" }, { "west", "none" } }));
         }
         return out;
     }
@@ -522,7 +532,7 @@ TEST(RedstoneTest, ARepeaterDelaysTheSignalByTwoTicksPerStep) {
     sim.ticks(2);
     EXPECT_EQ(sim.at(2, 0, 0), repeater_id(1, true, false));
     sim.settle();
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 15);
     EXPECT_EQ(sim.at(0, 0, 0), kLampOn);
 }
 
@@ -559,13 +569,13 @@ TEST(RedstoneTest, AComparatorComparesAndSubtractsItsSides) {
 
     sim.settle();
     EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, true));
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 15);
 
     EXPECT_TRUE(sim.use(2, 0, 0));
     sim.settle();
     EXPECT_EQ(sim.at(2, 0, 0), comparator_id(true, true));
     // Fifteen minus the fourteen the side carries leaves one.
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(1));
+    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 1);
 }
 
 TEST(RedstoneTest, AButtonReleasesAfterTwentyTicks) {
@@ -835,20 +845,20 @@ TEST(RedstoneTest, AnObserverPulsesOnAChangeAndPowersItsBack) {
     sim.set(-1, 0, 0, Sim::wire(0));
     sim.changed(0, 0, 0);
     sim.settle();
-    EXPECT_EQ(sim.at(-1, 0, 0), Sim::wire(0));
+    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 0);
 
     sim.set(1, 0, 0, kStone);
     sim.changed(1, 0, 0);
     sim.ticks(1);
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
-    EXPECT_EQ(sim.at(-1, 0, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 15);
 
     sim.ticks(1);
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
     sim.ticks(1);
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
     sim.settle();
-    EXPECT_EQ(sim.at(-1, 0, 0), Sim::wire(0));
+    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 0);
 }
 
 TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {
@@ -867,6 +877,38 @@ TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {
     EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
     sim.ticks(1);
     EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+}
+
+TEST(RedstoneTest, DustDoesNotJoinAPlainBlock) {
+    Sim sim;
+    sim.set(0, 5, 0, kWireBase + 0);
+    sim.set(1, 5, 0, kStone);
+    sim.changed(1, 5, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 5, 0), kWireBase + 0);
+}
+
+TEST(RedstoneTest, DustJoinsALeverBesideIt) {
+    Sim sim;
+    sim.set(0, 5, 0, kWireBase + 0);
+    sim.set(1, 5, 0, kLeverOn);
+    sim.changed(1, 5, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 5, 0), kWireEastBase + 15);
+}
+
+TEST(RedstoneTest, DustClimbsTheSideOfABlockWithAWireOnTop) {
+    Sim sim;
+    sim.set(0, 5, 0, kWireBase + 0);
+    sim.set(1, 5, 0, kStone);
+    sim.set(1, 6, 0, kWireBase + 0);
+    sim.changed(1, 6, 0);
+    sim.changed(1, 5, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 5, 0), kWireEastUpBase + 0);
 }
 
 TEST(RedstoneTest, APoweredBlockLightsTheLampBesideIt) {
@@ -893,7 +935,7 @@ TEST(RedstoneTest, APoweredBlockTopsTheDustBesideIt) {
     sim.changed(1, 0, 0);
     sim.settle();
 
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 15);
     EXPECT_EQ(sim.at(2, 0, 0), Sim::wire(14));
 }
 
