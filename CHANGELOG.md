@@ -308,6 +308,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A column read back from the region writes its blocks into its own dimension. The load
+  path called the overlay without a dimension, so every edited cell of a Nether or End
+  column landed in the overworld overlay and the column it belonged to kept the generated
+  block instead.
 - An observer placed in front of a cell keeps the direction the player looked and pulses on
   the first change under its face. The state it was placed with kept the item's default
   facing, so the next block update turned the eye to a fixed side, and its memory of the
