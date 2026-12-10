@@ -87,7 +87,7 @@ namespace terila::entity {
         std::int32_t spawn(std::int32_t type_id, std::int32_t item_id, double x, double y,
             double z, float yaw, bool on_ground) {
             Boat boat;
-            boat.id = next_id_++;
+            boat.id = next_entity_id();
             boat.type_id = type_id;
             boat.item_id = item_id;
             boat.x = x;
@@ -368,7 +368,7 @@ namespace terila::entity {
         GroundResolver ground_;
         WaterResolver water_;
         std::uint32_t rng_state_ = 0xB0A7B0A7u;
-        std::int32_t next_id_ = 7000;
+
     };
 
 } // namespace terila::entity

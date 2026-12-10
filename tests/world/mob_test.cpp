@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include "entity/boat.hpp"
+#include "entity/experience_bottle.hpp"
+#include "entity/item_drop.hpp"
 #include "entity/mob.hpp"
 #include "entity/population.hpp"
 #include "world/world_clock.hpp"
@@ -1055,4 +1058,27 @@ TEST(MobTest, ComingCloseResetsTheIdleDespawnTimer) {
     ASSERT_FALSE(mobs.mobs().empty());
     EXPECT_GT(mobs.mobs().front().no_action_ticks, 5000)
         << "outside 32 blocks the timer keeps running";
+}
+
+TEST(EntityIdTest, EachKindTakesTheNextIdOfOneCounter) {
+    entity::MobManager mobs;
+    make_manager(mobs);
+    entity::ItemDropManager drops;
+    entity::ExperienceBottleManager bottles;
+    entity::BoatManager boats;
+    boats.set_ground_resolver([](double, double) { return 64.0; });
+    boats.set_water_resolver([](double, double, double) { return false; });
+
+    ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
+    const std::int32_t mob = mobs.mobs().front().id;
+
+    const std::int32_t drop = drops.spawn(1, 1, 0.0, 64.0, 0.0, 64.0);
+    EXPECT_EQ(drop, mob + 1) << "the drop drew from a counter of its own";
+
+    const std::int32_t bottle =
+        bottles.throw_bottle(0, 0.0, 64.0, 0.0, 0.0, 0.0, 0.0, 0.0f, 0.0f);
+    EXPECT_EQ(bottle, drop + 1) << "the bottle drew from a counter of its own";
+
+    const std::int32_t boat = boats.spawn(1, 2, 0.0, 64.0, 0.0, 0.0f, true);
+    EXPECT_EQ(boat, bottle + 1) << "the boat drew from a counter of its own";
 }

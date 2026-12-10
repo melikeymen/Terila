@@ -68,7 +68,7 @@ namespace terila::entity {
         std::int32_t throw_bottle(std::int32_t owner, double x, double y, double z,
             double vx, double vy, double vz, float yaw, float pitch) {
             ThrownBottle bottle;
-            bottle.id = next_id_++;
+            bottle.id = next_entity_id();
             bottle.owner = owner;
             bottle.x = x;
             bottle.y = y;
@@ -94,7 +94,7 @@ namespace terila::entity {
         // split the game makes for larger awards, so one orb is the whole hand-out.
         std::int32_t drop_orbs(double x, double y, double z, std::int32_t value) {
             ExperienceOrb orb;
-            orb.id = next_id_++;
+            orb.id = next_entity_id();
             orb.x = x;
             orb.y = y;
             orb.z = z;
@@ -301,7 +301,7 @@ namespace terila::entity {
         std::vector<BottleSplash> splashes_;
         GroundResolver ground_;
         std::uint32_t rng_state_ = 0xC0FFEE11u;
-        std::int32_t next_id_ = 6000;
+
     };
 
 } // namespace terila::entity

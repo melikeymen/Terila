@@ -315,6 +315,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Bodies no longer share an id. Mobs counted from one, dropped items from five thousand,
+  thrown bottles from six and boats from seven, so a session that spawned four thousand mobs
+  reached the numbers the drops were handing out and two bodies answered to one handle - a
+  client then moved the wrong one and a pickup could mark the wrong drop. Every kind now
+  draws from one atomic counter, so the number a body gets is the next free one whatever it
+  is.
 - A worker keeps one column cache per dimension. The cache was cleared only when the seed
   changed, and the overworld, the Nether and the End share their seed, so a thread that had
   just built an overworld column could answer the Nether with it - the same coordinates but
