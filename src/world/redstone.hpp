@@ -11,9 +11,9 @@
 // lamps, doors, trapdoors and fence gates - look at the power they receive and follow it.
 //
 // A piston is a consumer that moves the world instead: it pushes the run of blocks in front
-// of it, up to the game's twelve, and a sticky one pulls the block behind its head back. An
-// observer is a source that watches the cell it faces and answers a change there with a two
-// tick pulse out of its back.
+// of it, up to the game's twelve, and a slime or honey block on that run drags the blocks it
+// holds along. A sticky one pulls the same group back. An observer is a source that watches
+// the cell it faces and answers a change there with a two tick pulse out of its back.
 
 #include "world/block_world.hpp"
 
@@ -43,6 +43,13 @@ namespace terila::world {
     inline constexpr int kDirDx[6] = { 0, 0, 0, 0, -1, 1 };
     inline constexpr int kDirDy[6] = { -1, 1, 0, 0, 0, 0 };
     inline constexpr int kDirDz[6] = { 0, 0, -1, 1, 0, 0 };
+
+    // The axis a direction moves along: zero for y, one for z and two for x.
+    inline int axis_of(int dir) noexcept {
+        if (dir == kDirDown || dir == kDirUp) return 0;
+        if (dir == kDirNorth || dir == kDirSouth) return 1;
+        return 2;
+    }
 
     inline int opposite_direction(int dir) noexcept {
         switch (dir) {
@@ -473,6 +480,10 @@ namespace terila::world {
         std::unordered_set<std::int32_t> replaceable;
         // What a piston may never move: the game's own list, plus pistons and their heads.
         std::unordered_set<std::int32_t> immovable;
+        // The two sticky blocks. Slime and honey hold the blocks next to them, but never
+        // each other, so the engine keeps the two kinds apart.
+        std::unordered_set<std::int32_t> slime;
+        std::unordered_set<std::int32_t> honey;
         std::int32_t redstone_block = -1;
 
         bool active() const { return !wire.power.empty() || !lever.on.empty(); }
@@ -1047,6 +1058,112 @@ namespace terila::world {
                 states_.pistons.is_head(state) || states_.immovable.count(state) != 0;
         }
 
+        bool sticky_block(std::int32_t state) const {
+            return states_.slime.count(state) != 0 || states_.honey.count(state) != 0;
+        }
+
+        // Slime grips its own kind and the plain blocks next to it, and honey does the
+        // same, but a slime block lets go of a honey block and the other way around.
+        bool sticks(std::int32_t held, std::int32_t other) const {
+            const bool held_slime = states_.slime.count(held) != 0;
+            const bool held_honey = states_.honey.count(held) != 0;
+            const bool other_slime = states_.slime.count(other) != 0;
+            const bool other_honey = states_.honey.count(other) != 0;
+            if ((held_slime && other_honey) || (held_honey && other_slime)) {
+                return false;
+            }
+            return held_slime || held_honey || other_slime || other_honey;
+        }
+
+        // The cells that leave as one piece, and the block each of them carries.
+        struct PistonMove {
+            std::vector<BlockPos> cells;
+            std::vector<std::int32_t> blocks;
+
+            bool holds(const BlockPos& pos) const {
+                for (const auto& cell : cells) {
+                    if (cell.x == pos.x && cell.y == pos.y && cell.z == pos.z) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        };
+
+        // Collects a run that starts at a cell and goes on along dir. Every sticky block on
+        // the run calls back for the runs that hold on to its sides, which is how one slime
+        // block takes a whole machine with it. A chain walks back from the head while each
+        // block before it is sticky.
+        bool collect_run(PistonMove& move, const BlockPos& start, int dir, bool chain) {
+            BlockPos cursor = start;
+            std::int32_t previous = air_state_;
+            bool first = true;
+            while (inside(cursor)) {
+                const std::int32_t state = state_at(cursor);
+                if (!first && chain && (!sticky_block(previous) || !sticks(previous, state))) {
+                    break;
+                }
+                if (is_replaceable(state) || move.holds(cursor)) {
+                    break;
+                }
+                if (blocked_push(state)) {
+                    return false;
+                }
+                if (static_cast<int>(move.cells.size()) >= kPistonLimit) {
+                    return false;
+                }
+                move.cells.push_back(cursor);
+                move.blocks.push_back(state);
+                if (sticky_block(state)) {
+                    for (int side = 0; side < 6; ++side) {
+                        if (axis_of(side) == axis_of(dir)) {
+                            continue;
+                        }
+                        const BlockPos next = neighbour(cursor, side);
+                        if (!inside(next) || move.holds(next)) {
+                            continue;
+                        }
+                        const std::int32_t held = state_at(next);
+                        if (is_replaceable(held) || !sticks(state, held)) {
+                            continue;
+                        }
+                        if (!collect_run(move, next, side, false)) {
+                            return false;
+                        }
+                    }
+                }
+                previous = state;
+                first = false;
+                cursor = neighbour(cursor, dir);
+            }
+            return true;
+        }
+
+        // Every cell of the group must be able to take the next cell's place. The cells the
+        // group leaves behind are free for it to move into.
+        bool group_fits(const PistonMove& move, int dir) const {
+            for (const auto& cell : move.cells) {
+                const BlockPos next = neighbour(cell, dir);
+                if (!inside(next)) {
+                    return false;
+                }
+                if (move.holds(next) || is_replaceable(state_at(next))) {
+                    continue;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        void move_group(const PistonMove& move, int dir) {
+            for (const auto& cell : move.cells) {
+                write_raw(cell, air_state_);
+            }
+            for (std::size_t i = 0; i < move.cells.size(); ++i) {
+                write_raw(neighbour(move.cells[i], dir), move.blocks[i]);
+            }
+        }
+
         // A piston takes the run of blocks in its facing direction as far as the game allows:
         // twelve of them, and only into cells a block may leave.
         void extend_piston(const BlockPos& pos, std::int32_t state) {
@@ -1059,33 +1176,19 @@ namespace terila::world {
                 return;
             }
             const int dir = states_.pistons.facing_of(state);
-            std::vector<BlockPos> cells;
-            std::vector<std::int32_t> carried;
-            BlockPos cursor = neighbour(pos, dir);
-            while (inside(cursor)) {
-                const std::int32_t here = state_at(cursor);
-                if (is_replaceable(here)) {
-                    break;
-                }
-                if (blocked_push(here) || static_cast<int>(carried.size()) >= kPistonLimit) {
-                    return;
-                }
-                cells.push_back(cursor);
-                carried.push_back(here);
-                cursor = neighbour(cursor, dir);
-            }
-            if (!inside(cursor)) {
+            PistonMove move;
+            if (!collect_run(move, neighbour(pos, dir), dir, false) ||
+                !group_fits(move, dir)) {
                 return;
             }
 
-            for (std::size_t i = cells.size(); i-- > 0;) {
-                write_raw(neighbour(cells[i], dir), carried[i]);
-            }
+            move_group(move, dir);
             write_raw(neighbour(pos, dir), head->second);
             write_raw(pos, extended);
             block_changed(pos);
-            for (const auto& cell : cells) {
+            for (const auto& cell : move.cells) {
                 block_changed(cell);
+                block_changed(neighbour(cell, dir));
             }
         }
 
@@ -1096,30 +1199,30 @@ namespace terila::world {
             const std::int32_t head_state = state_at(head_cell);
             const bool owned = states_.pistons.is_head(head_state);
 
-            // A sticky piston brings one block back with the head, if that block may move.
-            bool pulled = false;
-            std::int32_t pulled_state = air_state_;
+            // The head lets go of its block first, so the group can move into its cell.
+            if (owned) {
+                write_raw(head_cell, air_state_);
+            }
+
+            PistonMove move;
             if (owned && states_.pistons.sticky.count(state) != 0 && inside(front)) {
-                const std::int32_t front_state = state_at(front);
-                if (!is_replaceable(front_state) && !blocked_push(front_state)) {
-                    pulled = true;
-                    pulled_state = front_state;
+                const int back = opposite_direction(dir);
+                if (collect_run(move, front, dir, true) && group_fits(move, back)) {
+                    move_group(move, back);
+                }
+                else {
+                    move.cells.clear();
+                    move.blocks.clear();
                 }
             }
 
             const std::int32_t retracted = states_.pistons.extended.turned_off(state);
             write_raw(pos, retracted < 0 ? state : retracted);
-            if (owned) {
-                write_raw(head_cell, air_state_);
-            }
-            if (pulled) {
-                write_raw(front, air_state_);
-                write_raw(head_cell, pulled_state);
-            }
             block_changed(pos);
             block_changed(head_cell);
-            if (pulled) {
-                block_changed(front);
+            for (const auto& cell : move.cells) {
+                block_changed(cell);
+                block_changed(neighbour(cell, opposite_direction(dir)));
             }
         }
 
