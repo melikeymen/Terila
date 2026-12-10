@@ -244,6 +244,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A chunk fill no longer asks the vein store about its own blocks. Every deep block of a
+  filled column took a shared lock and walked the eight layers of the last decorated chunks,
+  which is a cost the fill can never win with: the ore pass of a chunk runs after its fill,
+  so the store holds nothing for the chunk being built and an earlier copy of it only has
+  stale veins. The deep filler and the deep replace take a flag now; the fill and the light
+  halo pass false, a single block read keeps true and still answers with the veins the pass
+  drew. What a streamed chunk holds does not change, because its own ore pass still runs on it
 - Region writes leave the io thread: a column's payload is handed to one writer thread
   that appends the record, computes its CRC, compresses it and flushes the stream, and the
   io thread only enqueues the payload it already had. A single writer keeps the order the io

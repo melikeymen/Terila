@@ -139,14 +139,18 @@ namespace terila::world::worldgen {
             return found == layer.blocks.end() ? 0 : found->second;
         }
 
-        // Deep filler of a column: a blob first, then the ore veins of the band.
+        // Deep filler of a column: a decorated vein first, then a blob, then the ore veins of
+        // the band. A caller that fills a chunk passes veins as false: its own decoration runs
+        // after the fill, so the store holds nothing for it and the locked lookup is wasted.
         std::int32_t replace_deep(std::int32_t x, std::int32_t y, std::int32_t z,
-            std::int32_t deep) const {
+            std::int32_t deep, bool veins) const {
             if (deep != blocks_.stone && deep != blocks_.deepslate) {
                 return deep;
             }
-            if (const std::int32_t vein = vein_at(x, y, z); vein != 0) {
-                return vein;
+            if (veins) {
+                if (const std::int32_t vein = vein_at(x, y, z); vein != 0) {
+                    return vein;
+                }
             }
             if (const std::int32_t blob = blob_at(x, y, z); blob != 0) {
                 return blob;
