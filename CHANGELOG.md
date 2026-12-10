@@ -244,6 +244,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The nearest-biome search answers per depth range. The ore pass asks a biome for about four
+  thousand cells of one chunk, and every one of them walked a tree over all seven axes of the
+  climate table - 27 ms of a chunk that took 110. The table writes four depth ranges for the
+  overworld, and every entry of one range lies the same distance from the depth of a query:
+  that distance adds the same number to all of them, so it cannot pick the winner inside the
+  group. Each range is a tree over the five climate axes and the offset now, the depth is
+  added once when the groups are compared, and the answer of a group is kept per thread for
+  the five columns, which are the same for every depth of a column. The ore pass pays 7 ms
+  instead of 27, and a benchmark of twenty-four columns fell from about 2360 to 1910 ms. The
+  result is the same one: a test walks 20000 random points through the tree and the whole
+  table and compares them, and the chunks the dump writes are byte for byte unchanged.
 - A wire update names its shape with a number. Redrawing a wire built the properties string
   of its four sides - east, north, south and west, each none, side or up - and hashed it to
   find the block state, on every update of every wire in a circuit. The sides are one number
