@@ -350,7 +350,7 @@ Baseline first: run the bench on a fixed seed set, record per-stage ms.
 
 ---
 
-## 6. Correctness/parity checklist (dikkat edilecek kısımlar)
+## 6. Correctness/parity checklist (points to pay attention to)
 
 Ordered roughly by risk-of-silent-divergence:
 
