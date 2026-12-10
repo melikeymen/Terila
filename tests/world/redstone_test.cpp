@@ -41,6 +41,8 @@ namespace {
     constexpr std::int32_t kObserverBase = 1140;  // six facings, powered then idle
     constexpr std::int32_t kObsidian = 1200;
     constexpr std::int32_t kWater = 1300;
+    constexpr std::int32_t kSlime = 1350;
+    constexpr std::int32_t kHoney = 1351;
 
     world::RedstoneVariant variant(std::int32_t id,
         std::initializer_list<std::pair<std::string, std::string>> properties) {
@@ -323,6 +325,8 @@ namespace {
         states.solid.insert(kStone);
         states.replaceable.insert(kAir);
         states.replaceable.insert(kWater);
+        states.slime.insert(kSlime);
+        states.honey.insert(kHoney);
 
         fill_placement(levers, states.lever_place);
         fill_placement(buttons, states.button_place);
@@ -703,6 +707,79 @@ TEST(RedstoneTest, AStickyPistonPullsOneBlockBack) {
     EXPECT_EQ(sim.at(0, 0, 0), piston_id(true, world::kDirEast, false));
     EXPECT_EQ(sim.at(1, 0, 0), kStone);
     EXPECT_EQ(sim.at(2, 0, 0), kAir);
+}
+
+TEST(RedstoneTest, AStickyPistonPullsASlimeBlockAndWhatItHolds) {
+    Sim sim;
+    sim.set(0, 5, 0, piston_id(true, world::kDirEast, true));
+    sim.set(1, 5, 0, head_id(world::kDirEast, true, false));
+    sim.set(2, 5, 0, kSlime);
+    sim.set(3, 5, 0, kSlime);
+    sim.set(3, 6, 0, kStone);
+    sim.set(0, 6, 0, kLeverOn);
+    sim.changed(0, 6, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 6, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 5, 0), piston_id(true, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 5, 0), kSlime);
+    EXPECT_EQ(sim.at(2, 5, 0), kSlime);
+    EXPECT_EQ(sim.at(2, 6, 0), kStone);
+    EXPECT_EQ(sim.at(3, 5, 0), kAir);
+    EXPECT_EQ(sim.at(3, 6, 0), kAir);
+}
+
+TEST(RedstoneTest, APistonPushesASlimeBlockAndWhatItHolds) {
+    Sim sim;
+    sim.set(0, 5, 0, piston_id(false, world::kDirEast, false));
+    sim.set(1, 5, 0, kSlime);
+    sim.set(1, 5, 1, kStone);
+    sim.set(0, 6, 0, kLeverOff);
+    sim.changed(0, 6, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 6, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(1, 5, 0), head_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(2, 5, 0), kSlime);
+    EXPECT_EQ(sim.at(2, 5, 1), kStone);
+    EXPECT_EQ(sim.at(1, 5, 1), kAir);
+}
+
+TEST(RedstoneTest, AHoneyBlockDoesNotHoldASlimeBlock) {
+    Sim sim;
+    sim.set(0, 5, 0, piston_id(false, world::kDirEast, false));
+    sim.set(1, 5, 0, kSlime);
+    sim.set(1, 5, 1, kHoney);
+    sim.set(0, 6, 0, kLeverOff);
+    sim.changed(0, 6, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 6, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(2, 5, 0), kSlime);
+    EXPECT_EQ(sim.at(1, 5, 1), kHoney);
+}
+
+TEST(RedstoneTest, AStickyPistonWillNotPullASlimeBlockOffTheGround) {
+    Sim sim;
+    sim.set(0, 0, 0, piston_id(true, world::kDirEast, true));
+    sim.set(1, 0, 0, head_id(world::kDirEast, true, false));
+    sim.set(2, 0, 0, kSlime);
+    sim.set(0, 1, 0, kLeverOn);
+    sim.changed(0, 1, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(true, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kAir);
+    EXPECT_EQ(sim.at(2, 0, 0), kSlime);
 }
 
 TEST(RedstoneTest, APistonRefusesThirteenBlocks) {
