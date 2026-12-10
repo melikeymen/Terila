@@ -7,6 +7,16 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Pressure plates are a redstone source. Every `*_pressure_plate` in the registry joins the
+  tables, and the simulation takes the positions of the bodies in the world with each tick,
+  so a plate can read the load in its own cell. A wooden, stone or polished blackstone plate
+  is on while at least one body stands on it; a weighted one turns its load into a level,
+  gold counting one a step up to fifteen and iron one every ten up to fifteen, which is
+  what makes a weighted plate a scale. A plate keeps its signal for its own hold after the
+  load leaves - twenty ticks, ten for a weighted one - and it powers the block it stands on
+  strongly, so a lamp beside that block lights with no wire in sight. The playable proof is
+  a wooden plate at a door; the tests cover the hold, both weighted caps and the block under
+  the plate.
 - Pistons move the world, observers watch it, and a lamp no longer goes dark at once.
   `minecraft:piston` and `minecraft:sticky_piston` are consumers like a lamp: power in,
   and the run of blocks in front of them moves one cell forward, up to the game's twelve,

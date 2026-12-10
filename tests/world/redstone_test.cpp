@@ -45,6 +45,10 @@ namespace {
     constexpr std::int32_t kHoney = 1351;
     constexpr std::int32_t kWireEastBase = 1400;   // power 0..15, a side wire east
     constexpr std::int32_t kWireEastUpBase = 1450; // power 0..15, a wire up the east block
+    constexpr std::int32_t kPlateOff = 1500;
+    constexpr std::int32_t kPlateOn = 1501;
+    constexpr std::int32_t kLightPlateBase = 1520; // power 0..15, gold, cap fifteen
+    constexpr std::int32_t kHeavyPlateBase = 1560; // power 0..15, iron, cap a hundred and fifty
 
     world::RedstoneVariant variant(std::int32_t id,
         std::initializer_list<std::pair<std::string, std::string>> properties) {
@@ -78,6 +82,11 @@ namespace {
     std::vector<world::RedstoneVariant> torch_variants() {
         return { variant(kTorchOn, { { "lit", "true" } }),
             variant(kTorchOff, { { "lit", "false" } }) };
+    }
+
+    std::vector<world::RedstoneVariant> plate_variants() {
+        return { variant(kPlateOff, { { "powered", "false" } }),
+            variant(kPlateOn, { { "powered", "true" } }) };
     }
 
     std::vector<world::RedstoneVariant> lever_variants() {
@@ -328,6 +337,20 @@ namespace {
         const auto observers = observer_variants();
         states.observer_powered = world::build_switch(observers, "powered");
         states.observer_facing = world::build_facing(observers);
+
+        states.plate = world::build_switch(plate_variants(), "powered");
+        std::vector<world::RedstoneVariant> light_plate;
+        std::vector<world::RedstoneVariant> heavy_plate;
+        for (int power = 0; power < 16; ++power) {
+            light_plate.push_back(variant(kLightPlateBase + power,
+                { { "power", std::to_string(power) } }));
+            heavy_plate.push_back(variant(kHeavyPlateBase + power,
+                { { "power", std::to_string(power) } }));
+            states.plate_max[kLightPlateBase + power] = 15;
+            states.plate_max[kHeavyPlateBase + power] = 150;
+        }
+        states.weighted_plate.merge(world::build_plate_levels(light_plate));
+        states.weighted_plate.merge(world::build_plate_levels(heavy_plate));
         const auto pistons = piston_variants(false);
         const auto sticky_pistons = piston_variants(true);
         states.pistons = world::build_pistons(pistons, sticky_pistons, head_variants());
@@ -352,6 +375,7 @@ namespace {
         world::BlockWorld world;
         world::Redstone redstone;
         std::vector<std::pair<world::BlockPos, std::int32_t>> changes;
+        std::vector<world::EntityPos> entities;
         std::int32_t floor_y = -1;
 
         Sim() {
@@ -387,13 +411,13 @@ namespace {
 
         void ticks(int count) {
             for (int i = 0; i < count; ++i) {
-                redstone.tick();
+                redstone.tick(entities);
             }
         }
 
         void settle(int limit = 400) {
             for (int i = 0; i < limit && redstone.pending() != 0; ++i) {
-                redstone.tick();
+                redstone.tick(entities);
             }
         }
 
@@ -917,6 +941,63 @@ TEST(RedstoneTest, AnObserverFacesTheWayThePlayerLooks) {
     EXPECT_EQ(sim.redstone.placed_state(observer_id(world::kDirNorth, false),
                   world::kDirUp, 0.0f, -90.0f),
         observer_id(world::kDirUp, false));
+}
+
+TEST(RedstoneTest, APressurePlateLightsALampWhileSomethingStandsOnIt) {
+    Sim sim;
+    sim.set(0, 0, 0, kPlateOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+
+    sim.entities.push_back({ 0.5, 0.0, 0.5 });
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kPlateOn);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    // The plate holds its signal for its twenty ticks after the load leaves.
+    sim.entities.clear();
+    sim.ticks(19);
+    EXPECT_EQ(sim.at(0, 0, 0), kPlateOn);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kPlateOff);
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+}
+
+TEST(RedstoneTest, AWeightedPlateCountsItsLoad) {
+    Sim sim;
+    sim.set(0, 0, 0, kLightPlateBase + 0);
+    sim.set(0, 2, 0, kHeavyPlateBase + 0);
+    sim.changed(0, 0, 0);
+    sim.changed(0, 2, 0);
+    sim.settle();
+
+    // Three bodies read three on gold and one on iron, which holds ten to a step.
+    for (int i = 0; i < 3; ++i) {
+        sim.entities.push_back({ 0.5 + 0.1 * i, 0.0, 0.5 });
+        sim.entities.push_back({ 0.5 + 0.1 * i, 2.0, 0.5 });
+    }
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kLightPlateBase + 3);
+    EXPECT_EQ(sim.at(0, 2, 0), kHeavyPlateBase + 1);
+}
+
+TEST(RedstoneTest, APressurePlatePowersTheBlockUnderIt) {
+    Sim sim;
+    sim.set(0, 1, 0, kPlateOff);
+    sim.set(0, 0, 0, kStone);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 1, 0);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+
+    sim.entities.push_back({ 0.5, 1.0, 0.5 });
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 1, 0), kPlateOn);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
 }
 
 TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {
