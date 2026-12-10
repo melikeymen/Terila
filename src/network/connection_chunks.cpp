@@ -154,7 +154,7 @@ namespace terila::network {
                 const std::int32_t y = section_y + (i / 256);
                 const std::int32_t z = chunk.z * 16 + ((i / 16) % 16);
                 const std::int32_t x = chunk.x * 16 + (i % 16);
-                world_.set(terila::world::BlockPos{ x, y, z }, state);
+                world_.set(terila::world::BlockPos{ x, y, z }, state, dimension_);
             }
         }
     }
