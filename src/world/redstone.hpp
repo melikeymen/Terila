@@ -461,6 +461,7 @@ namespace terila::world {
         RedstonePistons pistons;
         RedstoneSwitch observer_powered;
         std::unordered_map<std::int32_t, int> observer_facing;
+        std::unordered_map<std::string, std::int32_t> observer_place;
         RedstoneModes comparator_mode;
         RedstoneDelays repeater_delays;
         std::unordered_map<std::int32_t, int> repeater_facing;
@@ -519,6 +520,19 @@ namespace terila::world {
         return kDirs[octant];
     }
 
+    // The face a player's look points at, up and down included. The game places an observer
+    // facing the direction the player looks, so a look steep enough to be mostly vertical
+    // picks the vertical face.
+    inline int nearest_view_direction(float yaw, float pitch) noexcept {
+        static constexpr float kDegreesToRadians = 0.01745329251994329577f;
+        const float vertical = -std::sin(pitch * kDegreesToRadians);
+        const float horizontal = std::cos(pitch * kDegreesToRadians);
+        if (std::abs(vertical) > horizontal) {
+            return vertical > 0.0f ? kDirUp : kDirDown;
+        }
+        return direction_of_yaw(yaw);
+    }
+
     // The components the simulation knows. Anything else is a plain block: it carries
     // strong power but is never queued on its own.
     class Redstone {
@@ -557,7 +571,8 @@ namespace terila::world {
         // The state a freshly placed component takes. A diode points away from the
         // player, a lever or button hangs on the face it was clicked on, and anything the
         // tables do not know keeps the state it would have been placed with.
-        std::int32_t placed_state(std::int32_t state, int face, float yaw) const {
+        std::int32_t placed_state(std::int32_t state, int face, float yaw,
+            float pitch = 0.0f) const {
             const int player = direction_of_yaw(yaw);
             std::map<std::string, std::string> properties;
             switch (kind_of(state)) {
@@ -588,6 +603,10 @@ namespace terila::world {
                 properties = { { "extended", "false" },
                     { "facing", direction_name(opposite_direction(player)) } };
                 return lookup_placement(states_.piston_place, properties, state);
+            case Kind::Observer:
+                properties = { { "facing", direction_name(nearest_view_direction(yaw, pitch)) },
+                    { "powered", "false" } };
+                return lookup_placement(states_.observer_place, properties, state);
             default:
                 return state;
             }
@@ -598,6 +617,16 @@ namespace terila::world {
         void block_changed(const BlockPos& pos) {
             if (!inside(pos)) {
                 return;
+            }
+            const std::int32_t state = state_at(pos);
+            const auto key = key_of(pos);
+            if (kind_of(state) == Kind::Observer) {
+                remember_observer(pos, state);
+            }
+            else if (observer_seen_.erase(key) != 0) {
+                // A cell that no longer holds an observer keeps no memory of one.
+                watched_facing_.erase(key);
+                pulse_until_.erase(key);
             }
             const auto touch = [this](const BlockPos& cell) {
                 if (!inside(cell)) {
@@ -1249,6 +1278,22 @@ namespace terila::world {
             }
         }
 
+        // An observer starts from what it sees when it arrives. A lazy first look would
+        // swallow the change that arrived before the observer was ever evaluated, which is
+        // what a block placed in the same tick as the observer does.
+        void remember_observer(const BlockPos& pos, std::int32_t state) {
+            const auto facing = states_.observer_facing.find(state);
+            const int watched = facing == states_.observer_facing.end()
+                ? kDirNorth : facing->second;
+            const auto key = key_of(pos);
+            const auto known = watched_facing_.find(key);
+            if (known != watched_facing_.end() && known->second == watched) {
+                return;
+            }
+            observer_seen_[key] = state_at(neighbour(pos, watched));
+            watched_facing_[key] = watched;
+        }
+
         // An observer remembers what it saw, and a change under its face is a pulse of two
         // ticks out of the back. A second change during the pulse holds it on.
         void step_observer(const BlockPos& pos, std::int32_t state) {
@@ -1260,8 +1305,11 @@ namespace terila::world {
             const bool powered = states_.observer_powered.is_on(state);
 
             const auto memory = observer_seen_.find(key);
-            if (memory == observer_seen_.end()) {
+            const auto known = watched_facing_.find(key);
+            if (memory == observer_seen_.end() || known == watched_facing_.end()
+                || known->second != watched) {
                 observer_seen_[key] = seen;
+                watched_facing_[key] = watched;
                 return;
             }
             if (memory->second != seen) {
@@ -1702,6 +1750,7 @@ namespace terila::world {
         std::unordered_map<std::uint64_t, PendingPower> pending_;
         std::unordered_map<std::uint64_t, std::int64_t> lamp_timer_;
         std::unordered_map<std::uint64_t, std::int32_t> observer_seen_;
+        std::unordered_map<std::uint64_t, int> watched_facing_;
         std::unordered_map<std::uint64_t, std::int64_t> pulse_until_;
         std::int64_t now_ = 0;
         mutable int probe_depth_ = 0;
