@@ -298,6 +298,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Redstone dust draws its connections the way the game does. It joins another wire in every
+  direction, a repeater only along its own line, an observer only behind its face, and the
+  sources that drive it - torches, levers, buttons, comparators and the redstone block. A
+  plain block is no connection: dust beside stone used to draw a line into it and now stops,
+  while a climb up the side of a block with wire on top still holds, and a solid block above
+  the dust stops that climb. Lamp, door and piston are not sources, so dust no longer runs a
+  line into them either, but they still take the power.
 - A piston now moves a slime or honey block together with the blocks that block holds, and
   a sticky piston pulls the same group back. Every sticky block on the moved run takes the
   runs that hold on to its sides with it, so a slime block carries a machine and a chain of

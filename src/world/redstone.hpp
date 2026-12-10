@@ -1351,25 +1351,67 @@ namespace terila::world {
             }
         }
 
-        // A wire runs along the four horizontal directions. A wire connects to another
-        // wire, to a full block (rising up its side when a wire sits on top of it) and to
-        // any component, which is what the game draws as a side connection.
+        // A block a wire may join sideways because it drives the wire: a torch, a lever, a
+        // button, a comparator or a redstone block, each in any direction.
+        bool wire_source(std::int32_t state) const {
+            switch (kind_of(state)) {
+            case Kind::Torch:
+            case Kind::WallTorch:
+            case Kind::Lever:
+            case Kind::Button:
+            case Kind::Comparator:
+            case Kind::RedstoneBlock:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // A wire joins another wire in every direction, a repeater only along its own line
+        // and an observer only behind its face, where it gives its pulse out. A plain block
+        // carries power but is not a connection: the game draws nothing toward it.
+        bool wire_joins(int dir, std::int32_t state) const {
+            switch (kind_of(state)) {
+            case Kind::Wire:
+                return true;
+            case Kind::Repeater: {
+                const int facing = facing_of(state, true);
+                return facing == dir || opposite_direction(facing) == dir;
+            }
+            case Kind::Observer: {
+                const auto it = states_.observer_facing.find(state);
+                return it != states_.observer_facing.end() && it->second == dir;
+            }
+            default:
+                return wire_source(state);
+            }
+        }
+
+        // A wire runs along the four horizontal directions. It joins a source or another
+        // wire, and it climbs the side of a full block when a wire sits on that block. A
+        // wire one level lower may also reach a block that is not full. A solid block above
+        // the wire stops the climb, as it does in the game.
         std::string wire_shape(const BlockPos& pos) const {
+            const BlockPos overhead{ pos.x, pos.y + 1, pos.z };
+            const bool can_rise = states_.solid.count(state_at(overhead)) == 0;
             const auto value = [&](int dir) -> const char* {
                 const BlockPos side = neighbour(pos, dir);
                 const std::int32_t state = state_at(side);
-                const Kind kind = kind_of(state);
-                if (kind == Kind::Wire) {
+                if (wire_joins(dir, state)) {
                     return "side";
                 }
-                if (states_.solid.count(state) != 0) {
+                const bool full = states_.solid.count(state) != 0;
+                if (can_rise && full) {
                     const BlockPos above{ side.x, side.y + 1, side.z };
-                    if (kind_of(state_at(above)) == Kind::Wire) {
-                        return "up";
-                    }
-                    return "side";
+                    return kind_of(state_at(above)) == Kind::Wire ? "up" : "none";
                 }
-                return kind != Kind::None ? "side" : "none";
+                if (!full) {
+                    const BlockPos below{ side.x, side.y - 1, side.z };
+                    if (kind_of(state_at(below)) == Kind::Wire) {
+                        return "side";
+                    }
+                }
+                return "none";
             };
 
             std::string key;
