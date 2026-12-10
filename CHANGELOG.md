@@ -308,6 +308,9 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A dimension change puts the player in the column he stands in. The centre chunk was
+  taken from a position cut towards zero, so a player at x = -0.5 was told to stream the
+  column at 0 and its neighbour on the other side of the border never arrived.
 - A column read back from the region writes its blocks into its own dimension. The load
   path called the overlay without a dimension, so every edited cell of a Nether or End
   column landed in the overworld overlay and the column it belonged to kept the generated
