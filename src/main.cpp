@@ -1077,6 +1077,7 @@ int main() {
         fill_placement(variants("minecraft:comparator"), states.comparator_place);
         fill_placement(variants("minecraft:piston"), states.piston_place);
         fill_placement(variants("minecraft:sticky_piston"), states.piston_place);
+        fill_placement(variants("minecraft:observer"), states.observer_place);
 
         const auto attach = [&states](const std::vector<terila::world::RedstoneVariant>& list) {
             for (const auto& [id, dir] : terila::world::build_attachment(list)) {

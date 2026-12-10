@@ -344,6 +344,7 @@ namespace {
         fill_placement(comparators, states.comparator_place);
         fill_placement(pistons, states.piston_place);
         fill_placement(sticky_pistons, states.piston_place);
+        fill_placement(observers, states.observer_place);
         return states;
     }
 
@@ -885,6 +886,37 @@ TEST(RedstoneTest, AnObserverPulsesOnAChangeAndPowersItsBack) {
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
     sim.settle();
     EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 0);
+}
+
+TEST(RedstoneTest, AnObserverPulsesOnAChangeInTheSameTickItArrived) {
+    Sim sim;
+    // A block placed in the same tick as the observer is still a change: the observer looks
+    // at the cell it faces when it arrives, not when it is first evaluated.
+    sim.set(0, 0, 0, observer_id(world::kDirEast, false));
+    sim.set(-1, 0, 0, Sim::wire(0));
+    sim.changed(0, 0, 0);
+    sim.set(1, 0, 0, kStone);
+    sim.changed(1, 0, 0);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
+    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 15);
+}
+
+TEST(RedstoneTest, AnObserverFacesTheWayThePlayerLooks) {
+    Sim sim;
+    // Looking south it watches the cell south of it, and a steep look picks a vertical face.
+    EXPECT_EQ(sim.redstone.placed_state(observer_id(world::kDirNorth, false),
+                  world::kDirUp, 0.0f, 0.0f),
+        observer_id(world::kDirSouth, false));
+    EXPECT_EQ(sim.redstone.placed_state(observer_id(world::kDirNorth, false),
+                  world::kDirUp, 90.0f, 0.0f),
+        observer_id(world::kDirWest, false));
+    EXPECT_EQ(sim.redstone.placed_state(observer_id(world::kDirNorth, false),
+                  world::kDirUp, 0.0f, 90.0f),
+        observer_id(world::kDirDown, false));
+    EXPECT_EQ(sim.redstone.placed_state(observer_id(world::kDirNorth, false),
+                  world::kDirUp, 0.0f, -90.0f),
+        observer_id(world::kDirUp, false));
 }
 
 TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {

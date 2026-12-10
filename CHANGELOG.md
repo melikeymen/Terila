@@ -298,6 +298,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- An observer placed in front of a cell keeps the direction the player looked and pulses on
+  the first change under its face. The state it was placed with kept the item's default
+  facing, so the next block update turned the eye to a fixed side, and its memory of the
+  watched cell was filled on the first evaluation rather than when it arrived, so a block
+  placed in that same tick was swallowed and only the break after it pulsed. Placement now
+  takes yaw and pitch into account, like the game's own observer, and the memory starts and
+  follows the face.
 - A redstone torch waits the game's two ticks. The delay is now counted from the block
   change the torch heard, not from the tick that evaluates it, so a repeater, a piston or
   any other component that writes in the middle of a tick no longer makes the torch answer

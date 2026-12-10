@@ -328,8 +328,9 @@ namespace terila::network {
             }
         }
 
-        // A diode, lever or button is placed facing the way it was clicked and looked at.
-        placed = redstone_.placed_state(placed, face, yaw_);
+        // A diode, lever, button or observer is placed facing the way it was clicked and
+        // looked at.
+        placed = redstone_.placed_state(placed, face, yaw_, pitch_);
         world_.set(target, placed, dimension_);
         // A placed sand is scheduled like any other block that might not stay up, and the
         // water around a placement checks whether it can flow into the new gap.
