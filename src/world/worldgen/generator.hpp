@@ -468,7 +468,7 @@ namespace terila::world::worldgen {
                             ++stone_above;
                             const int stone_below = y - next_ceiling + 1;
                             state = painted_at(wx, y, wz, col, stone_above, stone_below,
-                                water_height);
+                                water_height, false);
                         }
                         else if (kind == Substance::Water || kind == Substance::Lava) {
                             if (water_height == std::numeric_limits<int>::min()) {
@@ -1320,7 +1320,12 @@ namespace terila::world::worldgen {
         // The game fades stone into deepslate over the eight blocks above y=0, and that band is
         // the one place the material chain has to draw: every cell above it is stone and every
         // cell below it deepslate, so the rest of the deep filler needs no rule at all.
-        std::int32_t deep_filler(std::int32_t x, std::int32_t y, std::int32_t z) const {
+        // The vein store belongs to the chunk reads, not to the fill: the fill runs before the
+        // decoration of its own chunk and its answer must not depend on what an earlier pass
+        // left behind. A caller that streams a chunk or lights its halo passes false and pays
+        // no lock at all, which is the whole cost of the store per deep block.
+        std::int32_t deep_filler(std::int32_t x, std::int32_t y, std::int32_t z,
+            bool veins) const {
             // The nether and the end have no deepslate gradient: everything under the
             // surface is the dimension's own rock.
             if (kind_ != DimensionKind::Overworld) {
@@ -1328,19 +1333,22 @@ namespace terila::world::worldgen {
             }
             // A decorated chunk keeps the veins the pass drew, so a block read of it answers
             // with those before this filler's own stone and deepslate.
-            if (const std::int32_t vein = ores_.vein_at(x, y, z); vein != 0) {
-                return vein;
+            if (veins) {
+                if (const std::int32_t vein = ores_.vein_at(x, y, z); vein != 0) {
+                    return vein;
+                }
             }
             return y <= 0 ? blocks_.deepslate : blocks_.stone;
         }
 
         std::int32_t painted_at(std::int32_t x, std::int32_t y, std::int32_t z,
-            const Column& col, int stone_above, int stone_below, int water_height) const {
+            const Column& col, int stone_above, int stone_below, int water_height,
+            bool veins) const {
             // Deep under the surface the chain can only answer the deepslate gradient, which
             // is the y test below; skipping the chain there keeps a chunk affordable.
             if (y + kSurfaceWindow < col.preliminary && y > min_y_ + 5 &&
                 (y <= 0 || y >= kDeepslateFadeTop)) {
-                return deep_filler(x, y, z);
+                return deep_filler(x, y, z, veins);
             }
             MaterialContext context;
             context.x = x;
@@ -1361,7 +1369,7 @@ namespace terila::world::worldgen {
             }
             if (kind_ == DimensionKind::Overworld &&
                 (state == blocks_.stone || state == blocks_.deepslate)) {
-                state = ores_.replace_deep(x, y, z, state);
+                state = ores_.replace_deep(x, y, z, state, veins);
             }
             return state;
         }
@@ -1381,10 +1389,10 @@ namespace terila::world::worldgen {
                 state = fluid_at(x, y, z, col);
             }
             else if (y + kSurfaceWindow >= col.preliminary) {
-                state = painted_at(x, y, z, col, 1, 1, water_height_of(col));
+                state = painted_at(x, y, z, col, 1, 1, water_height_of(col), false);
             }
             else {
-                state = deep_filler(x, y, z);
+                state = deep_filler(x, y, z, false);
             }
             if (state == blocks_.air) {
                 state = plants_.apply(x, y, z, state,
@@ -1560,7 +1568,7 @@ namespace terila::world::worldgen {
             // whatever their depth is.
             const bool near_surface = y + kSurfaceWindow >= col.preliminary;
             if (!near_surface) {
-                return painted_at(x, y, z, col, 1, 1, water_height_of(col));
+                return painted_at(x, y, z, col, 1, 1, water_height_of(col), true);
             }
             int above = 0;
             while (above < kSurfaceWindow && y + above + 1 < world_top_ &&
@@ -1572,7 +1580,7 @@ namespace terila::world::worldgen {
                 density(x, y - below - 1, z) > 0.0) {
                 ++below;
             }
-            return painted_at(x, y, z, col, above + 1, below + 1, water_height_of(col));
+            return painted_at(x, y, z, col, above + 1, below + 1, water_height_of(col), true);
         }
 
         // The material rules compare a block against the first water block of the column:
