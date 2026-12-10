@@ -1,0 +1,448 @@
+# Worldgen — modular redesign plan
+
+Scope: `src/world/worldgen/` (~14k lines) plus its callers
+(`world_generator.hpp`, `chunk_jobs.cpp`, `column_build.cpp`,
+`connection_chunks.cpp`). Vanilla reference: server 26.4 decompiled
+(`mc/server/26.4/decompiled/net/minecraft/world/level/levelgen/`).
+
+This document is a design, not a diff. It inventories what exists, maps it
+onto vanilla's architecture, lists the parity and performance gaps, and
+proposes a modular target with migration phases.
+
+---
+
+## 1. Current architecture inventory
+
+### 1.1 Module map
+
+| Module | File(s) | Role |
+|---|---|---|
+| Orchestrator | `generator.hpp` (2098 ln) | Single `generate(cx,cz)` pass: grid → fill → carve → structures → ores → trees → plants → heightmaps → sections → light. Owns all thread-local caches. |
+| Data loading | `settings.hpp` | Reads `input/worldgen/*.json` + registry dumps; builds `DensityGraph`, `BiomeParameters` (climate), `MaterialRule` JSON, `Carvers`, aquifer fields, noise router. |
+| Density | `density/density.hpp` (972), `density/noise.hpp` (659) | `DfNode` tree compiled from `density_functions.json`; `EvalContext` with per-node cache slots, y_scale=0 column slots, interpolation lattices. `DfKind` already covers ~30 vanilla node kinds incl. `Beardifier`, `BlendDensity/Alpha/Offset`, `FindTopSurface`. |
+| Climate/biome | `density/climate.hpp` (392) | Multi-noise parameter list → `Climate.Sampler` equivalent; `nearest()` picks biome per 4×4 column. |
+| Aquifer | `aquifer.hpp` (420) | Fluid picker per cell from barrier/floodedness/spread/lava/exclusion/surface density fields; 8-cell neighbourhood search. |
+| Carver | `carver.hpp` (725) | Cave/canyon carvers from `carver.json`; produces a `CarvingMask` over a 17×17 chunk ring, applied into the block array. |
+| Surface rules | `surface/material.hpp` (504) | Material rule chain (`material_rule.json`/`material_condition.json`) evaluated per solid cell with depth-above/below + fluid height context. |
+| Ores | `surface/ores.hpp` (361), `feature/ore_decoration.hpp` (1410) | Ore veins + some decoration; biome-gated at quart resolution with a cell cache. |
+| Vegetation | `surface/vegetation.hpp` (282), `feature/vegetation_plan.hpp` (618), `feature/state_provider.hpp` (444) | Trees/cacti/ground cover from placed features; trunk/canopy placement. |
+| Structures | `structures/` (catalog 328, jigsaw 982, template 266, site 154, placement 109, writer 140, types/*) | Spread-grid structure sets; template-pool jigsaw + ruined portal + shipwreck; per-thread plan cache (256 slots). |
+| Chunk write-out | `chunk_sections.hpp` (140) | Packs the flat `blocks[]` array into paletted sections + biome container. |
+| GPU density | `gpu/density_plan.hpp` (315), `density_device.{hpp,cpp}` (913/458) | Optional device evaluation of the same `DfNode` tree; auto-benchmark picks faster backend once. |
+| Dimension | `dimension.hpp` (172) | Per-dimension noise preset/biome preset/min_y/height; overworld/nether/end stubs. |
+
+### 1.2 Data flow today
+
+```
+input/worldgen/*.json + registries/dump/**   (filesystem, embed fallback)
+        │
+        ▼
+Settings::load ──► DensityGraph ──► gpu::DensityPlan (optional device)
+                ──► BiomeParameters (climate)
+                ──► MaterialRule JSON ──► surface::Material
+                ──► Carvers, AquiferFunctions
+        │
+        ▼  per chunk, on a worker thread (chunk_jobs / connection_chunks)
+Generator::generate(cx, cz)
+  1. thread_context().begin_chunk + chunk_field → DensityGrid (4×8×4 cells)
+  2. per column (256): Column (height/biome/climate) + aquifer substance[]
+  3. top-down fill: painted_at() material rules → blocks[] flat array
+  4. carve_into(): 17×17 carver ring → CarvingMask → rewrite cells
+  5. structures_.apply(): spread-grid sites → plans → write blocks
+  6. ores_.decorate(): veins with quart-biome gating
+  7. trees/cacti over 20×20 margin; ground cover inside chunk
+  8. heightmaps (SIMD row scan) → write_sections() → LightEngine::compute
+```
+
+### 1.3 Threading model
+
+- `generate()` is `const`, called from chunk worker threads
+  (`chunk_jobs.cpp:96`, `column_build.cpp:65`, `connection_chunks.cpp`).
+- All mutable state is `thread_local`: `EvalContext`, `ColumnCache`,
+  `GridCache`, `MaskSlots`, `BiomeCellCache`, `PlanCache`, block-sample cache.
+- Caches are keyed by `world_id_` (per-Generator instance) — a second
+  dimension on the same thread cannot read the first's columns.
+- `GenerationScope` marks the 3×3 chunk ring "in flight" so margin reads
+  (structures, trees, light halo) pay a full grid only when needed.
+
+---
+
+## 2. Vanilla 26.4 reference architecture
+
+### 2.1 Pipeline (ChunkStatus chain)
+
+```
+EMPTY → STRUCTURE_STARTS → STRUCTURE_REFERENCES → NOISE_BIOMES → BIOMES
+      → TERRAIN → FEATURES → INITIALIZE_LIGHT → LIGHT → SPAWN → FULL
+```
+
+26.4 folded carvers and surface rules **into TERRAIN** (no separate
+SURFACE/CARVERS statuses any more). Each status is an async stage with its
+own `CompletableFuture`; terila collapses this into one synchronous pass —
+a valid simplification for a single-threaded-per-chunk worker model, but
+the *ordering guarantees* must be preserved.
+
+### 2.2 Key classes and what they own
+
+| Vanilla class | Responsibility | Terila counterpart |
+|---|---|---|
+| `NoiseBasedChunkGenerator` | Owns `Holder<NoiseGeneratorSettings>`; `buildTerrain()` = carving mask → `ChunkTerrainBuilder.fillChunk`; `createStructures` at STRUCTURE_STARTS; `applyBiomeDecoration` at FEATURES | `Generator::generate` (all stages inline) |
+| `RandomState` | All samplers compiled once per world: `DensitySamplerSet`, `MaterialSystem`, `Climate.Sampler` source, aquifer config, carvers, `verticalAnchors` | `Settings` + `DensityGraph` + `surface::Material` |
+| `NoiseChunk` | Per-chunk wrapper: `DensityVolume` + aquifer + `prepareColumn()` (interpolates density → per-y block kind: air/solid/fluid + ceiling distances + fluid update flags) | `DensityGrid` + `Column` + fill loop in `generate()` |
+| `DensityVolume`/`DensityBuffer` | 3-D lattice of density cells; block→cell interpolation inside `NoiseChunk` | `DensityGrid` (same 4×8×4 idea) |
+| `DensityFunction` tree | `densityfunction/` package: compiled node types, `CacheId` memoization, `CachingDensitySampler`, `DensityBufferPool` arenas | `DfNode`/`DfKind`/`EvalContext` (already covers most kinds) |
+| `ChunkTerrainBuilder` | Per-column top-down walk; `MaterialRuleContext` (depth above/below solid, fluid height, surface gradient); `RuleEvaluator.tryApply` per block; carved cells re-asked to `aquifer.computeSubstance`; `SurfaceExtensions` (eroded badlands, frozen ocean) | fill loop + `painted_at` + `aquifer.substance` (no surface extensions, no gradient context) |
+| `WorldCarver` | `carver/`: `CaveWorldCarver`, `CanyonWorldCarver`; `CarvingMask` over 17×17 ring, `isStartChunk` seeded per chunk | `carver.hpp` (same ring approach) |
+| `Aquifer` | `Aquifer.FluidPicker` (lava below min(-54,sea), sea fluid, air) + `Aquifer.Config` noise fields; grid-cell nearest-search | `aquifer.hpp` (equivalent) |
+| `BiomeSource`/`Climate.Sampler` | `biomeSource.createResolver(climateSampler)` → `NoiseBiomeResolver`; quart-resolution biome for features | `climate.hpp` + `biome_at`/`biome_name_at` |
+| `MaterialRule` | `material/` compiled rule tree (vanilla JSON → `BlockRule`/`ConditionRule` graph) | `surface/material.hpp` interprets the same JSON |
+| `GenerationStep.Decoration` | Ordered feature steps: `RAW_GENERATION? → underground_ores → underground_decoration → fluid_springs → vegetal_decoration → top_layer_modification` (see `GenerationStep.java`) | hardcoded order: ores → trees → plants |
+| `StructureManager`/`StructureStart` | Starts computed at STRUCTURE_STARTS (positions only); `placeInChunk` writes pieces later; `Beardifier` feeds structure influence into density **before** terrain | `structures/` writes directly into `blocks[]` after fill — no starts/pieces split, no beardifier |
+| `Heightmap` | `WORLD_SURFACE_WG`, `OCEAN_FLOOR_WG`, `MOTION_BLOCKING*` | 3 heightmap types written, same bit-packing |
+| `Blender`/`RetroGen` | Old-chunk-border blending + regeneration of pre-1.18 chunks | absent (fine — new world only) |
+| `NoiseSpawnFinder` | Spawn position search over `spawnTarget` list | spawn search exists elsewhere (`surface_height` users) |
+
+### 2.3 What vanilla does that terila does not (or approximates)
+
+1. **Beardifier** — structures modify the density field *before* terrain
+   fills, so terrain conforms to structure bounds instead of structures
+   being stamped on top. Terila documents this as a deliberate
+   simplification; it is the single biggest visual-parity gap (structure
+   floors float/sink relative to vanilla).
+2. **Structure starts vs pieces** — vanilla computes start positions early
+   (needed by beardifier + structure references for features like
+   mineshafts' supports), then places pieces after terrain. Terila fuses
+   both into one post-fill pass — simpler, but means (a) no beardifier
+   input, (b) feature ordering can't see "inside structure X" cheaply.
+3. **GenerationStep ordering** — vanilla runs features in a fixed
+   registry-driven order per biome (`BiomeGenerationSettings`), not a
+   hardcoded ores→trees→plants sequence. Terila's order is a subset but
+   the *framework* for arbitrary placed features doesn't exist.
+4. **SurfaceExtensions** — eroded badlands columns and frozen-ocean ice
+   shelves are post-fill column rewrites driven by biome. Absent.
+5. **MaterialRuleContext.surfaceGradient** — rules can read the terrain
+   gradient (used by some vanilla rules). Terila's context has depth +
+   fluid height only.
+6. **Carver biome region** — vanilla computes carver sets from the biome
+   resolver over the 17×17 ring with proper quart resolution; terila
+   approximates (verify `carver.hpp` biome lookup resolution).
+7. **`possibleBiomes` pruning** — vanilla passes the chunk's biome set into
+   material rules so rules can early-out; terila evaluates every rule.
+8. **Fluid post-processing flags** — `markPosForPostProcessing` for water/
+   lava updates; terila writes fluids directly (check whether neighbors
+   get scheduled — likely a gap for waterfalls/lavafalls at chunk edges).
+9. **Spawn finder** — `spawnTarget` list drives world spawn; terila uses
+   its own spawn logic (verify parity for "world spawn must be on land").
+10. **RetroGen/blending** — irrelevant for fresh worlds; keep documented.
+
+---
+
+## 3. Gap analysis → issue mapping
+
+| # | Gap | Vanilla source | Terila location |
+|---|---|---|---|
+| G1 | 26.4 worldgen data mismatch (17 failing tests: "block 89", "no land") | `noise_settings.json`/`density_functions.json` 26.4 schema | `settings.hpp`, `density/` |
+| G2 | No beardifier → structures don't shape terrain | `Beardifier.java`, `DensityFunction` `Beardifier` node | `structures/`, `density/` |
+| G3 | Structure start/piece split missing | `StructureManager`, `StructureStart.placeInChunk` | `structures/structures.hpp` |
+| G4 | Feature framework = hardcoded passes | `GenerationStep`, `BiomeGenerationSettings` | `feature/`, `surface/ores.hpp` |
+| G5 | Surface extensions absent | `SurfaceExtensions.java` | `surface/` |
+| G6 | Material context lacks gradient + possibleBiomes | `MaterialRuleContext` | `surface/material.hpp` |
+| G7 | Carver biome resolution | `getBiomeGenerationSettingsForCarver` | `carver.hpp` |
+| G8 | Fluid neighbor updates at carve/feature boundaries | `markPosForPostProcessing` | `generator.hpp` fill/carve |
+| G9 | Nether/End are stubs (noise preset loads but features/carvers/structures overworld-only) | per-dimension `NoiseGeneratorSettings` | `dimension.hpp`, `generator.hpp:181` |
+| G10 | `blocks[]` flat array = 384×256×4 B ≈ 393 KB transient per chunk + double writes | vanilla writes sections directly | `generator.hpp:345` |
+
+---
+
+## 4. Target modular architecture
+
+Design constraint: **keep the single-pass synchronous `generate()`** —
+terila's worker model doesn't need vanilla's 12-status async pipeline, and
+collapsing it would be a regression. What we modularize is *inside* the
+pass: each stage becomes a named module with a narrow interface, owned
+state, and a testable contract.
+
+### 4.1 Module layout (target)
+
+```
+src/world/worldgen/
+  core/
+    types.hpp          BlockPos-equivalent, Substance, DimensionKind (move from misc)
+    worldgen_id.hpp    world_id_/cache_salt helpers (today scattered)
+  data/
+    settings.hpp       (existing) JSON → typed config, NO evaluation logic
+    registry_bridge.hpp block/biome/state resolvers, tags
+  density/
+    graph.hpp          DfNode/DfKind/DensityGraph (existing density.hpp split)
+    compiler.hpp       JSON → DfNode (today inside DensityGraph::load)
+    eval.hpp           EvalContext, sample_density, caches
+    interpolate.hpp    DensityGrid + column prep (extract from generator)
+    gpu/               (existing) plan + device
+  climate/
+    sampler.hpp        Climate.Sampler equivalent (from density/climate.hpp)
+    biome_source.hpp   parameter list → biome resolver, quart resolution
+  aquifer/
+    aquifer.hpp        (existing, keep)
+  carver/
+    carver.hpp         (existing) + mask type
+  terrain/
+    material.hpp       surface rules → move surface/material.hpp
+    column_fill.hpp    NEW: the top-down fill walk (today inline in generate)
+    surface_ext.hpp    NEW: eroded badlands / frozen ocean extensions
+  features/
+    step.hpp           GenerationStep ordering + per-biome feature lists
+    ore_decoration.hpp (existing)
+    vegetation_*.hpp   (existing)
+    feature_base.hpp   NEW: common Feature interface (place(ctx, rng, pos))
+  structures/
+    (existing subtree) + starts.hpp (start/piece split if beardifier lands)
+  pipeline/
+    chunk_pass.hpp     NEW: orchestrates stages over a ChunkBuilder buffer
+    chunk_builder.hpp  NEW: owns blocks[]/sections, put/put_if_air, masks
+    heightmap.hpp      extract heightmap packer
+    light.hpp          adapter to LightEngine
+```
+
+### 4.2 Stage contract (the pipeline)
+
+```
+Chunk generate(cx, cz):
+  1. DATA      settings/density/climate/material/carvers already loaded at init
+  2. GRID      density field for chunk (+margin policy via GenerationScope)
+  3. COLUMN    per-column prep: height, biome, climate, aquifer substance[]
+  4. FILL      material rules top-down → ChunkBuilder (replaces blocks[])
+  5. CARVE     carver ring mask → re-ask aquifer for carved cells
+  6. STRUCT    structure starts→pieces (or fused apply, see G3 decision)
+  7. FEATURES  GenerationStep-ordered decoration (ores→vegetation→…)
+  8. HEIGHTMAP pack heightmaps
+  9. SECTIONS  paletted section write-out
+ 10. LIGHT     halo sample + LightEngine::compute
+```
+
+Each stage: `void run(PassContext&)` where `PassContext` carries
+`{cx, cz, builder, caches, rng}` — no stage reaches into another's
+internals. `ChunkBuilder` replaces the raw `blocks[]` + `put`/`put_if_air`
+lambdas and becomes the single write surface (also usable by structures
+and features without lambda plumbing).
+
+### 4.3 Key interface decisions
+
+- **`ChunkBuilder`** (new): owns the flat block array *or* writes sections
+  directly (see P4). Exposes `set(x,y,z,state)`, `set_if_air`, `get`,
+  `mark_fluid_update(x,y,z)` (G8). Sections/heightmaps read from it.
+- **`BiomeResolver`** (new, thin): unified `biome_at_block(x,y,z)` /
+  `biome_at_column(x,z)` / `biome_at_quart(...)` so features, carvers,
+  ores and structures stop each re-implementing climate lookups (today:
+  `biome_at`, `biome_name_at`, `biome_cell_name_at`, ores' own cell cache,
+  structures' `biome_of` callback — five variants).
+- **`Feature` interface** (new): `virtual void place(PassContext&, BlockPos, WorldgenRandom&)`.
+  Existing ore/vegetation passes adapt; new vanilla feature types
+  (lakes, disks, geodes, monsters rooms…) become drop-in files under
+  `features/types/` — this is what "modular" means concretely.
+- **`StructureStage`** split (only if G2/G3 scheduled): `starts` pass
+  computes `StructureStart`s into a per-world map *before* FILL (feeds
+  beardifier); `pieces` pass writes after CARVE. If beardifier is deferred,
+  keep fused apply but move it behind the same `StructureStage` interface
+  so the split is a local change later.
+- **Caches stay thread-local but get namespaced**: today they're ad-hoc
+  members of `Generator`; move to `PassContext::caches` with explicit
+  `begin_chunk()`/`end_chunk()` so stages can't accidentally share stale
+  state (the `world_id_` salt pattern already exists — formalize it).
+
+---
+
+## 5. Performance plan
+
+Budgets measured via existing `TERILA_WORLDGEN_TIME` marks
+(grid/fill/carve/structures/ores/trees/plants/heightmaps/sections/light).
+Baseline first: run the bench on a fixed seed set, record per-stage ms.
+
+### 5.1 Algorithmic wins (ordered by expected impact)
+
+1. **Density evaluation is the dominant cost.** Already mitigated by:
+   `EvalContext` column slots (y_scale=0), cache slots, interpolation
+   lattices, `DensityGrid` per chunk, GPU device path. Remaining:
+   - **P1 — node-level compile to a flat instruction list.** The `DfNode`
+     tree is pointer-chased per sample; a linearized `vector<Op>` with
+     indices (like vanilla's `DensityFunctionCompiler` output) improves
+     I-cache and enables SIMD/batching. Do after correctness is stable.
+   - **P2 — GPU path coverage.** `gpu::DensityPlan` already mirrors the
+     tree; extend device coverage to interpolated nodes if benchmarks
+     justify (currently CPU fallback per-node?). Verify which `DfKind`s
+     the device supports vs rejects (`plan->unsupported`).
+   - **P3 — column-top memoization across stages.** `surface_height()`
+     already caches `Column`; structures call it per piece column —
+     ensure the cache key covers the margin ring (it does via
+     `cached_column`), and audit that trees/plants/light reuse the same
+     `Column` rather than recomputing (they do — verify no stray
+     `climate_sample` calls outside `column()`).
+2. **Fill loop (256 columns × ~384 y).** Currently per-y: aquifer
+   `substance()` + `painted_at()` rule eval + ceiling tracking.
+   - **P4 — write sections directly, skip `blocks[]`.** 393 KB alloc +
+     two full passes (fill writes array, `write_sections` re-reads it).
+     Writing into `LevelChunkSection` paletted containers directly saves
+     ~30–50% of fill+section time and one full memory sweep. Requires
+     `ChunkBuilder` abstraction first (4.3). Risk: biome container needs
+     quart-biome per column — already have `climate_columns[16]`.
+   - **P5 — SIMD the substance/solid classification.** The per-column
+     `matter[]`/`solid[]` byte arrays are built then re-scanned top-down;
+     fuse classification into the fill walk or vectorize the scan
+     (pattern already used in heightmap stage via `simd::`).
+   - **P6 — material rule early-out.** Vanilla's `possibleBiomes` lets
+     rules skip whole branches; port `BiomeResolver::possible_set` and
+     short-circuit rule chains whose biome condition can't match (G6).
+3. **Carver ring.** 17×17 = 289 chunk positions evaluated per chunk, each
+   `isStartChunk` + possible carve. Already mask-slot recycled.
+   - **P7 — carver result cache.** Cave noise is chunk-position-seeded;
+     neighbouring chunks recompute overlapping carver cells. A small
+     per-thread ring of carved masks (like `MaskSlots`, bigger) or
+     spatial hash of "carver active in this cell" avoids recomputation.
+     Measure first — carver may already be cheap vs density.
+4. **Structures.** `scan_sites` walks 5×5 spread cells × N structure
+   types; each candidate calls `surface()` + `biome_of` (column lookups).
+   - **P8 — site-level spatial prune.** Already does `reach_chunks()`
+     check *after* computing ground/biome — reorder: check reach before
+     `SiteQuery` construction (the code comment says reach is checked
+     first via `in_reach` — verify `query.ground` isn't computed for
+     out-of-reach sites; if it is, that's a free win).
+   - **P9 — plan cache is per-thread 256 slots** — fine; if jigsaw count
+     grows, key by (set,chunk) not type pointer (pointer is stable per
+     init, OK).
+5. **Ores.** `ore_decoration.hpp` is 1410 lines — the biggest feature
+   file. Biome gating already cell-cached.
+   - **P10 — vein attempt batching.** If it iterates per-feature per-chunk
+     with RNG, batch attempts per chunk region (vanilla `FeatureCountTracker`
+     equivalent) to avoid re-seeding per feature.
+6. **Trees/plants.** 20×20 margin column loop for canopies.
+   - **P11 — vegetation plan precompute.** `VegetationPlan` already reads
+     placed features; ensure species/trunk RNG is `WorldgenRandom`
+     positional (per-column seed) not sequential — sequential RNG makes
+     chunk borders inconsistent (a tree decided by neighbour order).
+     **Verify this — it's a correctness issue if wrong.**
+7. **Heightmaps + light.** Heightmap SIMD done. Light halo = 2116 column
+   tops + `LightEngine::compute` — the biggest single-chunk tail cost
+   after density.
+   - **P12 — light engine incremental updates.** Currently full recompute
+     per chunk; neighbour chunks' edits force relight anyway. Consider
+     section-level dirty tracking (probably out of scope — measure first).
+8. **Allocation hygiene.** `blocks[]` (P4), `solid/matter` arrays,
+   `climate_columns`, per-call `std::string` biome names in ore gating
+   (`biome_cell_name_at` returns `const std::string*` — already avoids
+   alloc), `variant_key`-style string keys in structures' `by_shape`-like
+   tables. Sweep for per-chunk heap churn with a quick profiler pass.
+
+### 5.2 Memory
+
+- `ColumnCache`, `GridCache`, `MaskSlots`, `BiomeCellCache`, `PlanCache`,
+  `block_cache_` are all fixed-size thread_local — good. Audit slot
+  counts vs working set (PlanCache 256, BiomeCellCache ?, MaskSlots ?).
+- `DensityGraph` node tree shared via `shared_ptr` — fine.
+- If `blocks[]` stays (P4 deferred): reuse a thread_local buffer instead
+  of per-chunk `std::vector` alloc (393 KB × chunks-in-flight).
+
+### 5.3 Measurement
+
+- `tools/worldgen_dump.cpp` exists — extend or add `tools/worldgen_bench.cpp`
+  generating N chunks per stage-timed run on fixed seeds; store baseline
+  JSON like `bench_hot_loops` does.
+- Add `TERILA_WORLDGEN_PROFILE=stage` env already half-exists
+  (`TERILA_WORLDGEN_TIME`) — keep, maybe add per-stage cumulative counters.
+
+---
+
+## 6. Correctness/parity checklist (dikkat edilecek kısımlar)
+
+Ordered roughly by risk-of-silent-divergence:
+
+1. **G1 first** — the 17 failing tests mean current output is *wrong*, not
+   just different. Fix data/schema mismatches before any refactor:
+   diff 26.3 vs 26.4 `noise_settings.json`/`density_functions.json`
+   schemas; check `material_rule`/`carver`/`biome_parameters` for renamed
+   fields; verify block-state ids in `block_state_provider`/features map
+   to the 26.4 registry order (the "block 89" symptom smells like a
+   state-id off-by-N, not a noise bug).
+2. **Determinism** — every stage must be a pure function of
+   (seed, chunk pos, data). Any `unordered_map` iteration feeding output
+   (structure plan pieces order, feature order) is a portability bug.
+   Audit `structures/jigsaw.hpp` pool selection order.
+3. **Border consistency** — chunk (x,z) generated alone vs as neighbour
+   must produce identical blocks in the overlap. Carver ring, tree
+   margin, structure reach, light halo all exist for this; any new
+   feature must declare its margin requirement explicitly
+   (`Feature::margin_chunks()`).
+4. **Quart vs block biome resolution** — vanilla features test biome at
+   quart (4-block) resolution; terila mixes column-biome (surface) and
+   cell-biome (ores). Pick one rule per feature type and document it.
+5. **RNG streams** — vanilla uses `PositionalRandomFactory` per
+   feature/structure; terila `java_random`/`WorldgenRandom` — verify each
+   pass seeds independently of iteration order (see P11).
+6. **Y-bounds** — `min_y`/`world_top` clamps differ per dimension; the
+   Nether is 256 tall around a 128 field. Any refactor must keep
+   `NoiseSettings.clampToHeightAccessor` semantics (vanilla clamps
+   settings to the accessor, terila hardcodes per-dimension).
+7. **Fluid updates** — carved/floating water must schedule neighbour
+   updates or clients see stale flow (G8). Decide: `ChunkBuilder::
+   mark_fluid_update` → connection-level fluid `block_changed`.
+8. **Structure/feature ordering vs vanilla** — ores before vegetation
+   before top-layer; if we adopt `GenerationStep` order, lock it to the
+   biome's `BiomeGenerationSettings` order from data, not a constant.
+9. **Embed path** — `input/` reads fall back to embedded table; any new
+   JSON file must be added to the embed manifest or embed builds break
+   silently (check `tools/embed_input.cpp` glob covers new paths).
+10. **Version gating** — 26.3 vs 26.4 worldgen data differs; keep
+    `TERILA_MC_TARGET` selection working (`input/${target}`) and don't
+    hardcode 26.4 schema assumptions in the loader (G1 may be exactly
+    this).
+
+---
+
+## 7. Migration phases
+
+**Phase 0 — Stabilize (do first)**
+- Diagnose + fix G1 (26.4 data mismatch) — unblocks everything.
+- Add `worldgen_bench` baseline.
+
+**Phase 1 — Modularize without behaviour change**
+- Extract `ChunkBuilder` (4.3), `BiomeResolver`, `PassContext`.
+- Move fill walk → `terrain/column_fill.hpp`; heightmap packer →
+  `pipeline/heightmap.hpp`; light adapter → `pipeline/light.hpp`.
+- Split `density.hpp` → `graph/compiler/eval`. Pure code motion; all
+  existing tests must pass unchanged.
+
+**Phase 2 — Vanilla parity features**
+- G6 material context (gradient, possibleBiomes), G7 carver biome
+  resolution, G8 fluid updates.
+- G4 `GenerationStep` framework + migrate ores/vegetation onto `Feature`.
+- Surface extensions (G5) if badlands/frozen-ocean visible issues.
+
+**Phase 3 — Structures depth**
+- Decide G2/G3: implement start/piece split + beardifier (big win for
+  structure-terrain blending) OR keep fused apply documented.
+- Expand structure type coverage via `features/`+`structures/types/`
+  pattern (mineshaft, stronghold, ocean monuments are the high-value
+  missing ones).
+
+**Phase 4 — Performance**
+- P4 direct section writes, P5 SIMD substance scan, P1 density
+  linearization (only if bench shows >20% in density), P7 carver cache,
+  P10/P11 RNG audit fixes.
+- Re-bench; keep per-stage regression <10%.
+
+**Phase 5 — Dimensions**
+- G9: Nether/End feature+structure+carver parity (they share the
+  pipeline once modular; mostly data + gating work).
+
+---
+
+## 8. What NOT to do
+
+- Don't adopt vanilla's 12-status async pipeline — worker-per-chunk is
+  fine and simpler; keep stages synchronous inside `generate()`.
+- Don't rewrite the density evaluator before G1 is fixed — the bug may
+  be data, and a refactor would obscure it.
+- Don't add structure blending/beardifier until start/piece split exists
+  (beardifier needs starts before terrain — ordering matters).
+- Don't gold-plate feature coverage: implement `Feature` interface +
+  the 3–4 highest-value types, not all ~60 vanilla features.
+- Don't break `TERILA_WORLDGEN_TIME` instrumentation — it's the only
+  per-stage visibility we have.
