@@ -40,7 +40,7 @@ namespace terila::entity {
         std::int32_t spawn(std::int32_t item_id, std::int32_t count, double x, double y,
             double z, double ground_y) {
             ItemDrop drop;
-            drop.id = next_id_++;
+            drop.id = next_entity_id();
             drop.item_id = item_id;
             drop.count = count;
             drop.x = x;
@@ -137,7 +137,7 @@ namespace terila::entity {
 
         std::vector<ItemDrop> drops_;
         std::uint32_t rng_state_ = 0x51ED270Bu;
-        std::int32_t next_id_ = 5000;
+
     };
 
 } // namespace terila::entity

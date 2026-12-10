@@ -8,6 +8,7 @@
 // this file.
 
 #include "entity/difficulty.hpp"
+#include "entity/entity_ids.hpp"
 #include "entity/mob_ai.hpp"
 #include "entity/mob_data.hpp"
 #include "entity/villager.hpp"
@@ -186,7 +187,7 @@ namespace terila::entity {
 
             Mob mob;
             mob.spec = spec;
-            mob.id = next_id_++;
+            mob.id = next_entity_id();
             mob.type_name = std::string(spec->id);
             mob.kind = spec->category;
             mob.undead = is_undead(mob.type_name);
@@ -1346,7 +1347,6 @@ namespace terila::entity {
         double roam_radius_ = 0.0;
         const std::unordered_map<std::string, std::int32_t>* type_ids_ = nullptr;
         std::uint32_t rng_state_ = 0x9E3779B9u;
-        std::int32_t next_id_ = 1;
     };
 
 } // namespace terila::entity
