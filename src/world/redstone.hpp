@@ -73,6 +73,14 @@ namespace terila::world {
         return -1;
     }
 
+    // Where an entity stands. A pressure plate is the one component that reads the world's
+    // entities, so the caller hands their positions in with every tick.
+    struct EntityPos {
+        double x = 0.0;
+        double y = 0.0;
+        double z = 0.0;
+    };
+
     // One variant of a block as the registry lists it. The builders below only look at
     // ids and properties, so the loader stays in charge of where they come from.
     struct RedstoneVariant {
@@ -158,6 +166,31 @@ namespace terila::world {
         }
     };
 
+    // A weighted plate's states belong to one block, so a level can be written without
+    // leaving that block: every state keeps the state of the same block at each of the
+    // sixteen loads. Two plate blocks must not share a table, or a gold plate would take an
+    // iron one's state.
+    struct RedstonePlateLevels {
+        std::unordered_map<std::int32_t, int> power;
+        std::unordered_map<std::int32_t, std::array<std::int32_t, 16>> levels;
+
+        int power_of(std::int32_t state) const {
+            const auto it = power.find(state);
+            return it == power.end() ? 0 : it->second;
+        }
+        std::int32_t with_power(std::int32_t state, int level) const {
+            if (level < 0 || level >= 16) {
+                return -1;
+            }
+            const auto it = levels.find(state);
+            return it == levels.end() ? -1 : it->second[static_cast<std::size_t>(level)];
+        }
+        void merge(RedstonePlateLevels other) {
+            power.insert(other.power.begin(), other.power.end());
+            levels.insert(other.levels.begin(), other.levels.end());
+        }
+    };
+
     inline std::string key_without(const RedstoneVariant& variant, std::string_view skip) {
         std::string key;
         for (const auto& [name, value] : variant.properties) {
@@ -228,6 +261,37 @@ namespace terila::world {
             }
             out.to_subtract[state] = other->second;
             out.to_compare[other->second] = state;
+        }
+        return out;
+    }
+
+    inline RedstonePlateLevels build_plate_levels(
+        const std::vector<RedstoneVariant>& variants) {
+        RedstonePlateLevels out;
+        std::unordered_map<std::string, std::array<std::int32_t, 16>> by_key;
+        std::unordered_map<std::int32_t, std::string> keys;
+        for (const auto& variant : variants) {
+            const auto it = variant.properties.find("power");
+            if (it == variant.properties.end()) {
+                continue;
+            }
+            int level = 0;
+            try {
+                level = std::stoi(it->second);
+            }
+            catch (...) {
+                continue;
+            }
+            if (level < 0 || level >= 16) {
+                continue;
+            }
+            out.power[variant.id] = level;
+            const std::string key = key_without(variant, "power");
+            by_key[key][static_cast<std::size_t>(level)] = variant.id;
+            keys[variant.id] = key;
+        }
+        for (const auto& [state, key] : keys) {
+            out.levels[state] = by_key[key];
         }
         return out;
     }
@@ -462,6 +526,11 @@ namespace terila::world {
         RedstoneSwitch observer_powered;
         std::unordered_map<std::int32_t, int> observer_facing;
         std::unordered_map<std::string, std::int32_t> observer_place;
+        // A plain plate is on or off; a weighted one carries the level its load earns.
+        RedstoneSwitch plate;
+        RedstonePlateLevels weighted_plate;
+        // The load a weighted plate caps at: fifteen for gold, a hundred and fifty for iron.
+        std::unordered_map<std::int32_t, int> plate_max;
         RedstoneModes comparator_mode;
         RedstoneDelays repeater_delays;
         std::unordered_map<std::int32_t, int> repeater_facing;
@@ -545,6 +614,8 @@ namespace terila::world {
         static constexpr int kLampDelay = 4;
         static constexpr int kObserverPulse = 2;
         static constexpr int kPistonLimit = 12;
+        static constexpr int kPlateHold = 20;
+        static constexpr int kWeightedPlateHold = 10;
 
         using StateAt = std::function<std::int32_t(const BlockPos&)>;
         using ChangeSink = std::function<void(const BlockPos&, std::int32_t)>;
@@ -720,8 +791,9 @@ namespace terila::world {
         // Every component the queue still holds is given its turn, and anything a change
         // wakes up with no delay is handled in the same tick; that is what makes wire look
         // instant while a repeater and a torch keep their own tick counts.
-        void tick() {
+        void tick(const std::vector<EntityPos>& entities = {}) {
             ++now_;
+            press_plates(entities);
             std::size_t steps = 0;
             while (steps++ < kMaxStepsPerTick) {
                 bool due = false;
@@ -768,7 +840,9 @@ namespace terila::world {
             Gate,
             Piston,
             Observer,
-            RedstoneBlock
+            RedstoneBlock,
+            Plate,
+            WeightedPlate
         };
 
         struct Job {
@@ -838,6 +912,10 @@ namespace terila::world {
             if (states_.redstone_block >= 0) {
                 kind_lut_.try_emplace(states_.redstone_block, Kind::RedstoneBlock);
             }
+            absorb(states_.plate, Kind::Plate);
+            for (const auto& [state, level] : states_.weighted_plate.power) {
+                kind_lut_.try_emplace(state, Kind::WeightedPlate);
+            }
         }
 
         Kind kind_of(std::int32_t state) const {
@@ -875,6 +953,9 @@ namespace terila::world {
                 return neighbour(pos, facing_of(state, true));
             case Kind::Comparator:
                 return neighbour(pos, facing_of(state, false));
+            case Kind::Plate:
+            case Kind::WeightedPlate:
+                return neighbour(pos, kDirDown);
             default:
                 return pos;
             }
@@ -912,6 +993,10 @@ namespace terila::world {
             }
             case Kind::RedstoneBlock:
                 return 15;
+            case Kind::Plate:
+                return states_.plate.is_on(state) ? 15 : 0;
+            case Kind::WeightedPlate:
+                return states_.weighted_plate.power_of(state);
             default:
                 return 0;
             }
@@ -921,6 +1006,19 @@ namespace terila::world {
         // mechanisms touching it. A torch powers the block above it, a lever the block it
         // hangs on and a diode the block it faces.
         int strong_power_at(const BlockPos& pos) const {
+            // A plate powers the block it stands on, so the block asks the cell above it.
+            const BlockPos above{ pos.x, pos.y + 1, pos.z };
+            const std::int32_t over = state_at(above);
+            if (kind_of(over) == Kind::Plate && states_.plate.is_on(over)) {
+                return 15;
+            }
+            if (kind_of(over) == Kind::WeightedPlate) {
+                const int carried = states_.weighted_plate.power_of(over);
+                if (carried > 0) {
+                    return carried;
+                }
+            }
+
             const BlockPos below{ pos.x, pos.y - 1, pos.z };
             const std::int32_t under = state_at(below);
             if (kind_of(under) == Kind::Torch && states_.torch.is_on(under)) {
@@ -1003,6 +1101,8 @@ namespace terila::world {
             case Kind::Comparator:
             case Kind::Observer:
             case Kind::RedstoneBlock:
+            case Kind::Plate:
+            case Kind::WeightedPlate:
                 return source_signal(pos, toward);
             default:
                 return strong_power_at(pos);
@@ -1333,6 +1433,89 @@ namespace terila::world {
             write_block(pos, states_.observer_powered.turned_off(state));
         }
 
+        // What a plate reads from the cells under the given entities: nothing, at least one
+        // body, or for a weighted one a level that grows with the load up to its cap.
+        int plate_signal(std::int32_t state, int load) const {
+            if (load <= 0) {
+                return 0;
+            }
+            const auto it = states_.plate_max.find(state);
+            if (it == states_.plate_max.end()) {
+                return 15;
+            }
+            const int weight = it->second <= 0 ? 15 : it->second;
+            const int capped = load < weight ? load : weight;
+            return (capped * 15 + weight - 1) / weight;
+        }
+
+        std::int32_t plate_pressed(std::int32_t state, int signal) const {
+            if (kind_of(state) == Kind::WeightedPlate) {
+                return states_.weighted_plate.with_power(state, signal);
+            }
+            return signal > 0 ? states_.plate.turned_on(state)
+                : states_.plate.turned_off(state);
+        }
+
+        // Every cell an entity stands in that holds a plate is looked at, and a plate that
+        // lost its last body is looked at once more so it can start its hold. A plate keeps
+        // its signal for its own hold after the load leaves, as the game's plates do.
+        void press_plates(const std::vector<EntityPos>& entities) {
+            std::unordered_map<std::uint64_t, BlockPos> occupied;
+            plate_load_.clear();
+            for (const auto& entity : entities) {
+                const BlockPos cell{ static_cast<int>(std::floor(entity.x)),
+                    static_cast<int>(std::floor(entity.y)),
+                    static_cast<int>(std::floor(entity.z)) };
+                const std::int32_t state = state_at(cell);
+                const Kind kind = kind_of(state);
+                if (kind != Kind::Plate && kind != Kind::WeightedPlate) {
+                    continue;
+                }
+                const auto key = key_of(cell);
+                occupied.emplace(key, cell);
+                ++plate_load_[key];
+                if (plate_held_.find(key) == plate_held_.end()) {
+                    schedule(cell);
+                }
+            }
+            for (const auto& [key, cell] : plate_held_) {
+                if (occupied.find(key) == occupied.end()) {
+                    schedule(cell);
+                }
+            }
+            plate_held_ = std::move(occupied);
+        }
+
+        void step_plate(const BlockPos& pos, std::int32_t state) {
+            const auto key = key_of(pos);
+            const auto load = plate_load_.find(key);
+            const int signal = plate_signal(state, load == plate_load_.end() ? 0 : load->second);
+            const bool weighted = kind_of(state) == Kind::WeightedPlate;
+            const int active = weighted ? states_.weighted_plate.power_of(state)
+                : (states_.plate.is_on(state) ? 15 : 0);
+            const int hold = weighted ? kWeightedPlateHold : kPlateHold;
+
+            if (signal > 0) {
+                if (signal != active) {
+                    write_block(pos, plate_pressed(state, signal));
+                }
+                plate_until_[key] = now_ + hold;
+                schedule(pos, hold);
+                return;
+            }
+            if (active == 0) {
+                plate_until_.erase(key);
+                return;
+            }
+            const auto until = plate_until_.find(key);
+            if (until != plate_until_.end() && now_ < until->second) {
+                schedule(pos, static_cast<int>(until->second - now_));
+                return;
+            }
+            plate_until_.erase(key);
+            write_block(pos, plate_pressed(state, 0));
+        }
+
         void evaluate(const BlockPos& pos) {
             if (!inside(pos)) {
                 return;
@@ -1352,6 +1535,8 @@ namespace terila::world {
             case Kind::Comparator: step_comparator(pos, state); break;
             case Kind::Piston: step_piston(pos, state); break;
             case Kind::Observer: step_observer(pos, state); break;
+            case Kind::Plate:
+            case Kind::WeightedPlate: step_plate(pos, state); break;
             case Kind::Lamp:
             case Kind::Door:
             case Kind::Trapdoor:
@@ -1423,6 +1608,8 @@ namespace terila::world {
             case Kind::Button:
             case Kind::Comparator:
             case Kind::RedstoneBlock:
+            case Kind::Plate:
+            case Kind::WeightedPlate:
                 return true;
             default:
                 return false;
@@ -1751,6 +1938,9 @@ namespace terila::world {
         std::unordered_map<std::uint64_t, std::int64_t> lamp_timer_;
         std::unordered_map<std::uint64_t, std::int32_t> observer_seen_;
         std::unordered_map<std::uint64_t, int> watched_facing_;
+        std::unordered_map<std::uint64_t, BlockPos> plate_held_;
+        std::unordered_map<std::uint64_t, int> plate_load_;
+        std::unordered_map<std::uint64_t, std::int64_t> plate_until_;
         std::unordered_map<std::uint64_t, std::int64_t> pulse_until_;
         std::int64_t now_ = 0;
         mutable int probe_depth_ = 0;

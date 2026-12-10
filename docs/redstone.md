@@ -38,8 +38,12 @@ it burns CPU, and (C) the order to fix both.
 
 Ordered by player-visible value:
 
-1. **Pressure plates** — stone/wood/gold/iron + weighted. Needs player/entity position
-   sampling each tick (positions already tracked for players).
+1. **Pressure plates** — stone/wood/gold/iron + weighted. **Done in `feat/pressure-plates`:**
+   every `*_pressure_plate` joins the tables, `Redstone::tick` takes the positions of the
+   bodies in the world, and a plate reads the load in its own cell. A plain plate is on or
+   off, a weighted one turns its load into a level (gold caps at fifteen, iron at a hundred
+   and fifty), keeps its signal for its hold after the load leaves and strongly powers the
+   block below. Players are the bodies today; mobs and items can be added to the same list.
 2. **Note blocks** — powered → play sound; needs a `send_sound`-style packet to clients.
 3. **Daylight detector** — needs world time + sky height check.
 4. **Tripwire hook + string** — entity crossing detection.
@@ -139,7 +143,7 @@ Each fix lands with a regression test in `tests/world/redstone_test.cpp`
 
 ### Phase 3 — New components
 
-Pressure plates → note blocks → daylight detector → comparator container
+Pressure plates (done) → note blocks → daylight detector → comparator container
 signal → tripwire/target → (defer: dispensers, TNT, rails, sculk, nether).
 
 ### Phase 4 — Hardening & docs

@@ -999,6 +999,31 @@ int main() {
         states.observer_facing = terila::world::build_facing(variants("minecraft:observer"));
         states.redstone_block = resolve_block_id("minecraft:redstone_block").value_or(-1);
 
+        // A plate reads the bodies that stand on it: a plain one is on or off, a weighted
+        // one counts its load. Gold caps at fifteen and iron at a hundred and fifty, which
+        // is what turns a count into a signal level.
+        std::vector<terila::world::RedstoneVariant> plates;
+        for (const auto& [name, variants] : data.block_states) {
+            if (!name.ends_with("_pressure_plate")) {
+                continue;
+            }
+            const bool weighted = name.find("weighted") != std::string::npos;
+            const int weight = name.find("heavy_weighted") != std::string::npos ? 150 : 15;
+            std::vector<terila::world::RedstoneVariant> block;
+            for (const auto& variant : variants) {
+                const auto mapped = to_variant(variant);
+                block.push_back(mapped);
+                plates.push_back(mapped);
+                if (weighted) {
+                    states.plate_max[variant.id] = weight;
+                }
+            }
+            if (weighted) {
+                states.weighted_plate.merge(terila::world::build_plate_levels(block));
+            }
+        }
+        states.plate = terila::world::build_switch(plates, "powered");
+
         // A wooden button stays pressed one and a half seconds where a stone one holds
         // for one, so the hold comes from the game's own wooden button list.
         for (const auto& [name, variants] : data.block_states) {
@@ -1370,7 +1395,12 @@ int main() {
 
             falling.tick();
             fluids.tick();
-            redstone.tick();
+            std::vector<terila::world::EntityPos> bodies;
+            bodies.reserve(player_positions.size());
+            for (const auto& position : player_positions) {
+                bodies.push_back({ position.x, position.y, position.z });
+            }
+            redstone.tick(bodies);
             if (!falling_dirty_chunks.empty()) {
                 ++falling_dirty_ticks;
                 // Re-encoding a column re-lights it and generates its neighbours, so the
