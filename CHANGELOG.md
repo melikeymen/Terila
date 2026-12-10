@@ -244,6 +244,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A wire update names its shape with a number. Redrawing a wire built the properties string
+  of its four sides - east, north, south and west, each none, side or up - and hashed it to
+  find the block state, on every update of every wire in a circuit. The sides are one number
+  from zero to eighty now, and the state table is read by that number; the mapper reads the
+  same code off a shape key, so the table is built the same way it was.
 - The light pass keeps its buffers. A column of the overworld asked for about three megabytes
   of cells on every compute - the two level arrays and the packed properties of the band - and
   each fresh allocation faulted those pages in again for every chunk a worker lit. The three

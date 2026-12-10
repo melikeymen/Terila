@@ -144,8 +144,17 @@ namespace terila::world {
         // be redrawn when a neighbour appears or goes away.
         std::unordered_map<std::string, std::array<std::int32_t, 16>> by_shape;
         std::unordered_map<std::int32_t, std::string> shape_of;
+        // The same table keyed by the four sides as one number (see wire_face_code), which is
+        // what a wire update builds without a string and a hash.
+        std::array<std::array<std::int32_t, 16>, 81> faces{};
 
         bool contains(std::int32_t state) const { return power.find(state) != power.end(); }
+        std::int32_t state_for(int code, int level) const {
+            if (level < 0 || level >= 16 || code < 0 || code >= 81) {
+                return -1;
+            }
+            return faces[static_cast<std::size_t>(code)][static_cast<std::size_t>(level)];
+        }
         std::int32_t state_for(const std::string& shape, int level) const {
             if (level < 0 || level >= 16) {
                 return -1;
@@ -296,8 +305,33 @@ namespace terila::world {
         return out;
     }
 
+    // A wire's four sides as one number in the order the shape key lists them: east, north,
+    // south, west. Each side is none, a side connection or a climb up the block beside it.
+    inline int wire_face_code(const std::string& shape) {
+        static constexpr const char* kNames[4] = { "east=", "north=", "south=", "west=" };
+        int code = 0;
+        for (const char* name : kNames) {
+            int value = 0;
+            const std::size_t at = shape.find(name);
+            if (at != std::string::npos) {
+                const std::size_t start = at + std::string_view(name).size();
+                if (shape.compare(start, 4, "side") == 0) {
+                    value = 1;
+                }
+                else if (shape.compare(start, 2, "up") == 0) {
+                    value = 2;
+                }
+            }
+            code = code * 3 + value;
+        }
+        return code;
+    }
+
     inline RedstoneWireStates build_wire_states(const std::vector<RedstoneVariant>& variants) {
         RedstoneWireStates out;
+        for (auto& face : out.faces) {
+            face.fill(-1);
+        }
         std::unordered_map<std::int32_t, std::string> shapes;
         std::unordered_map<std::string, std::array<std::int32_t, 16>> levels;
         for (const auto& variant : variants) {
@@ -324,6 +358,7 @@ namespace terila::world {
 
         for (const auto& [key, state_ids] : levels) {
             out.by_shape[key] = state_ids;
+            out.faces[static_cast<std::size_t>(wire_face_code(key))] = state_ids;
         }
         for (const auto& [state, key] : shapes) {
             const auto& shape = levels[key];
@@ -1588,8 +1623,7 @@ namespace terila::world {
             }
             // The painted connections follow the neighbours, so a wire redraws its sides
             // as one is placed or removed and keeps its power level.
-            const std::string shape = wire_shape(pos);
-            std::int32_t next = states_.wire.state_for(shape, target);
+            std::int32_t next = states_.wire.state_for(wire_shape(pos), target);
             if (next < 0) {
                 next = states_.wire.with_power(state, target);
             }
@@ -1640,36 +1674,36 @@ namespace terila::world {
         // wire, and it climbs the side of a full block when a wire sits on that block. A
         // wire one level lower may also reach a block that is not full. A solid block above
         // the wire stops the climb, as it does in the game.
-        std::string wire_shape(const BlockPos& pos) const {
+        // The four sides of the wire as one number, the same code wire_face_code reads off a
+        // shape key: none, a side connection or a climb up the block beside it.
+        int wire_shape(const BlockPos& pos) const {
             const BlockPos overhead{ pos.x, pos.y + 1, pos.z };
             const bool can_rise = states_.solid.count(state_at(overhead)) == 0;
-            const auto value = [&](int dir) -> const char* {
+            const auto value = [&](int dir) -> int {
                 const BlockPos side = neighbour(pos, dir);
                 const std::int32_t state = state_at(side);
                 if (wire_joins(dir, state)) {
-                    return "side";
+                    return 1;
                 }
                 const bool full = states_.solid.count(state) != 0;
                 if (can_rise && full) {
                     const BlockPos above{ side.x, side.y + 1, side.z };
-                    return kind_of(state_at(above)) == Kind::Wire ? "up" : "none";
+                    return kind_of(state_at(above)) == Kind::Wire ? 2 : 0;
                 }
                 if (!full) {
                     const BlockPos below{ side.x, side.y - 1, side.z };
                     if (kind_of(state_at(below)) == Kind::Wire) {
-                        return "side";
+                        return 1;
                     }
                 }
-                return "none";
+                return 0;
             };
 
-            std::string key;
-            key.reserve(64);
-            key += "east="; key += value(kDirEast); key += ';';
-            key += "north="; key += value(kDirNorth); key += ';';
-            key += "south="; key += value(kDirSouth); key += ';';
-            key += "west="; key += value(kDirWest); key += ';';
-            return key;
+            const int east = value(kDirEast);
+            const int north = value(kDirNorth);
+            const int south = value(kDirSouth);
+            const int west = value(kDirWest);
+            return ((east * 3 + north) * 3 + south) * 3 + west;
         }
 
         void step_torch(const BlockPos& pos, std::int32_t state, std::int64_t changed_at) {
