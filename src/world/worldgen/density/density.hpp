@@ -164,6 +164,9 @@ namespace terila::world::worldgen {
         double y_scale = 1.0;
         int cell_height = 8;
         int cell_xz = 4;
+        // A cell wider along z than along x only shows up in an `upscale` node that names
+        // each axis on its own; the plain `interpolated` node keeps the two equal.
+        int cell_z = 4;
         // Index into the per-evaluation cache slots, for `minecraft:cache`.
         int cache_index = -1;
         // Index into the per-chunk interpolation lattices, for `minecraft:interpolated`.
@@ -436,12 +439,25 @@ namespace terila::world::worldgen {
             case DfKind::Cache:
                 node->cache_index = next_cache_index_++;
                 break;
-            case DfKind::Interpolated:
+            case DfKind::Interpolated: {
                 node->interp_index = next_interp_index_++;
                 node->a = parse_field(value, "input", depth + 1);
                 node->cell_xz = std::max(1, value.value("cell_size_xz", 4));
                 node->cell_height = std::max(1, value.value("cell_size_y", 8));
+                node->cell_z = node->cell_xz;
+                // An `upscale` node names the cell of each axis in its own object, so the
+                // two horizontal sizes have to be read apart from the vertical one.
+                const auto axis_cell = [&value](const char* axis, int fallback) {
+                    if (!value.contains(axis) || !value[axis].is_object()) {
+                        return fallback;
+                    }
+                    return std::max(1, value[axis].value("cell_size", fallback));
+                };
+                node->cell_xz = axis_cell("x", node->cell_xz);
+                node->cell_z = axis_cell("z", node->cell_z);
+                node->cell_height = axis_cell("y", node->cell_height);
                 break;
+            }
             case DfKind::Spline:
                 parse_spline(value["spline"], *node, depth + 1);
                 break;
@@ -581,6 +597,7 @@ namespace terila::world::worldgen {
             if (type == "minecraft:distance_to_point") return DfKind::DistanceToPoint;
             if (type == "minecraft:cache") return DfKind::Cache;
             if (type == "minecraft:interpolated") return DfKind::Interpolated;
+            if (type == "minecraft:upscale") return DfKind::Interpolated;
             if (type == "minecraft:constant") return DfKind::Constant;
             if (type == "minecraft:zero") return DfKind::Zero;
             return DfKind::Zero;
@@ -844,7 +861,7 @@ namespace terila::world::worldgen {
         // chunk has already asked for. Returns false when no chunk lattice is open, in which
         // case the caller samples the corners directly.
         bool lattice_corners(const DfNode& node, EvalContext& context, double x0, double y0,
-            double z0, double cell_x, double cell_y, double corners[8]) const {
+            double z0, double cell_x, double cell_y, double cell_z, double corners[8]) const {
             if (context.lattices == nullptr || node.interp_index < 0) {
                 return false;
             }
@@ -864,7 +881,7 @@ namespace terila::world::worldgen {
             for (int corner = 0; corner < 8; ++corner) {
                 const double cx = x0 + ((corner & 1) != 0 ? cell_x : 0.0);
                 const double cy = y0 + ((corner & 4) != 0 ? cell_y : 0.0);
-                const double cz = z0 + ((corner & 2) != 0 ? cell_x : 0.0);
+                const double cz = z0 + ((corner & 2) != 0 ? cell_z : 0.0);
                 const std::uint64_t key = lattice_key(cx, cy, cz);
                 const auto hit = lattice.find(key);
                 if (hit != lattice.end()) {
@@ -885,26 +902,27 @@ namespace terila::world::worldgen {
             EvalContext& context) const {
             const double cell_x = static_cast<double>(node.cell_xz);
             const double cell_y = static_cast<double>(node.cell_height);
+            const double cell_z = static_cast<double>(node.cell_z);
             const double x0 = std::floor(x / cell_x) * cell_x;
             const double y0 = std::floor(y / cell_y) * cell_y;
-            const double z0 = std::floor(z / cell_x) * cell_x;
+            const double z0 = std::floor(z / cell_z) * cell_z;
             if (x0 == x && y0 == y && z0 == z) {
                 return eval_of(node.a, x, y, z, context);
             }
             const double tx = (x - x0) / cell_x;
             const double ty = (y - y0) / cell_y;
-            const double tz = (z - z0) / cell_x;
+            const double tz = (z - z0) / cell_z;
 
             double corners[8] = {};
-            if (!lattice_corners(node, context, x0, y0, z0, cell_x, cell_y, corners)) {
+            if (!lattice_corners(node, context, x0, y0, z0, cell_x, cell_y, cell_z, corners)) {
                 corners[0] = eval_of(node.a, x0, y0, z0, context);
                 corners[1] = eval_of(node.a, x0 + cell_x, y0, z0, context);
-                corners[2] = eval_of(node.a, x0, y0, z0 + cell_x, context);
-                corners[3] = eval_of(node.a, x0 + cell_x, y0, z0 + cell_x, context);
+                corners[2] = eval_of(node.a, x0, y0, z0 + cell_z, context);
+                corners[3] = eval_of(node.a, x0 + cell_x, y0, z0 + cell_z, context);
                 corners[4] = eval_of(node.a, x0, y0 + cell_y, z0, context);
                 corners[5] = eval_of(node.a, x0 + cell_x, y0 + cell_y, z0, context);
-                corners[6] = eval_of(node.a, x0, y0 + cell_y, z0 + cell_x, context);
-                corners[7] = eval_of(node.a, x0 + cell_x, y0 + cell_y, z0 + cell_x, context);
+                corners[6] = eval_of(node.a, x0, y0 + cell_y, z0 + cell_z, context);
+                corners[7] = eval_of(node.a, x0 + cell_x, y0 + cell_y, z0 + cell_z, context);
             }
             const double c000 = corners[0];
             const double c100 = corners[1];

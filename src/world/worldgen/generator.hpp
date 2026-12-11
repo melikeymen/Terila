@@ -1280,7 +1280,11 @@ namespace terila::world::worldgen {
             EvalContext& context = thread_context();
             context.reset(cache_slots_);
             int start = world_top_ - 1;
-            const DfPtr bounds = settings_.root("preliminary_surface_level");
+            DfPtr bounds = settings_.root("preliminary_surface_level");
+            if (!bounds) {
+                // 26.4 renamed the cheap top-surface estimate of the router.
+                bounds = settings_.root("chunk_surface_level");
+            }
             if (bounds) {
                 // The router carries a cheap top surface estimate: the same field without the
                 // jaggedness, walked by the graph itself. Only the field just above it has to be
