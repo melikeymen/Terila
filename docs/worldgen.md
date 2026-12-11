@@ -366,8 +366,18 @@ Recorded on 2026-12-11, x64-debug, `--chunks 4 --rounds 3 --seed 1337` (overworl
 A debug build is the only configuration measured so far; the release build and the
 per-stage split (`TERILA_WORLDGEN_TIME`) still need numbers.
 
-Open: the same tests that fail today (see G1) make these chunks wrong, not just slow, so
-treat the table as a tool baseline, not as a healthy-world cost.
+That first table was taken while the density field was broken (G1), so the chunks were
+wrong, not just slow. After the `upscale` fix, with `--chunks 8 --rounds 3 --seed 1337`:
+
+| case | work | median | mean | min | per chunk |
+| --- | --- | --- | --- | --- | --- |
+| chunk generation | 8 chunks | 4543.858 ms | 4611.810 ms | 4531.109 ms | 567.9822 ms |
+
+Three things the plan lists were checked against this checkout on 2026-12-11 and need no
+work: G6's `surface_gradient` appears in no shipped `material_rule` or `material_condition`
+entry; G7's carver biome is read at the chunk's corner block at y=0, which is the game's
+quart corner; and P8's reach test already runs before a site's ground and biome are asked
+for, so the free win it describes is in place.
 
 ---
 

@@ -250,6 +250,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The worldgen plan records the baseline of the corrected terrain. The first measurement in
+  `docs/worldgen.md` was taken while the density field was broken, so the chunks it timed
+  were wrong ones; the second table is the same bench after the `upscale` fix (8 chunks,
+  three rounds, 567.98 ms per chunk on the debug build). The same note records three plan
+  items that were checked and need no work: the material rules use no `surface_gradient`,
+  the carver biome is already read at the game's quart corner, and the structure reach test
+  already runs before the site's ground is asked for.
 - The heightmap stage lives in its own header. The scan and the nine-bit packing that
   turned a chunk into its three heightmaps were written inline in the generator; they are
   now `worldgen/pipeline/heightmap.hpp`, the first module of the worldgen plan's target
