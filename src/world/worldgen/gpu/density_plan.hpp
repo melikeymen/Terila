@@ -177,6 +177,12 @@ namespace terila::world::worldgen::gpu {
                         plan.unsupported = node_kind_name(node->kind);
                     }
                 }
+                // The device mirrors one horizontal cell size, so a node whose two
+                // horizontal cells differ stays on the host.
+                if (node->kind == DfKind::Interpolated && node->cell_z != node->cell_xz &&
+                    plan.unsupported.empty()) {
+                    plan.unsupported = node_kind_name(node->kind);
+                }
                 if (node->kind == DfKind::Noise || node->kind == DfKind::Shift ||
                     node->kind == DfKind::ShiftA || node->kind == DfKind::ShiftB) {
                     built.noise = noise_index(node->noise);

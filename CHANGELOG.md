@@ -250,6 +250,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The heightmap stage lives in its own header. The scan and the nine-bit packing that
+  turned a chunk into its three heightmaps were written inline in the generator; they are
+  now `worldgen/pipeline/heightmap.hpp`, the first module of the worldgen plan's target
+  layout. The output is unchanged: same three maps, same numbers.
 - The nearest-biome search answers per depth range. The ore pass asks a biome for about four
   thousand cells of one chunk, and every one of them walked a tree over all seven axes of the
   climate table - 27 ms of a chunk that took 110. The table writes four depth ranges for the
@@ -345,6 +349,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- 26.4 terrain has ground again. The version moved the cell resampling of the density
+  field into a node of its own, `minecraft:upscale`, which names the cell of each axis
+  separately; an unknown node compiled to a constant zero, so the final density was zero in
+  every cell, nothing was solid, and a whole column became water down to the bottom. The
+  node now reads the three cell sizes and blends the eight corners of its cell, which puts
+  bedrock back under the surface, water back at sea level and the surface height back on
+  the blocks the chunk paints. The cheap top-surface estimate is also read under the 26.4
+  name, `chunk_surface_level`.
 - The server names itself to the client. The brand custom payload was never sent, so the
   client kept no server brand, and a 26.4 client that opened the debug screen with F3 crashed
   on the empty name while it built the tick rate line. The brand is now written in the first
