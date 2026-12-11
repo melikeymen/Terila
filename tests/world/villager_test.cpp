@@ -10,6 +10,10 @@
 namespace entity = terila::entity;
 namespace data = terila::entity::data;
 
+// The mob table is read from input/ now, so a checkout without it has no mobs to test.
+#define SKIP_WITHOUT_MOB_DATA() \
+    if (data::mobs().empty()) GTEST_SKIP() << "input/ is not next to the build tree"
+
 namespace {
 
     // The trade API only asks an inventory for a count, a take and a give; a map is enough to
@@ -93,6 +97,8 @@ TEST(VillagerDataTest, CareersAndTradesComeFromTheGameData) {
 }
 
 TEST(VillagerDataTest, TheVillagerIsAMobOfItsOwn) {
+    SKIP_WITHOUT_MOB_DATA();
+
     const auto* villager = data::find_mob("minecraft:villager");
     ASSERT_NE(villager, nullptr);
     EXPECT_EQ(villager->category, data::MobCategory::Misc);
@@ -264,6 +270,8 @@ TEST(VillagerTest, TheDayDecidesWhatAVillagerIsDoing) {
 }
 
 TEST(VillagerTest, AVillagerWorksByDayAndStandsStillAtNight) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn_at("minecraft:villager", 8.0, 64.0, 8.0));

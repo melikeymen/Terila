@@ -8,7 +8,7 @@
 
 #include "entity/difficulty.hpp"
 #include "entity/mob.hpp"
-#include "world/biome_spawns.hpp"
+
 #include "world/terrain_biomes.hpp"
 
 #include <algorithm>
@@ -567,7 +567,7 @@ namespace terila::entity {
             data::MobCategory category, std::uint32_t& rng) const {
             int total = 0;
             for (int i = 0; i < list->count; ++i) {
-                const auto& entry = data::kBiomeSpawns[list->begin + i];
+                const auto& entry = data::biome_spawns()[list->begin + i];
                 if (category_from(entry.category) != category) {
                     continue;
                 }
@@ -579,7 +579,7 @@ namespace terila::entity {
 
             int roll = static_cast<int>(random(rng) % static_cast<std::uint32_t>(total));
             for (int i = 0; i < list->count; ++i) {
-                const auto& entry = data::kBiomeSpawns[list->begin + i];
+                const auto& entry = data::biome_spawns()[list->begin + i];
                 if (category_from(entry.category) != category) {
                     continue;
                 }

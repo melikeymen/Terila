@@ -223,6 +223,7 @@ target_sources(terila PRIVATE
     "src/protocol/block.hpp"
     "src/entity/mob.hpp"
     "src/entity/villager.hpp"
+    "src/entity/mob_data.cpp"
     "src/entity/villager.cpp"
     "src/entity/villager_data.hpp"
     "src/world/block_world.hpp"
@@ -579,7 +580,7 @@ target_include_directories(protocol_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${googletest_SOURCE_DIR}/googletest/include"
 )
-target_link_libraries(protocol_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json terila_asio OpenSSL::Crypto)
+target_link_libraries(protocol_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json simdjson::simdjson terila_asio OpenSSL::Crypto)
 
 terila_copy_runtime(terila)
 terila_copy_runtime(protocol_tests)
@@ -616,6 +617,7 @@ add_executable(chunk_tests
     "tests/world/light_engine_test.cpp"
     "tests/world/mob_test.cpp"
     "tests/world/villager_test.cpp"
+    "src/entity/mob_data.cpp"
     "src/entity/villager.cpp"
     "tests/world/enchanting_test.cpp"
     "src/item/enchanting.cpp"
@@ -649,7 +651,7 @@ target_include_directories(chunk_tests PRIVATE
     "${googletest_SOURCE_DIR}/googletest/include"
 )
 target_link_libraries(chunk_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
-    terila_asio OpenSSL::Crypto)
+    simdjson::simdjson terila_asio OpenSSL::Crypto)
 
 # The hot loop baseline (issue #25): times the loops the vector layer is aimed at — column
 # generation, section and light packing, the settle scan, the noise sampler and the chunk
@@ -955,6 +957,7 @@ add_executable(all_tests
     "tests/world/light_engine_test.cpp"
     "tests/world/mob_test.cpp"
     "tests/world/villager_test.cpp"
+    "src/entity/mob_data.cpp"
     "src/entity/villager.cpp"
     "tests/world/enchanting_test.cpp"
     "tests/world/nether_portal_test.cpp"
@@ -1035,7 +1038,7 @@ target_include_directories(all_tests PRIVATE
 target_compile_definitions(all_tests PRIVATE
     TERILA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
 target_link_libraries(all_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
-    terila_asio OpenSSL::Crypto terila_sdk)
+    simdjson::simdjson terila_asio OpenSSL::Crypto terila_sdk)
 terila_copy_runtime(all_tests)
 
 # The suites check behaviour, not the console: one harness turns the log filter off before

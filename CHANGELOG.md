@@ -250,6 +250,37 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The mob tests skip themselves when the checkout has no `input/`, the way the structure
+  and dimension tests already do. The mob table is data now, so a CI checkout without the
+  game data used to fail 38 tests (`MobTest`, `PopulationTest`, `MobAiTest`, and two villager
+  cases) against an empty catalog; with `input/` present they still run.
+- `src/protocol/packet_ids_loader.hpp` reads the packet ids with simdjson instead of
+  `nlohmann/json`, and `src/data/json_dom.hpp` gained `member()` so nested lookups chain.
+- The block light table (`src/data/block_light_loader.hpp`) and the whole mob catalog
+  (`src/entity/entity_table.hpp`) read their files with simdjson instead of
+  `nlohmann/json`. A new reader, `src/data/json_dom.hpp`, keeps a document and the parser
+  that owns its buffer in one object and offers typed reads that fall back to a default on a
+  missing member, a null or a wrong type. The chunk, protocol and `all_tests` targets now
+  link `simdjson::simdjson` so the shared headers compile there.
+- `nlohmann/json` is still linked. Twenty-three files under `src/` and four test files use it:
+  the worldgen loaders, the plugin host and manifest, the recipe book, the advancements, the
+  packet ids, the player profile and the status reply (which builds JSON text, something
+  simdjson cannot do). Moving them over is the rest of this refactor.
+- No mob number is compiled in any more. `src/entity/mob_data.hpp` is now the shape of the
+  catalog and nothing else, and the server fills it at startup (`load_catalog` in
+  `src/entity/entity_table.hpp`) from three data files: `input/entities/minecraft.json` for a
+  type's size and category, `input/entities/mob_traits.json` for its attributes, goal chain,
+  food items, spawn placement and light rule, and `input/worldgen/biomes.json` for the
+  weighted spawn list of every biome. The catalog is read once, on first use, so the test
+  binary and the server see the same table.
+- `tools/extract_mob_data.py` writes `input/entities/mob_traits.json` instead of
+  `src/entity/mob_data.hpp` and `src/world/biome_spawns.hpp`; both headers are gone. The
+  script still reads the sizes from `input/entities/minecraft.json` and the goal chains and
+  attribute values from the decompiled classes, and it no longer ignores its `--decompiled`
+  argument.
+- `input/` is not in the repository (`.gitignore` line 133), so a checkout without it now has
+  an empty mob table where the compiled one used to stand. That is the same rule the worldgen
+  data already follows: the server logs the failed read and keeps running.
 - The worldgen plan records the baseline of the corrected terrain. The first measurement in
   `docs/worldgen.md` was taken while the density field was broken, so the chunks it timed
   were wrong ones; the second table is the same bench after the `upscale` fix (8 chunks,
