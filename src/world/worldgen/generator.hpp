@@ -177,15 +177,14 @@ namespace terila::world::worldgen {
                 terrain::add_placed_light_sources(light_rules_, block);
             }
             plants_.init(blocks_, biomes_, sea_level_, providers);
-            // Ores and surface structures belong to the overworld's rule set; the nether and
-            // the end have neither in this generator yet.
+            // Every dimension names the carvers of a biome in its own biome list, so the
+            // table is keyed by the biome's name and each dimension reads its own: the
+            // nether's biomes name a nether cave, the overworld's a cave or a canyon. Ores
+            // and surface structures still belong to the overworld.
+            if (!settings_.load_carvers()) {
+                LOG_WARN(Chunk, "terrain: the carvers of this build cannot be read");
+            }
             if (kind_ == DimensionKind::Overworld) {
-                if (!settings_.load_carvers([this](std::string_view name) -> int {
-                        const auto found = biome_index_.find(std::string(name));
-                        return found == biome_index_.end() ? -1 : found->second;
-                    })) {
-                    LOG_WARN(Chunk, "terrain: the carvers of this build cannot be read");
-                }
                 ores_.init(static_cast<std::uint64_t>(seed_), min_y_, world_top_ - 1, blocks_,
                     block);
                 structures_.init(static_cast<std::uint64_t>(seed_), block,
@@ -1007,13 +1006,14 @@ namespace terila::world::worldgen {
 
         // The biome a carver start chunk belongs to, at the resolution the game asks it: the
         // noise biome of the chunk's corner cell at height zero, not a column of the terrain.
-        int carver_biome(int cx, int cz) const {
+        // The carver table is keyed by the biome's name, which every dimension has.
+        const std::string* carver_biome_name(int cx, int cz) const {
             struct Slot {
                 std::uint64_t world = 0;
                 int cx = 0;
                 int cz = 0;
                 bool valid = false;
-                int biome = 0;
+                const std::string* name = nullptr;
             };
             static thread_local std::array<Slot, 2048> slots{};
             const std::uint64_t key = (static_cast<std::uint64_t>(world_id_) << 42) ^
@@ -1021,7 +1021,7 @@ namespace terila::world::worldgen {
                 static_cast<std::uint64_t>(static_cast<std::uint32_t>(cz));
             Slot& slot = slots[static_cast<std::size_t>(terrain::detail::hash64(key)) & 2047u];
             if (slot.valid && slot.world == world_id_ && slot.cx == cx && slot.cz == cz) {
-                return slot.biome;
+                return slot.name;
             }
             const std::int32_t x = cx * 16;
             const std::int32_t z = cz * 16;
@@ -1029,8 +1029,8 @@ namespace terila::world::worldgen {
             slot.cx = cx;
             slot.cz = cz;
             slot.valid = true;
-            slot.biome = biome_at(x, 0, z, climate_sample(x, z));
-            return slot.biome;
+            slot.name = biome_cell_name_at(x, 0, z);
+            return slot.name;
         }
 
         void carve_into(CarvingMask& mask, int cx, int cz) const {
@@ -1040,8 +1040,9 @@ namespace terila::world::worldgen {
                 for (int dx = -8; dx <= 8; ++dx) {
                     const int source_x = cx + dx;
                     const int source_z = cz + dz;
-                    const int biome = carver_biome(source_x, source_z);
-                    const std::vector<int>& list = carvers.list_for_biome(biome);
+                    const std::string* biome = carver_biome_name(source_x, source_z);
+                    const std::vector<int>& list = biome != nullptr
+                        ? carvers.list_for_biome(*biome) : carvers.list_for_biome(std::string_view());
                     for (std::size_t index = 0; index < list.size(); ++index) {
                         const ConfiguredCarver& carver = carvers.at(list[index]);
                         LegacyRandom random;

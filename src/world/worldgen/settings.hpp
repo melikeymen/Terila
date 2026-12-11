@@ -189,14 +189,14 @@ namespace terila::world::worldgen {
 
         // The carvers are named by the biome list, so they are read once the biome registry of
         // this build is known.
-        bool load_carvers(const std::function<int(std::string_view)>& biome_index_of) {
+        bool load_carvers() {
             const nlohmann::json configured =
                 read_json("registries/dump/minecraft/worldgen/carver.json");
             const nlohmann::json biomes = read_json("worldgen/biomes.json");
             if (configured.is_null() || biomes.is_null()) {
                 return false;
             }
-            return carvers_.load(configured, biomes, biome_index_of);
+            return carvers_.load(configured, biomes);
         }
 
     private:

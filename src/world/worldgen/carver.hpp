@@ -15,6 +15,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -621,8 +622,7 @@ namespace terila::world::worldgen {
     // The configured carvers, indexed the way each biome lists them.
     class Carvers {
     public:
-        bool load(const nlohmann::json& configured, const nlohmann::json& biomes,
-            const std::function<int(std::string_view)>& biome_index_of) {
+        bool load(const nlohmann::json& configured, const nlohmann::json& biomes) {
             if (!configured.contains("registries") ||
                 !configured["registries"].contains("entries")) {
                 return false;
@@ -649,8 +649,9 @@ namespace terila::world::worldgen {
             }
 
             // Every biome names its carvers in order; the order is the seed offset, so it is
-            // kept exactly as the data spells it. The table grows to the highest biome index
-            // the registry hands out, so no biome falls back to another one's list.
+            // kept exactly as the data spells it. The list is keyed by the biome's own name,
+            // which every dimension has, instead of a table index that only the overworld
+            // carries: the nether names a cave carver of its own.
             per_biome_.clear();
             default_list_ = {};
             if (biomes.contains("data") && biomes["data"].is_array()) {
@@ -672,13 +673,7 @@ namespace terila::world::worldgen {
                             list.push_back(found->second);
                         }
                     }
-                    const int index = biome_index_of(entry["id"].get<std::string>());
-                    if (index >= 0) {
-                        if (static_cast<std::size_t>(index) >= per_biome_.size()) {
-                            per_biome_.resize(static_cast<std::size_t>(index) + 1);
-                        }
-                        per_biome_[static_cast<std::size_t>(index)] = list;
-                    }
+                    per_biome_[entry["id"].get<std::string>()] = list;
                     if (default_list_.empty() && !list.empty()) {
                         default_list_ = list;
                     }
@@ -691,12 +686,12 @@ namespace terila::world::worldgen {
         int size() const { return static_cast<int>(configured_.size()); }
         const ConfiguredCarver& at(int index) const { return configured_[static_cast<std::size_t>(index)]; }
 
-        const std::vector<int>& list_for_biome(int biome) const {
-            if (biome < 0 || biome >= static_cast<int>(per_biome_.size())) {
+        const std::vector<int>& list_for_biome(std::string_view biome) const {
+            const auto found = per_biome_.find(std::string(biome));
+            if (found == per_biome_.end() || found->second.empty()) {
                 return default_list_;
             }
-            const std::vector<int>& list = per_biome_[static_cast<std::size_t>(biome)];
-            return list.empty() ? default_list_ : list;
+            return found->second;
         }
 
         bool starts(int index, LegacyRandom& random) const {
@@ -718,7 +713,7 @@ namespace terila::world::worldgen {
 
     private:
         std::vector<ConfiguredCarver> configured_;
-        std::vector<std::vector<int>> per_biome_;
+        std::unordered_map<std::string, std::vector<int>> per_biome_;
         std::vector<int> default_list_;
     };
 
