@@ -580,7 +580,7 @@ namespace terila::entity {
             const GoalKind synthetic_kind = mob.fallback_attack;
 
             for (int i = 0; i < mob.spec->goal_count; ++i) {
-                const auto& spec = data::kGoals[mob.spec->goal_begin + i];
+                const auto& spec = data::goals()[mob.spec->goal_begin + i];
                 if (synthetic_attack && spec.priority > kSyntheticAttackPriority) {
                     set_goal(mob, synthetic_kind, 1.0);
                     return;
@@ -617,7 +617,7 @@ namespace terila::entity {
 
         static bool has_attack_goal(const data::MobSpec& spec) {
             for (int i = 0; i < spec.goal_count; ++i) {
-                const auto kind = goal_kind_from(data::kGoals[spec.goal_begin + i].kind);
+                const auto kind = goal_kind_from(data::goals()[spec.goal_begin + i].kind);
                 if (kind == GoalKind::Melee || kind == GoalKind::Ranged ||
                     kind == GoalKind::Swell || kind == GoalKind::Hop) {
                     return true;

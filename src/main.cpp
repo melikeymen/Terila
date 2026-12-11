@@ -16,6 +16,7 @@
 #include "world/worldgen/gpu/density_device.hpp"
 #include "data/input_store.hpp"
 #include "protocol/packet_ids_loader.hpp"
+#include "entity/entity_table.hpp"
 #include "entity/mob.hpp"
 #include "entity/population.hpp"
 #include "entity/experience_bottle.hpp"
@@ -172,6 +173,13 @@ int main() {
     terila::log::init(cfg);
 
     LOG_INFO(Main, "server starting");
+    if (const auto data = terila::entity::data::load_catalog(); !data.ok()) {
+        LOG_WARN(Main, "mob data: {}", data.error);
+    }
+    else {
+        LOG_INFO(Main, "mob data: {} types, {} goals, {} biomes read from the game data",
+            data.mobs, data.goals, data.biomes);
+    }
     if (properties_created) {
         LOG_INFO(Config, "server.properties was missing, wrote the defaults to {}",
             properties_path.string());
