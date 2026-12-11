@@ -348,6 +348,27 @@ Baseline first: run the bench on a fixed seed set, record per-stage ms.
 - Add `TERILA_WORLDGEN_PROFILE=stage` env already half-exists
   (`TERILA_WORLDGEN_TIME`) — keep, maybe add per-stage cumulative counters.
 
+### 5.4 First baseline
+
+`tools/worldgen_bench.cpp` (target `worldgen_bench`) generates a fixed chunk set and
+reports the median, mean and minimum of the rounds plus the cost of one chunk:
+
+```
+worldgen_bench [--input DIR] [--chunks N] [--rounds N] [--seed N] [--dimension NAME]
+```
+
+Recorded on 2026-12-11, x64-debug, `--chunks 4 --rounds 3 --seed 1337` (overworld):
+
+| case | work | median | mean | min | per chunk |
+| --- | --- | --- | --- | --- | --- |
+| chunk generation | 4 chunks | 2315.705 ms | 2366.270 ms | 2184.088 ms | 578.9262 ms |
+
+A debug build is the only configuration measured so far; the release build and the
+per-stage split (`TERILA_WORLDGEN_TIME`) still need numbers.
+
+Open: the same tests that fail today (see G1) make these chunks wrong, not just slow, so
+treat the table as a tool baseline, not as a healthy-world cost.
+
 ---
 
 ## 6. Correctness/parity checklist (points to pay attention to)

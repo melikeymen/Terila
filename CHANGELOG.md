@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `worldgen_bench` times whole chunk generation on a fixed set of chunk positions and
+  prints the median, mean and minimum of the rounds with the cost of one chunk. It takes
+  the dimension, the seed, the chunk count and the round count, so the first number of the
+  worldgen plan (`docs/worldgen.md`, section 5.3) can be reproduced and a later change can
+  be compared with it.
+
 - Pressure plates are a redstone source. Every `*_pressure_plate` in the registry joins the
   tables, and the simulation takes the positions of the bodies in the world with each tick,
   so a plate can read the load in its own cell. A wooden, stone or polished blackstone plate
