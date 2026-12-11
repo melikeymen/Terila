@@ -250,13 +250,19 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The mob tests skip themselves when the checkout has no `input/`, the way the structure
+  and dimension tests already do. The mob table is data now, so a CI checkout without the
+  game data used to fail 38 tests (`MobTest`, `PopulationTest`, `MobAiTest`, and two villager
+  cases) against an empty catalog; with `input/` present they still run.
+- `src/protocol/packet_ids_loader.hpp` reads the packet ids with simdjson instead of
+  `nlohmann/json`, and `src/data/json_dom.hpp` gained `member()` so nested lookups chain.
 - The block light table (`src/data/block_light_loader.hpp`) and the whole mob catalog
   (`src/entity/entity_table.hpp`) read their files with simdjson instead of
   `nlohmann/json`. A new reader, `src/data/json_dom.hpp`, keeps a document and the parser
   that owns its buffer in one object and offers typed reads that fall back to a default on a
   missing member, a null or a wrong type. The chunk, protocol and `all_tests` targets now
   link `simdjson::simdjson` so the shared headers compile there.
-- `nlohmann/json` is still linked. Twenty-four files under `src/` and four test files use it:
+- `nlohmann/json` is still linked. Twenty-three files under `src/` and four test files use it:
   the worldgen loaders, the plugin host and manifest, the recipe book, the advancements, the
   packet ids, the player profile and the status reply (which builds JSON text, something
   simdjson cannot do). Moving them over is the rest of this refactor.

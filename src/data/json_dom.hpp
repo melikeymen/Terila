@@ -49,6 +49,15 @@ namespace terila::data::json {
         return object[key].error() == simdjson::SUCCESS;
     }
 
+    // The member itself, or a null element when it is absent, so nested lookups can chain.
+    inline simdjson::dom::element member(simdjson::dom::element object, std::string_view key) {
+        simdjson::dom::element value{};
+        if (object[key].get(value) != simdjson::SUCCESS) {
+            return simdjson::dom::element{};
+        }
+        return value;
+    }
+
     // A missing member, a null and a value of another type all leave the fallback in place.
     inline std::string string_or(simdjson::dom::element object, std::string_view key,
         std::string fallback = {}) {
