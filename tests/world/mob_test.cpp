@@ -2,8 +2,6 @@
 
 #include "entity/boat.hpp"
 #include "entity/entity_table.hpp"
-
-#include <nlohmann/json.hpp>
 #include "entity/experience_bottle.hpp"
 #include "entity/item_drop.hpp"
 #include "entity/mob.hpp"
@@ -90,17 +88,17 @@ namespace {
 // A catalog built from two small files takes every number from them: the size and category
 // from the entity file, the attributes, goals and food from the trait file.
 TEST(MobDataTest, TheCatalogIsBuiltFromTheFiles) {
-    const auto entities = nlohmann::json::parse(R"({
+    const std::string_view entities = R"({
         "data": [ { "id": "minecraft:zombie", "width": 7.5, "height": 9.5,
-                    "category": "creature" } ] })");
-    const auto traits = nlohmann::json::parse(R"({
+                    "category": "creature" } ] })";
+    const std::string_view traits = R"({
         "goals": [ { "kind": "MeleeAttackGoal", "priority": 2, "speed": 1.0,
                      "target": "Player" } ],
         "food": [],
         "data": [ { "id": "minecraft:zombie", "max_health": 41.0, "movement_speed": 0.31,
                     "attack_damage": 9.0, "follow_range": 12.0, "armor": 5.0,
                     "placement": "InWater", "light": "Bright",
-                    "goal_begin": 0, "goal_count": 1, "food_begin": 0, "food_count": 0 } ] })");
+                    "goal_begin": 0, "goal_count": 1, "food_begin": 0, "food_count": 0 } ] })";
 
     data::MobCatalog catalog;
     const auto loaded = data::apply_mob_data(entities, traits, catalog);
@@ -124,13 +122,13 @@ TEST(MobDataTest, TheCatalogIsBuiltFromTheFiles) {
 
 // The spawn lists come from the biome file, grouped by the category the spawner asks for.
 TEST(MobDataTest, BiomeSpawnsAreBuiltFromTheBiomeFile) {
-    const auto biomes = nlohmann::json::parse(R"({
+    const std::string_view biomes = R"({
         "data": [ { "id": "minecraft:plains", "data": { "attributes": {
             "minecraft:gameplay/natural_mob_spawns": { "argument": { "spawns_by_category": {
                 "creature": [ { "type": "minecraft:cow", "weight": 8,
                                  "count": { "min_inclusive": 2, "max_inclusive": 3 } } ],
                 "monster": [ { "type": "minecraft:zombie", "weight": 95,
-                                "count": 4 } ] } } } } } } ] })");
+                                "count": 4 } ] } } } } } } ] })";
 
     data::MobCatalog catalog;
     ASSERT_EQ(data::apply_biome_spawns(biomes, catalog), 1u);

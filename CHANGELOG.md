@@ -250,6 +250,16 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The block light table (`src/data/block_light_loader.hpp`) and the whole mob catalog
+  (`src/entity/entity_table.hpp`) read their files with simdjson instead of
+  `nlohmann/json`. A new reader, `src/data/json_dom.hpp`, keeps a document and the parser
+  that owns its buffer in one object and offers typed reads that fall back to a default on a
+  missing member, a null or a wrong type. The chunk, protocol and `all_tests` targets now
+  link `simdjson::simdjson` so the shared headers compile there.
+- `nlohmann/json` is still linked. Twenty-four files under `src/` and four test files use it:
+  the worldgen loaders, the plugin host and manifest, the recipe book, the advancements, the
+  packet ids, the player profile and the status reply (which builds JSON text, something
+  simdjson cannot do). Moving them over is the rest of this refactor.
 - No mob number is compiled in any more. `src/entity/mob_data.hpp` is now the shape of the
   catalog and nothing else, and the server fills it at startup (`load_catalog` in
   `src/entity/entity_table.hpp`) from three data files: `input/entities/minecraft.json` for a
