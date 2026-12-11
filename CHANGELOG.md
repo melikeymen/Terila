@@ -256,13 +256,19 @@ All notable changes to Terila, newest first. Format follows
   cases) against an empty catalog; with `input/` present they still run.
 - `src/protocol/packet_ids_loader.hpp` reads the packet ids with simdjson instead of
   `nlohmann/json`, and `src/data/json_dom.hpp` gained `member()` so nested lookups chain.
+- `src/data/json_dom.hpp` gained a `Value` wrapper (member, index and array reads with a
+  fallback) and `quote()` for the few files that write JSON text, so a loader reads like
+  `root["data"].items()` instead of a chain of `contains`/`value` calls.
+- Three more readers moved to simdjson: `src/world/worldgen/dimension.hpp`,
+  `src/world/worldgen/structures/template.hpp`, and `src/plugin/plugin_state.cpp` (which also
+  writes its stopped list as text now that simdjson can no longer build a document).
 - The block light table (`src/data/block_light_loader.hpp`) and the whole mob catalog
   (`src/entity/entity_table.hpp`) read their files with simdjson instead of
   `nlohmann/json`. A new reader, `src/data/json_dom.hpp`, keeps a document and the parser
   that owns its buffer in one object and offers typed reads that fall back to a default on a
   missing member, a null or a wrong type. The chunk, protocol and `all_tests` targets now
   link `simdjson::simdjson` so the shared headers compile there.
-- `nlohmann/json` is still linked. Twenty-three files under `src/` and four test files use it:
+- `nlohmann/json` is still linked. Nineteen files under `src/` and four test files use it:
   the worldgen loaders, the plugin host and manifest, the recipe book, the advancements, the
   packet ids, the player profile and the status reply (which builds JSON text, something
   simdjson cannot do). Moving them over is the rest of this refactor.

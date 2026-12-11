@@ -13,7 +13,7 @@
 #include <string>
 #include <string_view>
 
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 
 namespace terila::world::worldgen {
 
@@ -102,35 +102,40 @@ namespace terila::world::worldgen {
         if (!data::input::read_text("worldgen/dimensions.json", text)) {
             return types;
         }
-        try {
-            const nlohmann::json parsed = nlohmann::json::parse(text);
-            for (const auto& entry : parsed.at("data")) {
-                const std::string id = entry.at("id").get<std::string>();
-                DimensionKind kind;
-                if (id == "minecraft:the_nether") {
-                    kind = DimensionKind::Nether;
-                } else if (id == "minecraft:the_end") {
-                    kind = DimensionKind::End;
-                } else if (id == "minecraft:overworld") {
-                    kind = DimensionKind::Overworld;
-                } else {
-                    continue;
-                }
-                const nlohmann::json& data = entry.at("data");
-                DimensionType& type = types[static_cast<std::size_t>(kind)];
-                type.name = id;
-                type.min_y = data.value("min_y", type.min_y);
-                type.height = data.value("height", type.height);
-                type.logical_height = data.value("logical_height", type.height);
-                type.has_skylight = data.value("has_skylight", type.has_skylight);
-                type.has_ceiling = data.value("has_ceiling", type.has_ceiling);
-                type.dragon_fight =
-                    data.value("has_ender_dragon_fight", type.dragon_fight);
-                type.coordinate_scale = data.value("coordinate_scale", type.coordinate_scale);
-                type.ambient_light = data.value("ambient_light", type.ambient_light);
-                type.infiniburn = data.value("infiniburn", type.infiniburn);
+        terila::data::json::Document document;
+        std::string error;
+        if (!document.load_text(text, error)) {
+            return types;
+        }
+
+        const auto root = terila::data::json::Value{ document.root(), true };
+        for (const auto& entry : root["data"].items()) {
+            const std::string id = entry["id"].text();
+            DimensionKind kind;
+            if (id == "minecraft:the_nether") {
+                kind = DimensionKind::Nether;
+            } else if (id == "minecraft:the_end") {
+                kind = DimensionKind::End;
+            } else if (id == "minecraft:overworld") {
+                kind = DimensionKind::Overworld;
+            } else {
+                continue;
             }
-        } catch (const std::exception&) {
+            const auto data = entry["data"];
+            DimensionType& type = types[static_cast<std::size_t>(kind)];
+            type.name = id;
+            type.min_y = static_cast<std::int32_t>(data["min_y"].integer(type.min_y));
+            type.height = static_cast<std::int32_t>(data["height"].integer(type.height));
+            type.logical_height = static_cast<std::int32_t>(
+                data["logical_height"].integer(type.height));
+            type.has_skylight = data["has_skylight"].boolean(type.has_skylight);
+            type.has_ceiling = data["has_ceiling"].boolean(type.has_ceiling);
+            type.dragon_fight = data["has_ender_dragon_fight"].boolean(type.dragon_fight);
+            type.coordinate_scale = static_cast<float>(
+                data["coordinate_scale"].number(type.coordinate_scale));
+            type.ambient_light = static_cast<float>(
+                data["ambient_light"].number(type.ambient_light));
+            type.infiniburn = data["infiniburn"].text(type.infiniburn);
         }
         return types;
     }
