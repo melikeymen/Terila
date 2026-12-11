@@ -26,6 +26,7 @@
 #include "world/worldgen/density_grid.hpp"
 #include "world/worldgen/dimension.hpp"
 #include "world/worldgen/gpu/density_device.hpp"
+#include "world/worldgen/pipeline/heightmap.hpp"
 #include "world/worldgen/settings.hpp"
 #include "world/worldgen/surface/material.hpp"
 #include "world/worldgen/structures/structures.hpp"
@@ -712,52 +713,8 @@ namespace terila::world::worldgen {
             }
             mark("plants");
 
-            // Heightmaps: nine bits per column of "first air above the surface". The scan
-            // walks a row of sixteen columns at a time and drops a column as soon as it has
-            // its first block, so the open sky above the terrain costs one vector step per
-            // row instead of sixteen loads and branches.
-            std::array<int, 256> top_blocks{};
-            top_blocks.fill(min_y_);
-            for (int lz = 0; lz < 16; ++lz) {
-                std::uint32_t settled = 0;
-                for (int y = world_top_ - 1; y >= min_y_ && settled != 0xFFFFu; --y) {
-                    const std::int32_t* row = blocks.data() +
-                        static_cast<std::size_t>(y - min_y_) * 256 +
-                        static_cast<std::size_t>(lz) * 16;
-                    const std::uint32_t fresh =
-                        simd::non_equal_mask(row, 16, blocks_.air) & ~settled;
-                    if (fresh == 0) {
-                        continue;
-                    }
-                    settled |= fresh;
-                    for (int lx = 0; lx < 16; ++lx) {
-                        if ((fresh & (1u << lx)) != 0) {
-                            top_blocks[static_cast<std::size_t>(lz * 16 + lx)] = y + 1;
-                        }
-                    }
-                }
-            }
-
-            std::vector<std::int64_t> height_longs(36, 0);
-            for (int column_index = 0; column_index < 256; ++column_index) {
-                const std::uint64_t value = static_cast<std::uint64_t>(
-                    top_blocks[static_cast<std::size_t>(column_index)] - min_y_) & 0x1FF;
-                const int bit = column_index * 9;
-                const int long_index = bit / 64;
-                const int offset = bit % 64;
-                height_longs[static_cast<std::size_t>(long_index)] |=
-                    static_cast<std::int64_t>(value << offset);
-                if (offset > 55) {
-                    height_longs[static_cast<std::size_t>(long_index) + 1] |=
-                        static_cast<std::int64_t>(value >> (64 - offset));
-                }
-            }
-            for (int type : { 1, 4, 5 }) {
-                Heightmap heightmap;
-                heightmap.type_id = type;
-                heightmap.longs = height_longs;
-                chunk.heightmaps.push_back(std::move(heightmap));
-            }
+            chunk.heightmaps = pipeline::pack_heightmaps(blocks.data(), min_y_, world_height,
+                blocks_.air);
 
             mark("heightmaps");
 

@@ -250,6 +250,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The heightmap stage lives in its own header. The scan and the nine-bit packing that
+  turned a chunk into its three heightmaps were written inline in the generator; they are
+  now `worldgen/pipeline/heightmap.hpp`, the first module of the worldgen plan's target
+  layout. The output is unchanged: same three maps, same numbers.
 - The nearest-biome search answers per depth range. The ore pass asks a biome for about four
   thousand cells of one chunk, and every one of them walked a tree over all seven axes of the
   climate table - 27 ms of a chunk that took 110. The table writes four depth ranges for the
