@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
 #include "entity/boat.hpp"
+#include "entity/entity_table.hpp"
+
+#include <nlohmann/json.hpp>
 #include "entity/experience_bottle.hpp"
 #include "entity/item_drop.hpp"
 #include "entity/mob.hpp"
@@ -84,9 +87,71 @@ namespace {
 
 } // namespace
 
+// A catalog built from two small files takes every number from them: the size and category
+// from the entity file, the attributes, goals and food from the trait file.
+TEST(MobDataTest, TheCatalogIsBuiltFromTheFiles) {
+    const auto entities = nlohmann::json::parse(R"({
+        "data": [ { "id": "minecraft:zombie", "width": 7.5, "height": 9.5,
+                    "category": "creature" } ] })");
+    const auto traits = nlohmann::json::parse(R"({
+        "goals": [ { "kind": "MeleeAttackGoal", "priority": 2, "speed": 1.0,
+                     "target": "Player" } ],
+        "food": [],
+        "data": [ { "id": "minecraft:zombie", "max_health": 41.0, "movement_speed": 0.31,
+                    "attack_damage": 9.0, "follow_range": 12.0, "armor": 5.0,
+                    "placement": "InWater", "light": "Bright",
+                    "goal_begin": 0, "goal_count": 1, "food_begin": 0, "food_count": 0 } ] })");
+
+    data::MobCatalog catalog;
+    const auto loaded = data::apply_mob_data(entities, traits, catalog);
+    EXPECT_TRUE(loaded.error.empty()) << loaded.error;
+    ASSERT_EQ(catalog.mobs.size(), 1u);
+    ASSERT_EQ(catalog.goals.size(), 1u);
+
+    const auto& zombie = catalog.mobs.front();
+    EXPECT_EQ(zombie.id, "minecraft:zombie");
+    EXPECT_FLOAT_EQ(zombie.width, 7.5f);
+    EXPECT_FLOAT_EQ(zombie.height, 9.5f);
+    EXPECT_FLOAT_EQ(zombie.max_health, 41.0f);
+    EXPECT_FLOAT_EQ(zombie.attack_damage, 9.0f);
+    EXPECT_FLOAT_EQ(zombie.armor, 5.0f);
+    EXPECT_EQ(zombie.category, data::MobCategory::Creature);
+    EXPECT_EQ(zombie.placement, data::SpawnPlacement::InWater);
+    EXPECT_EQ(zombie.light, data::SpawnLight::Bright);
+    EXPECT_EQ(catalog.goals.front().kind, "MeleeAttackGoal");
+    EXPECT_EQ(catalog.goals.front().target, "Player");
+}
+
+// The spawn lists come from the biome file, grouped by the category the spawner asks for.
+TEST(MobDataTest, BiomeSpawnsAreBuiltFromTheBiomeFile) {
+    const auto biomes = nlohmann::json::parse(R"({
+        "data": [ { "id": "minecraft:plains", "data": { "attributes": {
+            "minecraft:gameplay/natural_mob_spawns": { "argument": { "spawns_by_category": {
+                "creature": [ { "type": "minecraft:cow", "weight": 8,
+                                 "count": { "min_inclusive": 2, "max_inclusive": 3 } } ],
+                "monster": [ { "type": "minecraft:zombie", "weight": 95,
+                                "count": 4 } ] } } } } } } ] })");
+
+    data::MobCatalog catalog;
+    ASSERT_EQ(data::apply_biome_spawns(biomes, catalog), 1u);
+    ASSERT_EQ(catalog.biome_lists.size(), 1u);
+    ASSERT_EQ(catalog.biome_spawns.size(), 2u);
+
+    const auto& list = catalog.biome_lists.front();
+    EXPECT_EQ(list.id, "minecraft:plains");
+    EXPECT_EQ(list.count, 2u);
+    EXPECT_EQ(catalog.biome_spawns[list.begin].category, "creature");
+    EXPECT_EQ(catalog.biome_spawns[list.begin].type, "minecraft:cow");
+    EXPECT_EQ(catalog.biome_spawns[list.begin].min_count, 2u);
+    EXPECT_EQ(catalog.biome_spawns[list.begin].max_count, 3u);
+    EXPECT_EQ(catalog.biome_spawns[list.begin + 1].category, "monster");
+    EXPECT_EQ(catalog.biome_spawns[list.begin + 1].min_count, 4u);
+    EXPECT_EQ(catalog.biome_spawns[list.begin + 1].max_count, 4u);
+}
+
 TEST(MobDataTest, AttributesComeFromTheGameData) {
-    EXPECT_GT(std::size(data::kMobs), 80u);
-    EXPECT_GT(std::size(data::kGoals), 400u);
+    EXPECT_GT(data::mobs().size(), 80u);
+    EXPECT_GT(data::goals().size(), 400u);
 
     const auto* cow = data::find_mob("minecraft:cow");
     ASSERT_NE(cow, nullptr);
@@ -114,7 +179,7 @@ TEST(MobDataTest, GoalsAreRegisteredWithVanillaPriorities) {
     bool melee = false;
     int previous = -1;
     for (int i = 0; i < zombie->goal_count; ++i) {
-        const auto& goal = data::kGoals[zombie->goal_begin + i];
+        const auto& goal = data::goals()[zombie->goal_begin + i];
         if (goal.kind == "MeleeAttackGoal" || goal.kind == "ZombieAttackGoal") {
             melee = true;
         }
@@ -133,7 +198,7 @@ TEST(BiomeSpawnTest, ListsAreTheGamesOwnSpawns) {
     bool cow = false;
     bool zombie = false;
     for (int i = 0; i < plains->count; ++i) {
-        const auto& entry = data::kBiomeSpawns[plains->begin + i];
+        const auto& entry = data::biome_spawns()[plains->begin + i];
         EXPECT_GT(entry.weight, 0);
         EXPECT_GE(entry.max_count, entry.min_count);
         if (entry.type == "minecraft:cow") cow = true;
@@ -802,9 +867,9 @@ TEST(MobAiTest, MostGoalRegistrationsAreImplemented) {
     std::size_t total = 0;
     std::size_t mapped = 0;
     std::size_t ranged = 0;
-    for (const auto& mob : data::kMobs) {
+    for (const auto& mob : data::mobs()) {
         for (int i = 0; i < mob.goal_count; ++i) {
-            const auto kind = entity::goal_kind_from(data::kGoals[mob.goal_begin + i].kind);
+            const auto kind = entity::goal_kind_from(data::goals()[mob.goal_begin + i].kind);
             ++total;
             if (kind != entity::GoalKind::Unsupported) {
                 ++mapped;
@@ -937,7 +1002,7 @@ TEST(MobAiTest, TheGoalSpeedModifierIsApplied) {
     // The first runnable goal of a cow is its water-avoiding stroll, registered at 1.0.
     double expected = 1.0;
     for (int i = 0; i < mobs.mobs().front().spec->goal_count; ++i) {
-        const auto& goal = data::kGoals[mobs.mobs().front().spec->goal_begin + i];
+        const auto& goal = data::goals()[mobs.mobs().front().spec->goal_begin + i];
         if (entity::goal_kind_from(goal.kind) == mobs.mobs().front().goal) {
             expected = goal.speed;
             break;
