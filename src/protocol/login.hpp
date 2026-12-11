@@ -140,4 +140,23 @@ namespace terila::protocol {
 
 		return true;
 	}
+
+	// The brand names the server on the client's debug screen. It travels as a custom payload
+	// whose body is the identifier "minecraft:brand" and then the name itself, and the client
+	// keeps it for the rest of the session.
+	inline bool write_server_brand(std::vector<std::uint8_t>& output, const std::string& brand) {
+		std::vector<std::uint8_t> payload;
+		if (!write_string(payload, "minecraft:brand") || !write_string(payload, brand)) {
+			LOG_WARN(Protocol, "write_server_brand: failed to write the brand payload");
+			return false;
+		}
+
+		if (!write_packet(output, packet_ids().config_custom_payload, payload)) {
+			LOG_WARN(Protocol, "write_server_brand: failed to write the packet");
+			return false;
+		}
+
+		LOG_DEBUG(Protocol, "write_server_brand: brand={}", brand);
+		return true;
+	}
 }

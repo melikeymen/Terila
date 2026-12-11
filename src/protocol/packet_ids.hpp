@@ -23,6 +23,7 @@ namespace terila::protocol {
 
         // Configuration
         std::int32_t config_disconnect = -1;
+        std::int32_t config_custom_payload = 0x01;
         std::int32_t config_update_enabled_features = 0x0D;
         std::int32_t config_select_known_packs = 0x0F;
         std::int32_t config_registry_data = 0x07;

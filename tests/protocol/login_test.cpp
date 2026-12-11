@@ -231,3 +231,22 @@ TEST(LoginTest, WriteLoginSuccessNilUuid) {
     ASSERT_TRUE(packet.has_value());
     EXPECT_EQ(packet->id, 0x02);
 }
+
+TEST(LoginTest, ServerBrandCarriesItsIdentifierAndName) {
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(write_server_brand(out, "terila"));
+
+    auto packet = read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->id, packet_ids().config_custom_payload);
+
+    auto identifier = read_string(packet->payload.data(), packet->payload.size());
+    ASSERT_TRUE(identifier.has_value());
+    EXPECT_EQ(identifier->value, "minecraft:brand");
+
+    auto brand = read_string(packet->payload.data() + identifier->consumed,
+        packet->payload.size() - identifier->consumed);
+    ASSERT_TRUE(brand.has_value());
+    EXPECT_EQ(brand->value, "terila");
+    EXPECT_EQ(identifier->consumed + brand->consumed, packet->payload.size());
+}

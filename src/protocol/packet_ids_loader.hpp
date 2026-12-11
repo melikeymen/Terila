@@ -82,6 +82,7 @@ namespace terila::protocol {
 
         // Configuration
         set(ids.config_update_enabled_features, find("configuration", "clientbound", "minecraft:update_enabled_features"), "config_update_enabled_features");
+        set(ids.config_custom_payload, find("configuration", "clientbound", "minecraft:custom_payload"), "config_custom_payload");
         set(ids.config_select_known_packs, find("configuration", "clientbound", "minecraft:select_known_packs"), "config_select_known_packs");
         set(ids.config_registry_data, find("configuration", "clientbound", "minecraft:registry_data"), "config_registry_data");
         set(ids.config_update_tags, find("configuration", "clientbound", "minecraft:update_tags"), "config_update_tags");

@@ -339,6 +339,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The server names itself to the client. The brand custom payload was never sent, so the
+  client kept no server brand, and a 26.4 client that opened the debug screen with F3 crashed
+  on the empty name while it built the tick rate line. The brand is now written in the first
+  configuration packet, before the known packs, and the client carries it into the game, so
+  the debug screen shows `terila`.
 - Bodies no longer share an id. Mobs counted from one, dropped items from five thousand,
   thrown bottles from six and boats from seven, so a session that spawned four thousand mobs
   reached the numbers the drops were handing out and two bodies answered to one handle - a

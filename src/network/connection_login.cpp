@@ -114,6 +114,16 @@ namespace terila::network {
             LOG_DEBUG(Network, "state: Login → Configuration");
             state_ = State::Configuration;
 
+            // The client asks for the brand on its debug screen and keeps whatever it received
+            // here through the whole session, so it is sent before anything else.
+            std::vector<std::uint8_t> brand_out;
+            if (terila::protocol::write_server_brand(brand_out, "terila")) {
+                send(brand_out);
+            }
+            else {
+                LOG_WARN(Network, "server brand could not be sent");
+            }
+
 #ifdef TERILA_HAS_UPDATE_ENABLED_FEATURES
             std::vector<std::uint8_t> features_payload;
             terila::protocol::write_varint(features_payload, 1);
