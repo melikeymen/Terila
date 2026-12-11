@@ -24,6 +24,22 @@ namespace terila::world::trf {
             return make_error(TrfErrorCode::Io, std::move(detail));
         }
 
+        Header fresh_header(const RegionOptions& options) {
+            Header header;
+            header.region_x = options.region_x;
+            header.region_z = options.region_z;
+            header.seed = static_cast<std::int64_t>(options.seed);
+            header.world_uuid = options.world_uuid;
+            header.generator_id = options.generator_id;
+            header.generator_version = options.generator_version;
+            header.default_compression = options.default_compression;
+            header.flags = options.extra_flags & ~header_flags::sealed;
+            header.data_end = static_cast<std::uint32_t>(data_start);
+            header.created_ms = now_ms();
+            header.modified_ms = header.created_ms;
+            return header;
+        }
+
     }
 
     TrfRegion::~TrfRegion() {
@@ -60,18 +76,7 @@ namespace terila::world::trf {
             return std::unexpected(file.error());
         }
 
-        Header header;
-        header.region_x = options.region_x;
-        header.region_z = options.region_z;
-        header.seed = static_cast<std::int64_t>(options.seed);
-        header.world_uuid = options.world_uuid;
-        header.generator_id = options.generator_id;
-        header.generator_version = options.generator_version;
-        header.default_compression = options.default_compression;
-        header.flags = options.extra_flags & ~header_flags::sealed;
-        header.data_end = static_cast<std::uint32_t>(data_start);
-        header.created_ms = now_ms();
-        header.modified_ms = header.created_ms;
+        Header header = fresh_header(options);
 
         std::array<std::byte, header_size> header_bytes{};
         header.encode(header_bytes);
@@ -127,7 +132,9 @@ namespace terila::world::trf {
         region->file_size_ = *size;
 
         if (auto metadata = region->read_metadata(options); !metadata) {
-            return std::unexpected(metadata.error());
+            if (auto adopted = region->adopt_blank(options, metadata.error()); !adopted) {
+                return std::unexpected(adopted.error());
+            }
         }
         if (auto counters = region->rebuild_counters(region->file_size_); !counters) {
             return std::unexpected(counters.error());
@@ -394,6 +401,41 @@ namespace terila::world::trf {
             }
         }
         return index_bytes;
+    }
+
+    std::expected<void, TrfError> TrfRegion::adopt_blank(const RegionOptions& options,
+        const TrfError& failure) {
+        if (failure.code != TrfErrorCode::CorruptHeader) {
+            return std::unexpected(failure);
+        }
+
+        // Only a file with no byte written at all is safe to write again: a torn header with
+        // a valid footer is rebuilt above, and a header with payload behind it is a real
+        // file whose contents this path must never throw away.
+        std::array<std::byte, 64 * 1024> block{};
+        for (std::uint64_t offset = 0; offset < file_size_; offset += block.size()) {
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(block.size(),
+                file_size_ - offset));
+            if (auto read = file_.read_at(offset, std::span<std::byte>(block.data(), count));
+                !read) {
+                return std::unexpected(read.error());
+            }
+            const auto end = block.begin() + static_cast<std::ptrdiff_t>(count);
+            if (std::any_of(block.begin(), end, [](std::byte value) {
+                    return value != std::byte{ 0 };
+                })) {
+                return std::unexpected(failure);
+            }
+        }
+
+        header_ = fresh_header(options);
+        if (auto written = write_header(); !written) {
+            return std::unexpected(written.error());
+        }
+        if (auto written = write_footer(false); !written) {
+            return std::unexpected(written.error());
+        }
+        return {};
     }
 
     std::expected<void, TrfError> TrfRegion::write_header() {
