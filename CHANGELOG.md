@@ -356,6 +356,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A region file a killed writer left as a block of zeroes no longer stops the world from
+  saving. Its header and footer are both gone, so there is nothing to rebuild from and the
+  region failed with `CorruptHeader` on every start. Opening such a file now checks that
+  every byte is zero and, only then, writes the header and footer again from the region
+  options. A file with any byte in it is still refused, so no column is thrown away. Test:
+  a zero-filled region file opens, takes a chunk, and reads the same bytes back.
 - The nether has caves. Carvers were read only for the overworld, and their table was
   indexed by the generator's own biome table, which has no nether entries, so the
   `minecraft:nether_cave` a nether biome names never ran. The table is now keyed by the

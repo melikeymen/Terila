@@ -85,6 +85,12 @@ namespace terila::world::trf {
             const RegionOptions& options);
 
         std::expected<void, TrfError> read_metadata(const RegionOptions& options);
+
+        // A region file a killed writer left as a block of zeroes has neither a header nor a
+        // footer to rebuild from. It holds no column, so it is written again from the options
+        // instead of failing every save for the rest of the world's life.
+        std::expected<void, TrfError> adopt_blank(const RegionOptions& options,
+            const TrfError& failure);
         std::expected<void, TrfError> rebuild_counters(std::uint64_t file_size);
 
         std::expected<void, TrfError> write_header();
