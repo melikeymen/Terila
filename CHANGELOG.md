@@ -349,6 +349,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The nether has caves. Carvers were read only for the overworld, and their table was
+  indexed by the generator's own biome table, which has no nether entries, so the
+  `minecraft:nether_cave` a nether biome names never ran. The table is now keyed by the
+  biome's name, which every dimension has, and it is read for every dimension, so the
+  nether biomes carve the cave they list. Ores and surface structures stay with the
+  overworld. A test generates a nether chunk and counts the cells the density still fills
+  while the chunk holds them open: none before, more than a hundred after.
 - 26.4 terrain has ground again. The version moved the cell resampling of the density
   field into a node of its own, `minecraft:upscale`, which names the cell of each axis
   separately; an unknown node compiled to a constant zero, so the final density was zero in

@@ -3,6 +3,7 @@
 #include "world/world_context.hpp"
 #include "world/world_generator.hpp"
 #include "world/worldgen/dimension.hpp"
+#include "world/worldgen/generator.hpp"
 
 #include <gtest/gtest.h>
 
@@ -210,6 +211,50 @@ TEST(NetherGeneratorTest, FillsItsSeaWithLavaUnderANetherrackCeiling) {
     EXPECT_GT(lava_count, 0) << "the lava sea below y=32 is missing";
     EXPECT_EQ(lava_above_sea, 0) << "lava above the sea level is not vanilla";
     EXPECT_EQ(water_count, 0) << "water does not belong in the nether";
+}
+
+TEST(NetherGeneratorTest, CarvesCavesThroughTheNetherrack) {
+    if (!input_available()) {
+        GTEST_SKIP() << "input/ is not next to the build tree";
+    }
+    terila::world::worldgen::Generator generator;
+    ASSERT_TRUE(generator.init(0, 16, 12345, block_id, biome_id, {}, DimensionKind::Nether));
+
+    ASSERT_FALSE(generator.settings().carvers().empty())
+        << "no carver could be read for the nether";
+    ASSERT_FALSE(generator.settings().carvers().list_for_biome("minecraft:nether_wastes").empty())
+        << "the nether biome names no carver";
+    ASSERT_NE(generator.biome_cell_name_at(0, 0, 0), nullptr)
+        << "the nether corner has no biome name";
+
+    const auto state_in = [](const Chunk& chunk, int x, int y, int z) {
+        const int local_y = y - chunk.min_y;
+        if (local_y < 0 || local_y >= chunk.section_count * 16) {
+            return std::int32_t{ 0 };
+        }
+        const auto section = static_cast<std::size_t>(local_y / 16);
+        return terila::world::section_state(chunk.sections[section],
+            (local_y % 16) * 256 + ((z % 16) + 16) % 16 * 16 + ((x % 16) + 16) % 16);
+    };
+
+    // A carved cell is one the density field still fills while the chunk holds it open: the
+    // rock was there after the fill, and the carver took it away.
+    const Chunk chunk = generator.generate(0, 0);
+    int carved = 0;
+    for (int y = 33; y < 120; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                if (state_in(chunk, x, y, z) != 0) {
+                    continue;
+                }
+                if (generator.density_at_point(x, y, z) > 0.0) {
+                    ++carved;
+                }
+            }
+        }
+    }
+
+    EXPECT_GT(carved, 100) << "the nether has no carved caves";
 }
 
 TEST(EndGeneratorTest, BuildsTheCentralIslandOutOfEndStone) {
