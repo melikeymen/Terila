@@ -291,6 +291,34 @@ TEST(TrfRegionTest, SavesAndLoadsPayloadBytes) {
 // The loader tells a column whose light was computed by the current rules from one saved
 // before the rules knew about placed light sources; without the flag an edited column would
 // stream back with its lamps dark.
+// A killed writer can leave a region file as a block of zeroes: no header, no footer, and no
+// column to lose. Opening it writes the header again instead of failing every later save.
+TEST(TrfRegionTest, WritesABlankRegionFileAgain) {
+    TempDir dir;
+    const auto path = dir.path() / "r.2.0.trf";
+    {
+        std::FILE* file = std::fopen(path.string().c_str(), "wb");
+        ASSERT_NE(file, nullptr);
+        const std::vector<char> zeroes(static_cast<std::size_t>(trf::initial_region_size), 0);
+        ASSERT_EQ(std::fwrite(zeroes.data(), 1, zeroes.size(), file), zeroes.size());
+        std::fclose(file);
+    }
+
+    auto opened = trf::TrfRegion::open(path, region_options(2));
+    ASSERT_TRUE(opened.has_value()) << trf::to_string(opened.error().code);
+    auto& region = **opened;
+
+    const auto payload = payload_bytes(512, 3);
+    ASSERT_TRUE(region.save_chunk(1, 1, as_span(payload),
+        trf::chunk_flags(false, false, false)).has_value());
+
+    std::vector<std::byte> loaded;
+    const auto result = region.load_chunk(1, 1, loaded);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_TRUE(result->present);
+    EXPECT_EQ(loaded, payload);
+}
+
 TEST(TrfRegionTest, TheLightFullFlagSurvivesTheRoundTrip) {
     TempDir dir;
     auto opened = trf::TrfRegion::open(dir.path() / "r.1.0.trf", region_options());
