@@ -239,7 +239,7 @@ namespace terila::world::worldgen {
         for (const auto& [key, positions] : blocks.members()) {
             const std::int32_t state = key.find("minecraft:structure_void") == 0
                 ? kStructureVoid : resolve(key);
-            for (const auto& position : positions.items()) {
+            for (const auto& position : positions) {
                 if (!position.is_array() || position.size() < 3) {
                     continue;
                 }

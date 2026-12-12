@@ -60,20 +60,20 @@ namespace terila::entity::data {
 
     namespace detail {
 
-        inline bool data_array(json::Document& document, std::string_view text,
-            std::string_view name, simdjson::dom::array& out, std::string& error) {
+        // The document must outlive the value it hands back: both stay in the caller.
+        inline json::Value data_array(json::Document& document, std::string_view text,
+            std::string_view name, std::string& error) {
 
             if (!document.load_text(text, error)) {
                 error = std::string(name) + ": " + error;
-                return false;
+                return {};
             }
-            bool found = false;
-            out = json::array_or_empty(document.root(), "data", found);
-            if (!found) {
+            const json::Value root{ document.root(), true };
+            if (!root["data"].is_array()) {
                 error = std::string(name) + ": no data array";
-                return false;
+                return {};
             }
-            return true;
+            return root["data"];
         }
 
     }
@@ -86,15 +86,15 @@ namespace terila::entity::data {
 
         CatalogLoadResult result;
         json::Document entities_document;
-        simdjson::dom::array entities{};
-        if (!detail::data_array(entities_document, entities_text, "entities", entities,
-                result.error)) {
+        const json::Value entities =
+            detail::data_array(entities_document, entities_text, "entities", result.error);
+        if (!entities.valid()) {
             return result;
         }
         json::Document traits_document;
-        simdjson::dom::array traits{};
-        if (!detail::data_array(traits_document, traits_text, "mob traits", traits,
-                result.error)) {
+        const json::Value traits =
+            detail::data_array(traits_document, traits_text, "mob traits", result.error);
+        if (!traits.valid()) {
             return result;
         }
 
@@ -102,72 +102,63 @@ namespace terila::entity::data {
         out.food.clear();
         out.mobs.clear();
 
-        bool has_goals = false;
-        for (simdjson::dom::element row : json::array_or_empty(traits_document.root(), "goals",
-                 has_goals)) {
+        // The goal chain and the food list sit beside the data array, not inside it.
+        const json::Value traits_root{ traits_document.root(), true };
+        for (const json::Value row : traits_root["goals"]) {
             GoalSpec goal;
-            goal.kind = json::string_or(row, "kind");
-            goal.priority = static_cast<std::uint8_t>(json::integer_or(row, "priority", 0));
-            goal.speed = static_cast<float>(json::number_or(row, "speed", 1.0));
-            goal.target = json::string_or(row, "target");
+            goal.kind = row["kind"].text();
+            goal.priority = static_cast<std::uint8_t>(row.value("priority", 0));
+            goal.speed = static_cast<float>(row.value("speed", 1.0));
+            goal.target = row["target"].text();
             out.goals.push_back(std::move(goal));
         }
-        bool has_food = false;
-        for (simdjson::dom::element item : json::array_or_empty(traits_document.root(), "food",
-                 has_food)) {
-            std::string_view value;
-            if (item.get_string().get(value) == simdjson::SUCCESS) {
-                out.food.emplace_back(value);
+        for (const json::Value item : traits_root["food"]) {
+            if (item.is_string()) {
+                out.food.push_back(item.text());
             }
         }
 
-        for (simdjson::dom::element row : traits) {
-            const std::string id = json::string_or(row, "id");
+        for (const json::Value row : traits) {
+            const std::string id = row["id"].text();
             if (id.empty()) {
                 continue;
             }
 
-            simdjson::dom::element entity{};
-            bool matched = false;
-            for (simdjson::dom::element candidate : entities) {
-                if (json::string_or(candidate, "id") == id) {
+            json::Value entity;
+            for (const json::Value candidate : entities) {
+                if (candidate["id"].text() == id) {
                     entity = candidate;
-                    matched = true;
                     break;
                 }
             }
-            if (!matched) {
+            if (!entity.valid()) {
                 continue;
             }
 
             MobSpec spec;
             spec.id = id;
-            spec.width = static_cast<float>(json::number_or(entity, "width", spec.width));
-            spec.height = static_cast<float>(json::number_or(entity, "height", spec.height));
-            if (const auto category = parse_category(json::string_or(entity, "category"));
+            spec.width = entity.value("width", spec.width);
+            spec.height = entity.value("height", spec.height);
+            if (const auto category = parse_category(entity["category"].text());
                 category.has_value()) {
                 spec.category = *category;
             }
-            spec.max_health = static_cast<float>(json::number_or(row, "max_health",
-                spec.max_health));
-            spec.movement_speed = static_cast<float>(json::number_or(row, "movement_speed",
-                spec.movement_speed));
-            spec.attack_damage = static_cast<float>(json::number_or(row, "attack_damage",
-                spec.attack_damage));
-            spec.follow_range = static_cast<float>(json::number_or(row, "follow_range",
-                spec.follow_range));
-            spec.armor = static_cast<float>(json::number_or(row, "armor", spec.armor));
-            if (const auto placement = parse_placement(json::string_or(row, "placement"));
+            spec.max_health = row.value("max_health", spec.max_health);
+            spec.movement_speed = row.value("movement_speed", spec.movement_speed);
+            spec.attack_damage = row.value("attack_damage", spec.attack_damage);
+            spec.follow_range = row.value("follow_range", spec.follow_range);
+            spec.armor = row.value("armor", spec.armor);
+            if (const auto placement = parse_placement(row["placement"].text());
                 placement.has_value()) {
                 spec.placement = *placement;
             }
-            if (const auto light = parse_light(json::string_or(row, "light")); light.has_value()) {
+            if (const auto light = parse_light(row["light"].text()); light.has_value()) {
                 spec.light = *light;
             }
-            spec.goal_begin = static_cast<std::uint16_t>(json::integer_or(row, "goal_begin", 0));
-            spec.goal_count = static_cast<std::uint16_t>(json::integer_or(row, "goal_count", 0));
-            spec.food_begin = static_cast<std::uint16_t>(json::integer_or(row, "food_begin", 0));
-            spec.food_count = static_cast<std::uint16_t>(json::integer_or(row, "food_count", 0));
+            spec.goal_begin = static_cast<std::uint16_t>(row.value("goal_begin", 0));
+            spec.goal_count = static_cast<std::uint16_t>(row.value("goal_count", 0));
+            spec.food_begin = static_cast<std::uint16_t>(row.value("food_begin", 0));
+            spec.food_count = static_cast<std::uint16_t>(row.value("food_count", 0));
             out.mobs.push_back(std::move(spec));
         }
 
@@ -183,54 +174,43 @@ namespace terila::entity::data {
         out.biome_lists.clear();
 
         json::Document document;
-        simdjson::dom::array biomes{};
         std::string error;
-        if (!detail::data_array(document, biomes_text, "biomes", biomes, error)) {
+        const json::Value biomes = detail::data_array(document, biomes_text, "biomes", error);
+        if (!biomes.valid()) {
             return 0;
         }
 
-        for (simdjson::dom::element biome : biomes) {
-            const std::string id = json::string_or(biome, "id");
+        for (const json::Value biome : biomes) {
+            const std::string id = biome["id"].text();
             if (id.empty()) {
                 continue;
             }
-            simdjson::dom::object by_category;
-            if (biome["data"]["attributes"]["minecraft:gameplay/natural_mob_spawns"]
-                    ["argument"]["spawns_by_category"].get_object().get(by_category) !=
-                simdjson::SUCCESS) {
+            const json::Value by_category = biome["data"]["attributes"]
+                ["minecraft:gameplay/natural_mob_spawns"]["argument"]["spawns_by_category"];
+            if (!by_category.is_object()) {
                 continue;
             }
 
             BiomeSpawnList list;
             list.id = id;
             list.begin = static_cast<std::uint16_t>(out.biome_spawns.size());
-            for (const auto& field : by_category) {
-                const std::string category(field.key);
-                simdjson::dom::array entries;
-                if (field.value.get_array().get(entries) != simdjson::SUCCESS) {
-                    continue;
-                }
-                for (simdjson::dom::element entry : entries) {
+            for (const auto& [category, entries] : by_category.members()) {
+                for (const json::Value entry : entries) {
                     BiomeSpawn spawn;
-                    spawn.type = json::string_or(entry, "type");
+                    spawn.type = entry["type"].text();
                     spawn.category = category;
-                    spawn.weight = static_cast<std::uint16_t>(json::integer_or(entry, "weight", 0));
+                    spawn.weight = static_cast<std::uint16_t>(entry.value("weight", 0));
                     // The pack size is a number or a min/max pair, as the biome data allows.
-                    simdjson::dom::element count{};
-                    if (entry["count"].get(count) == simdjson::SUCCESS) {
-                        if (count.is_object()) {
-                            spawn.min_count = static_cast<std::uint8_t>(
-                                json::integer_or(count, "min_inclusive", 1));
-                            spawn.max_count = static_cast<std::uint8_t>(
-                                json::integer_or(count, "max_inclusive", spawn.min_count));
-                        }
-                        else {
-                            std::int64_t size = 1;
-                            if (count.get_int64().get(size) == simdjson::SUCCESS) {
-                                spawn.min_count = static_cast<std::uint8_t>(size);
-                                spawn.max_count = spawn.min_count;
-                            }
-                        }
+                    const json::Value count = entry["count"];
+                    if (count.is_object()) {
+                        spawn.min_count = static_cast<std::uint8_t>(
+                            count.value("min_inclusive", 1));
+                        spawn.max_count = static_cast<std::uint8_t>(count.value("max_inclusive",
+                            static_cast<int>(spawn.min_count)));
+                    }
+                    else if (count.is_integer()) {
+                        spawn.min_count = static_cast<std::uint8_t>(count.integer());
+                        spawn.max_count = spawn.min_count;
                     }
                     out.biome_spawns.push_back(std::move(spawn));
                 }

@@ -23,8 +23,9 @@ namespace terila::protocol {
             LOG_WARN(Protocol, "invalid packet ids json: {} ({})", path, error);
             return false;
         }
-        const auto root = document.root();
-        if (!terila::data::json::has(root, "states")) {
+        namespace json = terila::data::json;
+        const json::Value root{ document.root(), true };
+        if (!root.contains("states")) {
             LOG_WARN(Protocol, "invalid packet ids json: {}", path);
             return false;
         }
@@ -33,28 +34,22 @@ namespace terila::protocol {
 
         // Which release the dump was extracted from; main compares it with the build. A dump
         // without the block cannot be checked at all, which is worth saying out loud.
-        if (terila::data::json::has(root, "_meta")) {
-            const auto meta = terila::data::json::member(root, "_meta");
-            packet_id_source().version = terila::data::json::string_or(meta, "minecraft_version");
-            packet_id_source().protocol = static_cast<std::int32_t>(
-                terila::data::json::integer_or(meta, "protocol_version", -1));
+        const json::Value meta = root["_meta"];
+        if (meta.valid()) {
+            packet_id_source().version = meta["minecraft_version"].text();
+            packet_id_source().protocol =
+                static_cast<std::int32_t>(meta.value("protocol_version", -1));
         }
         else {
             LOG_WARN(Protocol, "packet ids have no _meta block: the release cannot be verified");
         }
 
-        const auto states = terila::data::json::member(root, "states");
-        auto find = [&](const char* state, const char* direction,
+        const json::Value states = root["states"];
+        const auto find = [&](const char* state, const char* direction,
             const char* name) -> std::int32_t {
-                simdjson::dom::array packets;
-                if (terila::data::json::member(terila::data::json::member(states, state),
-                        direction).get_array().get(packets) != simdjson::SUCCESS) {
-                    return -1;
-                }
-                for (simdjson::dom::element packet : packets) {
-                    if (terila::data::json::string_or(packet, "name") == name) {
-                        return static_cast<std::int32_t>(
-                            terila::data::json::integer_or(packet, "protocol_id", -1));
+                for (const json::Value packet : states[state][direction]) {
+                    if (packet["name"].text() == name) {
+                        return static_cast<std::int32_t>(packet.value("protocol_id", -1));
                     }
                 }
                 return -1;

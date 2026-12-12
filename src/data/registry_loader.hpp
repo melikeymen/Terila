@@ -14,7 +14,9 @@
 #include <iterator>
 #include <unordered_map>
 #include <exception>
-#include <simdjson.h>
+
+
+#include "data/json_dom.hpp"
 
 #include "data/json_dom.hpp"
 
@@ -133,51 +135,43 @@ namespace terila::data {
 			LOG_WARN(Data, "cannot open {}", path);
 			return;
 		}
-		simdjson::padded_string json{ std::string_view(text) };
-
-		simdjson::dom::parser parser;
-		simdjson::dom::element doc;
-		if (parser.parse(json).get(doc) != simdjson::SUCCESS) {
-			LOG_WARN(Data, "parse failed: {}", path);
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
 			return;
 		}
 
-		simdjson::dom::array data;
-		if (doc["data"].get_array().get(data) != simdjson::SUCCESS) {
+		const json::Value j{ document.root(), true };
+		const json::Value data = j["data"];
+		if (!data.is_array()) {
 			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
 			return;
 		}
 
-		for (simdjson::dom::element entry : data) {
-			std::string_view name;
-			if (entry["id"].get_string().get(name) != simdjson::SUCCESS) continue;
-			const std::string block{ name };
+		for (const json::Value entry : data) {
+			if (!entry["id"].is_string()) continue;
+			const std::string block = entry["id"].text();
 
-			std::int64_t state_id = -1;
-			entry["default_state_id"].get_int64().get(state_id);
-			if (state_id < 0) entry["min_state_id"].get_int64().get(state_id);
+			std::int64_t state_id = entry["default_state_id"].integer(-1);
+			if (state_id < 0) state_id = entry["min_state_id"].integer(-1);
 			if (state_id >= 0) {
 				out.block_state_ids.try_emplace(block, static_cast<std::int32_t>(state_id));
 			}
 
-			simdjson::dom::array states;
-			if (entry["states"].get_array().get(states) != simdjson::SUCCESS) continue;
+			const json::Value states = entry["states"];
+			if (!states.is_array()) continue;
 
 			auto& variants = out.block_states[block];
 			variants.reserve(states.size());
-			for (simdjson::dom::element variant : states) {
-				std::int64_t id = -1;
-				if (variant["id"].get_int64().get(id) != simdjson::SUCCESS) continue;
+			for (const json::Value variant : states) {
+				const json::Value id = variant["id"];
+				if (!id.is_integer()) continue;
 
 				BlockStateInfo info;
-				info.id = static_cast<std::int32_t>(id);
-				simdjson::dom::object properties;
-				if (variant["properties"].get_object().get(properties) == simdjson::SUCCESS) {
-					for (auto property : properties) {
-						std::string_view value;
-						if (property.value.get_string().get(value) != simdjson::SUCCESS) continue;
-						info.properties.emplace(std::string(property.key), std::string(value));
-					}
+				info.id = static_cast<std::int32_t>(id.integer());
+				for (const auto& [key, value] : variant["properties"].members()) {
+					if (!value.is_string()) continue;
+					info.properties.emplace(key, value.text());
 				}
 				variants.push_back(std::move(info));
 			}

@@ -424,8 +424,7 @@ namespace terila::world::worldgen {
             else if (type == "minecraft:all_of" || type == "minecraft:any_of") {
                 predicate.kind = type == "minecraft:all_of" ? Predicate::Kind::All
                     : Predicate::Kind::Any;
-                const Json& rules = value.contains("rules") ? value["rules"]
-                    : value.value("predicates", json::empty_array());
+                const Json rules = value.contains("rules") ? value["rules"] : value["predicates"];
                 if (rules.is_array()) {
                     for (const auto& rule : rules) {
                         predicate.children.push_back(parse_predicate(rule));
@@ -505,8 +504,8 @@ namespace terila::world::worldgen {
             else if (type == "minecraft:all_of" || type == "minecraft:any_of") {
                 predicate.kind = type == "minecraft:all_of" ? BlockPredicate::Kind::All
                     : BlockPredicate::Kind::Any;
-                const Json& rules = value.contains("predicates") ? value["predicates"]
-                    : value.value("rules", json::empty_array());
+                const Json rules =
+                    value.contains("predicates") ? value["predicates"] : value["rules"];
                 if (rules.is_array()) {
                     for (const auto& rule : rules) {
                         predicate.children.push_back(parse_block_predicate(rule));
@@ -545,8 +544,8 @@ namespace terila::world::worldgen {
                     feature.fallback = *state;
                 }
             }
-            const Json& rules = value.value("rules", json::empty_array());
-            if (!rules.is_array()) {
+            const Json rules = value["rules"];
+            if (rules.valid() && !rules.is_array()) {
                 return false;
             }
             for (const auto& rule : rules) {
@@ -609,7 +608,8 @@ namespace terila::world::worldgen {
         // asks for anything else is dropped whole rather than placed somewhere the game would
         // not have put it.
         bool parse_modifiers(const Json& placement, std::vector<Modifier>& out) const {
-            if (!placement.is_array()) {
+            // A feature without a placement list has nothing to apply and is kept.
+            if (placement.valid() && !placement.is_array()) {
                 return false;
             }
             for (const auto& entry : placement) {
@@ -711,8 +711,7 @@ namespace terila::world::worldgen {
                     }
                     disk.target = parse_block_predicate(config.value("target", Json()));
                     if (!parse_state_provider(config.value("state_provider", Json()), disk) ||
-                        !parse_modifiers(data.value("placement", json::empty_array()),
-                            disk.modifiers)) {
+                        !parse_modifiers(data["placement"], disk.modifiers)) {
                         continue;
                     }
                     disk.biomes.assign(biome_names_.size(), 0);
@@ -745,8 +744,7 @@ namespace terila::world::worldgen {
                     feature.targets.push_back(std::move(parsed));
                 }
                 if (feature.targets.empty() ||
-                    !parse_modifiers(data.value("placement", json::empty_array()),
-                        feature.modifiers)) {
+                    !parse_modifiers(data["placement"], feature.modifiers)) {
                     continue;
                 }
                 feature.biomes.assign(biome_names_.size(), 0);

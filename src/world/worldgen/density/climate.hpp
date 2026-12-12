@@ -58,7 +58,7 @@ namespace terila::world::worldgen {
                 return false;
             }
 
-            for (const auto& entry : values["biomes"].items()) {
+            for (const auto& entry : values["biomes"]) {
                 if (!entry.contains("biome") || !entry.contains("parameters")) {
                     continue;
                 }

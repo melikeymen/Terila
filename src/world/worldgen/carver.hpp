@@ -638,7 +638,7 @@ namespace terila::world::worldgen {
                 return false;
             }
             std::unordered_map<std::string, int> positions;
-            for (const auto& entry : configured["registries"]["entries"].items()) {
+            for (const auto& entry : configured["registries"]["entries"]) {
                 if (!entry.contains("id") || !entry.contains("data")) {
                     continue;
                 }
@@ -665,7 +665,7 @@ namespace terila::world::worldgen {
             per_biome_.clear();
             default_list_ = {};
             if (biomes["data"].is_array()) {
-                for (const auto& entry : biomes["data"].items()) {
+                for (const auto& entry : biomes["data"]) {
                     if (!entry.contains("id") || !entry.contains("data")) {
                         continue;
                     }

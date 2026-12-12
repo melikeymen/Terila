@@ -40,7 +40,7 @@ namespace terila::plugin {
             const auto root = terila::data::json::Value{ document.root(), true };
             const auto list = root["stopped"];
             if (!list.is_array()) return;
-            for (const auto& entry : list.items()) {
+            for (const auto& entry : list) {
                 const std::string id = entry.text();
                 if (!id.empty()) ids.push_back(id);
             }

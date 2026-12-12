@@ -231,7 +231,7 @@ namespace terila::world::worldgen {
         pe.projection = je.value("projection", "rigid");
         pe.weight = static_cast<int>(je.at("weight").integer(1));
         if (pe.type == PoolElement::Type::List) {
-            for (const json::Value child : je.value("elements", json::empty_array())) {
+            for (const json::Value child : je["elements"]) {
                 pe.elements.push_back(parse_pool_element(child));
             }
         }
