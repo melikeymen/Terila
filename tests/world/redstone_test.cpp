@@ -926,6 +926,34 @@ TEST(RedstoneTest, AnObserverPulsesOnAChangeInTheSameTickItArrived) {
     EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 15);
 }
 
+TEST(RedstoneTest, AnObserverStronglyPowersTheBlockBehindIt) {
+    Sim sim;
+    // It faces east, so it watches (1,0,0) and answers out of its back. The stone behind it
+    // carries the pulse to the lamp touching it and to the dust standing on it.
+    sim.set(0, 0, 0, observer_id(world::kDirEast, false));
+    sim.set(-1, 0, 0, kStone);
+    sim.set(-1, 1, 0, Sim::wire(0));
+    sim.set(-2, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(-2, 0, 0), kLampOff);
+    EXPECT_EQ(sim.at(-1, 1, 0), Sim::wire(0));
+
+    sim.set(1, 0, 0, kStone);
+    sim.changed(1, 0, 0);
+    sim.ticks(1);
+    ASSERT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
+    EXPECT_EQ(sim.at(-2, 0, 0), kLampOn);
+    EXPECT_EQ(sim.at(-1, 1, 0), Sim::wire(15));
+
+    // The pulse ends two ticks later and the lamp keeps its four tick hold.
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
+    EXPECT_EQ(sim.at(-2, 0, 0), kLampOff);
+    EXPECT_EQ(sim.at(-1, 1, 0), Sim::wire(0));
+    EXPECT_EQ(sim.redstone.pending(), 0u);
+}
+
 TEST(RedstoneTest, AnObserverFacesTheWayThePlayerLooks) {
     Sim sim;
     // Looking south it watches the cell south of it, and a steep look picks a vertical face.

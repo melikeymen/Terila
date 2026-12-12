@@ -7,6 +7,19 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A powered observer now strongly powers the block behind it, as the game does:
+  `ObserverBlock.getDirectSignal` hands the pulse to that block, so dust standing on
+  it and a mechanism touching it both answer. The observer's output cell is also woken
+  when the pulse starts and ends, which is what carried the signal to those cells in
+  the first place. `AnObserverStronglyPowersTheBlockBehindIt` covers the lamp and the
+  dust, the pulse end and an empty queue.
+- Every worldgen loader now finds its files and keeps its documents the same way. The four
+  copies of the input-directory search are one `input::read_text_anywhere()`, and the four
+  copies of the long-lived document list are one `json::parse_shared()`, which takes a lock
+  so a template parsed on a worker thread cannot race another. `read_worldgen_doc()` parses
+  a file once instead of once for every registry that reads it, and `settings.hpp`,
+  `ore_decoration.hpp`, `vegetation.hpp`, `entity_table.hpp`, `catalog.hpp` and `jigsaw.hpp`
+  call both. The includes that only served the removed copies are gone.
 - The simdjson layer has one shape. `json::Value` alone reads members, lists and numbers:
   the free helpers (`has`, `member`, `string_or`, `number_or`, `integer_or`, `bool_or`,
   `array_or_empty`), `Document::load_file`, `json::empty_array()`, `Value::items()` and the

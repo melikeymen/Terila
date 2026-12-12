@@ -18,8 +18,6 @@
 
 #include "data/json_dom.hpp"
 
-#include "data/json_dom.hpp"
-
 namespace terila::data {
 
 	// Paths here are relative to the input root: the store decides whether that is a directory

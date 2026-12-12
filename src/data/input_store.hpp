@@ -28,6 +28,10 @@ namespace terila::data::input {
     bool read(std::string_view relative, std::vector<std::uint8_t>& out);
     bool read_text(std::string_view relative, std::string& out);
 
+    // The mounted or embedded copy first, then input/ under the working directory and above
+    // it, which is where a test binary and a run from the build tree find the data.
+    bool read_text_anywhere(std::string_view relative, std::string& out);
+
     // Every file below a directory, relative to the input root and sorted, so walking the
     // registry payloads does not depend on directory order or on a filesystem being present.
     std::vector<std::string> files_under(std::string_view prefix);

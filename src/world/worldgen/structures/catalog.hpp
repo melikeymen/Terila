@@ -12,7 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -70,22 +70,31 @@ namespace terila::world::worldgen {
     };
 
     // The catalog keeps every parsed file for the life of the server: its values point into
-    // the buffer that the document owns.
-    inline json::Value read_worldgen_doc(const char* path) {
-        static std::vector<std::unique_ptr<json::Document>> documents;
+    // the buffer that the document owns. A file is parsed once, however many registries ask
+    // for it.
+    inline json::Value read_worldgen_doc(const std::string& path) {
+        static std::mutex lock;
+        static std::unordered_map<std::string, json::Value> loaded;
+        {
+            const std::lock_guard guard(lock);
+            if (const auto found = loaded.find(path); found != loaded.end()) {
+                return found->second;
+            }
+        }
+
         std::string text;
-        if (!data::input::read_text(path, text)) {
+        if (!data::input::read_text_anywhere(path, text)) {
             return json::Value{};
         }
-        auto document = std::make_unique<json::Document>();
-        if (std::string error; !document->load_text(text, error)) {
+        std::string error;
+        const json::Value root = json::parse_shared(text, error);
+        if (!root.valid() || !root["data"].is_array()) {
             return json::Value{};
         }
-        const json::Value root{ document->root(), true };
-        if (!root.contains("data") || !root["data"].is_array()) {
-            return json::Value{};
+        {
+            const std::lock_guard guard(lock);
+            loaded[path] = root;
         }
-        documents.push_back(std::move(document));
         return root;
     }
 

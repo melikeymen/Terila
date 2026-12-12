@@ -248,10 +248,11 @@ namespace terila::world::worldgen {
         static std::once_flag once;
         std::call_once(once, [&] {
             std::string text;
-            if (!data::input::read_text("worldgen/template_pools.json", text)) {
+            if (!data::input::read_text_anywhere("worldgen/template_pools.json", text)) {
                 return;
             }
-            const json::Value parsed = parse_document(text);
+            std::string error;
+            const json::Value parsed = json::parse_shared(text, error);
             for (const json::Value entry : parsed.at("data")) {
                 const std::string id = entry.at("id").text();
                 TemplatePool pool;
@@ -404,10 +405,11 @@ namespace terila::world::worldgen {
         // several threads.
         static const json::Value file = [] {
             std::string text;
-            if (!data::input::read_text("worldgen/processor_lists.json", text)) {
+            if (!data::input::read_text_anywhere("worldgen/processor_lists.json", text)) {
                 return json::Value{};
             }
-            return parse_document(text);
+            std::string error;
+            return json::parse_shared(text, error);
         }();
         if (!file.valid()) {
             return std::nullopt;
@@ -592,14 +594,15 @@ namespace terila::world::worldgen {
         }
 
         std::string text;
-        if (!data::input::read_text(template_path(id), text)) {
+        if (!data::input::read_text_anywhere(template_path(id), text)) {
             // Not negative-cached: the store may simply not be mounted yet, and a template
             // that is missing now can appear once the world's input is in place.
             return false;
         }
 
         {
-            const json::Value parsed = parse_document(text);
+            std::string error;
+            const json::Value parsed = json::parse_shared(text, error);
             if (!parsed.valid()) {
                 const std::lock_guard lock(mutex);
                 negative_cache.emplace(key, true);

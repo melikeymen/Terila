@@ -11,9 +11,6 @@
 #include "entity/mob_data.hpp"
 
 #include <cstddef>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -221,37 +218,15 @@ namespace terila::entity::data {
         return out.biome_lists.size();
     }
 
-    // The tests and the server both run with an input directory somewhere above the working
-    // directory, and an embedded build answers without a filesystem at all.
-    inline bool read_data_file(const std::string& relative, std::string& text) {
-        std::error_code ec;
-        for (const char* prefix : { "input/", "", "../input/", "../../input/", "../../../input/" }) {
-            const std::filesystem::path path = std::string(prefix) + relative;
-            if (!std::filesystem::is_regular_file(path, ec) || ec) {
-                ec.clear();
-                continue;
-            }
-            std::ifstream file(path, std::ios::binary);
-            if (!file) {
-                continue;
-            }
-            text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-            if (!text.empty()) {
-                return true;
-            }
-        }
-        return terila::data::input::read_text(relative, text);
-    }
-
     inline CatalogLoadResult load_catalog(MobCatalog& target) {
         CatalogLoadResult result;
         std::string entities;
         std::string traits;
-        if (!read_data_file("entities/minecraft.json", entities)) {
+        if (!terila::data::input::read_text_anywhere("entities/minecraft.json", entities)) {
             result.error = "cannot read entities/minecraft.json";
             return result;
         }
-        if (!read_data_file("entities/mob_traits.json", traits)) {
+        if (!terila::data::input::read_text_anywhere("entities/mob_traits.json", traits)) {
             result.error = "cannot read entities/mob_traits.json";
             return result;
         }
@@ -261,7 +236,7 @@ namespace terila::entity::data {
         }
 
         std::string biomes;
-        if (!read_data_file("worldgen/biomes.json", biomes)) {
+        if (!terila::data::input::read_text_anywhere("worldgen/biomes.json", biomes)) {
             result.error = "cannot read worldgen/biomes.json";
             return result;
         }

@@ -988,12 +988,21 @@ namespace terila::world {
                 return neighbour(pos, facing_of(state, true));
             case Kind::Comparator:
                 return neighbour(pos, facing_of(state, false));
+            case Kind::Observer:
+                return neighbour(pos, observer_output(state));
             case Kind::Plate:
             case Kind::WeightedPlate:
                 return neighbour(pos, kDirDown);
             default:
                 return pos;
             }
+        }
+
+        // The direction an observer sends its pulse: the side away from the cell it watches.
+        int observer_output(std::int32_t state) const {
+            const auto facing = states_.observer_facing.find(state);
+            return opposite_direction(facing == states_.observer_facing.end()
+                ? kDirNorth : facing->second);
         }
 
         // The signal a component at `src` sends toward `target`.
@@ -1016,16 +1025,10 @@ namespace terila::world {
             case Kind::Comparator:
                 return states_.comparator_powered.is_on(state) &&
                     facing_of(state, false) == dir ? comparator_output(src) : 0;
-            case Kind::Observer: {
-                if (!states_.observer_powered.is_on(state)) {
-                    return 0;
-                }
+            case Kind::Observer:
                 // The observer watches the cell it faces and answers out of its back.
-                const auto facing = states_.observer_facing.find(state);
-                const int watched = facing == states_.observer_facing.end()
-                    ? kDirNorth : facing->second;
-                return opposite_direction(watched) == dir ? 15 : 0;
-            }
+                return states_.observer_powered.is_on(state) && observer_output(state) == dir
+                    ? 15 : 0;
             case Kind::RedstoneBlock:
                 return 15;
             case Kind::Plate:
@@ -1091,6 +1094,14 @@ namespace terila::world {
                 else if (kind == Kind::Comparator) {
                     if (states_.comparator_powered.is_on(state) &&
                         facing_of(state, false) == toward) {
+                        return 15;
+                    }
+                }
+                else if (kind == Kind::Observer) {
+                    // A powered observer strongly powers the block behind it, so dust on top
+                    // of that block and a mechanism touching it both read the pulse.
+                    if (states_.observer_powered.is_on(state) &&
+                        observer_output(state) == toward) {
                         return 15;
                     }
                 }

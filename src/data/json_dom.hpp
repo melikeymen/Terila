@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -323,5 +325,21 @@ namespace terila::data::json {
         simdjson::dom::array array_{};
         bool valid_ = false;
     };
+
+    // Parses a document and keeps it for the life of the process: the values handed out point
+    // into the buffer that document owns. Templates and pools load from worker threads too,
+    // so the list takes a lock.
+    inline Value parse_shared(std::string_view text, std::string& error) {
+        static std::mutex lock;
+        static std::vector<std::unique_ptr<Document>> documents;
+        auto document = std::make_unique<Document>();
+        if (!document->load_text(text, error)) {
+            return {};
+        }
+        const Value root{ document->root(), true };
+        const std::lock_guard guard(lock);
+        documents.push_back(std::move(document));
+        return root;
+    }
 
 } // namespace terila::data::json
