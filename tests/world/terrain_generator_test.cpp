@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 
+#include "data/json_dom.hpp"
 #include "world/worldgen/density/climate.hpp"
 
 using namespace terila::world;
@@ -1454,32 +1455,48 @@ TEST(PopulationTest, RealTerrainIsSpawnedInItsOwnLight) {
 // The tree the nearest-biome search walks must answer exactly what a scan of the whole
 // table answers, ties going to the entry the table lists first.
 TEST(BiomeParametersTest, NearestTreeAnswersWhatTheWholeTableScanAnswers) {
-    nlohmann::json root;
-    auto& biomes = root["data"]["minecraft/overworld"]["values"]["biomes"];
+    const auto number_text = [](double value) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.17g", value);
+        return std::string(text);
+    };
+    std::string biomes;
     std::mt19937 rng(20261201u);
     std::uniform_real_distribution<double> bound(-1.0, 1.0);
     for (int entry = 0; entry < 64; ++entry) {
-        nlohmann::json parameters = nlohmann::json::object();
+        std::map<std::string, std::string> parameters;
         for (const char* axis : { "temperature", "humidity", "continentalness", "erosion",
                  "depth", "weirdness" }) {
             const double low = bound(rng);
             const double high = entry % 7 == 0 ? low : std::min(1.0, low + std::abs(bound(rng)));
-            parameters[axis] = nlohmann::json::array({ low, high });
+            parameters[axis] = "[" + number_text(low) + "," + number_text(high) + "]";
         }
         // Some entries spell a surface biome's depth as one value, the shape the real table
         // writes, and some carry the offset the game charges.
         if (entry % 7 == 0) {
-            parameters["depth"] = 0.0;
+            parameters["depth"] = number_text(0.0);
         }
-        parameters["offset"] = entry % 3 == 0 ? 0.05 : 0.0;
-        nlohmann::json value = nlohmann::json::object();
-        value["biome"] = "minecraft:biome_" + std::to_string(entry);
-        value["parameters"] = parameters;
-        biomes.push_back(std::move(value));
+        parameters["offset"] = number_text(entry % 3 == 0 ? 0.05 : 0.0);
+        std::string body;
+        for (const auto& [axis, text] : parameters) {
+            if (!body.empty()) {
+                body.push_back(',');
+            }
+            body += terila::data::json::quote(axis) + ":" + text;
+        }
+        if (!biomes.empty()) {
+            biomes.push_back(',');
+        }
+        biomes += "{\"biome\":" +
+            terila::data::json::quote("minecraft:biome_" + std::to_string(entry)) +
+            ",\"parameters\":{" + body + "}}";
     }
 
     worldgen::BiomeParameters table;
-    ASSERT_TRUE(table.load(root, "minecraft/overworld"));
+    ASSERT_TRUE(table.load(
+        "{\"data\":{\"minecraft/overworld\":{\"values\":{\"biomes\":[" + biomes +
+            "]}}}}",
+        "minecraft/overworld"));
 
     std::uniform_real_distribution<double> climate(-1.2, 1.2);
     for (int probe = 0; probe < 20000; ++probe) {

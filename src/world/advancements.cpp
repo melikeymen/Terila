@@ -5,7 +5,7 @@
 #include "nbt/nbt_text.hpp"
 #include "nbt/nbt_value.hpp"
 
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -16,7 +16,7 @@ namespace terila::world::advancements {
 
     namespace {
 
-        using json = nlohmann::json;
+        namespace json = terila::data::json;
 
         // Keys a component can carry. Anything else - the click and hover events a data pack
         // may name - is dropped, because a malformed one would make the client throw the
@@ -30,33 +30,33 @@ namespace terila::world::advancements {
             return keys;
         }
 
-        nbt::NbtValue to_tag(const json& node) {
+        nbt::NbtValue to_tag(const json::Value& node) {
             if (node.is_string()) {
-                return nbt::NbtValue(node.get<std::string>());
+                return nbt::NbtValue(node.text());
             }
             if (node.is_boolean()) {
-                return nbt::NbtValue(static_cast<std::int8_t>(node.get<bool>() ? 1 : 0));
+                return nbt::NbtValue(static_cast<std::int8_t>(node.boolean() ? 1 : 0));
             }
-            if (node.is_number_integer()) {
-                const auto value = node.get<std::int64_t>();
+            if (node.is_integer()) {
+                const auto value = node.integer();
                 if (value >= INT32_MIN && value <= INT32_MAX) {
                     return nbt::NbtValue(static_cast<std::int32_t>(value));
                 }
                 return nbt::NbtValue(value);
             }
             if (node.is_number_float()) {
-                return nbt::NbtValue(node.get<double>());
+                return nbt::NbtValue(node.number());
             }
             if (node.is_array()) {
                 nbt::NbtList list;
-                for (const auto& child : node) {
+                for (const json::Value child : node) {
                     list.push_back(to_tag(child));
                 }
                 return nbt::NbtValue(std::move(list));
             }
             if (node.is_object()) {
                 nbt::NbtCompound map;
-                for (const auto& [key, child] : node.items()) {
+                for (const auto& [key, child] : node.members()) {
                     if (component_keys().count(key) == 0) {
                         continue;
                     }
@@ -70,44 +70,44 @@ namespace terila::world::advancements {
         }
 
         // The count a predicate asks for: either a plain number or {"min": n}.
-        std::int32_t count_of(const json& node) {
-            if (node.is_number_integer()) {
-                return node.get<std::int32_t>();
+        std::int32_t count_of(const json::Value& node) {
+            if (node.is_integer()) {
+                return static_cast<std::int32_t>(node.integer());
             }
             if (node.is_object()) {
-                if (node.contains("min") && node["min"].is_number_integer()) {
-                    return node["min"].get<std::int32_t>();
+                if (node.at("min").is_integer()) {
+                    return static_cast<std::int32_t>(node.at("min").integer());
                 }
             }
             return 1;
         }
 
-        void read_item_tests(const json& conditions, std::vector<ItemTest>& tests) {
-            const auto found = conditions.find("items");
-            if (found == conditions.end() || !found->is_array()) {
+        void read_item_tests(const json::Value& conditions, std::vector<ItemTest>& tests) {
+            const json::Value found = conditions.at("items");
+            if (!found.is_array()) {
                 return;
             }
-            for (const auto& predicate : *found) {
+            for (const json::Value predicate : found) {
                 if (!predicate.is_object()) {
                     continue;
                 }
                 ItemTest test;
                 if (predicate.contains("count")) {
-                    test.min_count = count_of(predicate["count"]);
+                    test.min_count = count_of(predicate.at("count"));
                 }
-                const auto items = predicate.find("items");
-                if (items == predicate.end()) {
+                const json::Value items = predicate.at("items");
+                if (!items.valid()) {
                     continue;
                 }
                 // A predicate names one item or a list of them; both mean "any of these".
                 std::vector<std::string> names;
-                if (items->is_string()) {
-                    names.push_back(items->get<std::string>());
+                if (items.is_string()) {
+                    names.push_back(items.text());
                 }
-                else if (items->is_array()) {
-                    for (const auto& name : *items) {
+                else if (items.is_array()) {
+                    for (const json::Value name : items) {
                         if (name.is_string()) {
-                            names.push_back(name.get<std::string>());
+                            names.push_back(name.text());
                         }
                     }
                 }
@@ -123,14 +123,12 @@ namespace terila::world::advancements {
     } // namespace
 
     std::vector<std::uint8_t> component_nbt(std::string_view text) {
-        try {
-            const auto node = json::parse(text.begin(), text.end());
-            return nbt::encode_nbt(to_tag(node));
-        }
-        catch (const std::exception& error) {
-            LOG_WARN(Data, "advancement component rejected: {}", error.what());
+        json::Document document;
+        if (std::string error; !document.load_text(text, error)) {
+            LOG_WARN(Data, "advancement component rejected: {}", error);
             return nbt::text_component_nbt(std::string(text));
         }
+        return nbt::encode_nbt(to_tag(json::Value{ document.root(), true }));
     }
 
     bool Progress::done(std::string_view advancement, std::string_view criterion) const {
@@ -173,24 +171,26 @@ namespace terila::world::advancements {
         }
 
         // Tags first: the criteria are read against them.
-        try {
-            const auto tags = json::parse(item_tags_json.begin(), item_tags_json.end());
-            if (tags.contains("data") && tags["data"].is_array()) {
-                for (const auto& entry : tags["data"]) {
+        {
+            json::Document document;
+            std::string error;
+            if (!document.load_text(item_tags_json, error)) {
+                LOG_WARN(Data, "advancement item tags unreadable: {}", error);
+            }
+            else {
+                const json::Value tags{ document.root(), true };
+                for (const json::Value entry : tags.at("data")) {
                     if (!entry.contains("id") || !entry.contains("values")) {
                         continue;
                     }
-                    auto& items = tree.tag_items_[entry["id"].get<std::string>()];
-                    for (const auto& value : entry["values"]) {
+                    auto& items = tree.tag_items_[entry.at("id").text()];
+                    for (const json::Value value : entry.at("values")) {
                         if (value.is_string()) {
-                            items.insert(value.get<std::string>());
+                            items.insert(value.text());
                         }
                     }
                 }
             }
-        }
-        catch (const std::exception& error) {
-            LOG_WARN(Data, "advancement item tags unreadable: {}", error.what());
         }
 
         // A tag that names another tag is folded into the one that names it, so a test never
@@ -226,54 +226,52 @@ namespace terila::world::advancements {
             entry.second = std::move(folded);
         }
 
-        json root;
-        try {
-            root = json::parse(text.begin(), text.end());
-        }
-        catch (const std::exception& error) {
-            LOG_ERROR(Data, "advancement pack unreadable: {}", error.what());
+        json::Document document;
+        if (std::string error; !document.load_text(text, error)) {
+            LOG_ERROR(Data, "advancement pack unreadable: {}", error);
             return tree;
         }
-        const auto entries = root.find("data");
-        if (entries == root.end() || !entries->is_array()) {
+        const json::Value root{ document.root(), true };
+        const json::Value entries = root.at("data");
+        if (!entries.is_array()) {
             LOG_ERROR(Data, "advancement pack carries no data array");
             return tree;
         }
 
-        for (const auto& entry : *entries) {
+        for (const json::Value entry : entries) {
             if (!entry.contains("id") || !entry.contains("value")) {
                 continue;
             }
             Advancement advancement;
-            advancement.id = entry["id"].get<std::string>();
-            const auto& value = entry["value"];
+            advancement.id = entry.at("id").text();
+            const json::Value value = entry.at("value");
 
-            if (value.contains("parent") && value["parent"].is_string()) {
-                advancement.parent = value["parent"].get<std::string>();
+            if (value.at("parent").is_string()) {
+                advancement.parent = value.at("parent").text();
             }
             if (value.contains("sends_telemetry_event")) {
                 advancement.telemetry = value.value("sends_telemetry_event", false);
             }
 
-            if (value.contains("display") && value["display"].is_object()) {
-                const auto& display = value["display"];
+            if (value.at("display").is_object()) {
+                const json::Value display = value.at("display");
                 Display wire;
                 if (display.contains("title")) {
-                    wire.title = component_nbt(display["title"].dump());
+                    wire.title = component_nbt(display.at("title").dump());
                 }
                 else {
                     wire.title = nbt::text_component_nbt(advancement.id);
                 }
                 if (display.contains("description")) {
-                    wire.description = component_nbt(display["description"].dump());
+                    wire.description = component_nbt(display.at("description").dump());
                 }
                 else {
                     wire.description = nbt::text_component_nbt(advancement.id);
                 }
-                if (display.contains("icon") && display["icon"].is_object()) {
-                    const auto& icon = display["icon"];
-                    if (icon.contains("id") && icon["id"].is_string()) {
-                        const auto name = icon["id"].get<std::string>();
+                if (display.at("icon").is_object()) {
+                    const json::Value icon = display.at("icon");
+                    if (icon.at("id").is_string()) {
+                        const auto name = icon.at("id").text();
                         const auto found = item_ids.find(name);
                         if (found != item_ids.end()) {
                             wire.icon_item = found->second;
@@ -284,11 +282,12 @@ namespace terila::world::advancements {
                         }
                     }
                     if (icon.contains("count")) {
-                        wire.icon_count = icon["count"].get<std::int32_t>();
+                        wire.icon_count =
+                            static_cast<std::int32_t>(icon.at("count").integer());
                     }
                 }
-                if (display.contains("frame") && display["frame"].is_string()) {
-                    const auto frame = display["frame"].get<std::string>();
+                if (display.at("frame").is_string()) {
+                    const auto frame = display.at("frame").text();
                     wire.frame = frame == "challenge" ? 1 : (frame == "goal" ? 2 : 0);
                 }
                 if (display.contains("show_toast")) {
@@ -297,35 +296,34 @@ namespace terila::world::advancements {
                 if (display.contains("hidden")) {
                     wire.hidden = display.value("hidden", false);
                 }
-                if (display.contains("background") && display["background"].is_string()) {
-                    wire.background = display["background"].get<std::string>();
+                if (display.at("background").is_string()) {
+                    wire.background = display.at("background").text();
                 }
                 advancement.display = std::move(wire);
             }
 
-            if (value.contains("criteria") && value["criteria"].is_object()) {
-                for (const auto& [name, criterion] : value["criteria"].items()) {
+            if (value.at("criteria").is_object()) {
+                for (const auto& [name, criterion] : value.at("criteria").members()) {
                     Criterion resolved;
                     resolved.name = name;
-                    if (criterion.contains("trigger") && criterion["trigger"].is_string()) {
-                        resolved.trigger = criterion["trigger"].get<std::string>();
+                    if (criterion.at("trigger").is_string()) {
+                        resolved.trigger = criterion.at("trigger").text();
                     }
                     if (resolved.trigger == "minecraft:inventory_changed" &&
-                        criterion.contains("conditions") &&
-                        criterion["conditions"].is_object()) {
-                        read_item_tests(criterion["conditions"], resolved.items);
+                        criterion.at("conditions").is_object()) {
+                        read_item_tests(criterion.at("conditions"), resolved.items);
                     }
                     advancement.criteria.push_back(std::move(resolved));
                 }
             }
 
-            if (value.contains("requirements") && value["requirements"].is_array()) {
-                for (const auto& group : value["requirements"]) {
+            if (value.at("requirements").is_array()) {
+                for (const json::Value group : value.at("requirements")) {
                     std::vector<std::string> names;
                     if (group.is_array()) {
-                        for (const auto& name : group) {
+                        for (const json::Value name : group) {
                             if (name.is_string()) {
-                                names.push_back(name.get<std::string>());
+                                names.push_back(name.text());
                             }
                         }
                     }

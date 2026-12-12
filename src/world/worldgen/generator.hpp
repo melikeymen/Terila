@@ -31,7 +31,7 @@
 #include "world/worldgen/surface/material.hpp"
 #include "world/worldgen/structures/structures.hpp"
 #include "world/worldgen/surface/ores.hpp"
-#include "world/worldgen/feature/vegetation_plan.hpp"
+#include "world/worldgen/feature/vegetation.hpp"
 #include "world/worldgen/surface/vegetation.hpp"
 #include "log/logger.hpp"
 
@@ -151,7 +151,8 @@ namespace terila::world::worldgen {
             surface_secondary_noise_ =
                 settings_.density().noise("minecraft:surface_secondary");
 
-            if (!material_.load(settings_.material_rules(), settings_.material_conditions(),
+            if (!material_.load(settings_.material_rules_text(),
+                settings_.material_conditions_text(),
                 settings_.density(),
                 [&block](std::string_view name) { return block(name); },
                 [this](std::string_view name) -> std::optional<std::int32_t> {

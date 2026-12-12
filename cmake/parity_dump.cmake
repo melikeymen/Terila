@@ -12,7 +12,7 @@ add_executable(worldgen_dump
 )
 
 target_include_directories(worldgen_dump PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(worldgen_dump PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson)
+target_link_libraries(worldgen_dump PRIVATE simdjson::simdjson)
 
 if(MSVC)
     target_compile_options(worldgen_dump PRIVATE /utf-8)
@@ -23,4 +23,4 @@ if(WIN32)
 endif()
 
 terila_copy_runtime(worldgen_dump)
-target_link_libraries(worldgen_dump PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson terila_simd)
+target_link_libraries(worldgen_dump PRIVATE simdjson::simdjson terila_simd)

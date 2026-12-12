@@ -8,7 +8,7 @@
 #include "data/input_store.hpp"
 #include "data/registry_data.hpp"
 
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -221,35 +221,35 @@ namespace terila::world::worldgen {
             return false;
         }
 
-        try {
-            const nlohmann::json parsed = nlohmann::json::parse(text);
-            const nlohmann::json& size = parsed.at("size");
-            out.size_x = size.at("x").get<std::int32_t>();
-            out.size_y = size.at("y").get<std::int32_t>();
-            out.size_z = size.at("z").get<std::int32_t>();
-
-            const auto blocks = parsed.find("blocks");
-            if (blocks == parsed.end() || !blocks->is_object()) {
-                return true;
-            }
-            for (auto entry = blocks->begin(); entry != blocks->end(); ++entry) {
-                const std::int32_t state = entry.key().find("minecraft:structure_void") == 0
-                    ? kStructureVoid : resolve(entry.key());
-                for (const nlohmann::json& position : entry.value()) {
-                    if (!position.is_array() || position.size() < 3) {
-                        continue;
-                    }
-                    TemplateCell cell;
-                    cell.x = position.at(0).get<std::int32_t>();
-                    cell.y = position.at(1).get<std::int32_t>();
-                    cell.z = position.at(2).get<std::int32_t>();
-                    cell.state = state;
-                    out.cells.push_back(cell);
-                }
-            }
-        }
-        catch (const std::exception&) {
+        terila::data::json::Document document;
+        if (std::string error; !document.load_text(text, error)) {
             return false;
+        }
+
+        const auto parsed = terila::data::json::Value{ document.root(), true };
+        const auto size = parsed["size"];
+        out.size_x = static_cast<std::int32_t>(size["x"].integer());
+        out.size_y = static_cast<std::int32_t>(size["y"].integer());
+        out.size_z = static_cast<std::int32_t>(size["z"].integer());
+
+        const auto blocks = parsed["blocks"];
+        if (!blocks.is_object()) {
+            return true;
+        }
+        for (const auto& [key, positions] : blocks.members()) {
+            const std::int32_t state = key.find("minecraft:structure_void") == 0
+                ? kStructureVoid : resolve(key);
+            for (const auto& position : positions.items()) {
+                if (!position.is_array() || position.size() < 3) {
+                    continue;
+                }
+                TemplateCell cell;
+                cell.x = static_cast<std::int32_t>(position.at(0).integer());
+                cell.y = static_cast<std::int32_t>(position.at(1).integer());
+                cell.z = static_cast<std::int32_t>(position.at(2).integer());
+                cell.state = state;
+                out.cells.push_back(cell);
+            }
         }
         return true;
     }

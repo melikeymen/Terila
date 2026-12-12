@@ -25,10 +25,10 @@ proposes a modular target with migration phases.
 | Carver | `carver.hpp` (725) | Cave/canyon carvers from `carver.json`; produces a `CarvingMask` over a 17×17 chunk ring, applied into the block array. |
 | Surface rules | `surface/material.hpp` (504) | Material rule chain (`material_rule.json`/`material_condition.json`) evaluated per solid cell with depth-above/below + fluid height context. |
 | Ores | `surface/ores.hpp` (361), `feature/ore_decoration.hpp` (1410) | Ore veins + some decoration; biome-gated at quart resolution with a cell cache. |
-| Vegetation | `surface/vegetation.hpp` (282), `feature/vegetation_plan.hpp` (618), `feature/state_provider.hpp` (444) | Trees/cacti/ground cover from placed features; trunk/canopy placement. |
+| Vegetation | `surface/vegetation.hpp` (282), `feature/vegetation.hpp` (618), `feature/state_provider.hpp` (444) | Trees/cacti/ground cover from placed features; trunk/canopy placement. |
 | Structures | `structures/` (catalog 328, jigsaw 982, template 266, site 154, placement 109, writer 140, types/*) | Spread-grid structure sets; template-pool jigsaw + ruined portal + shipwreck; per-thread plan cache (256 slots). |
 | Chunk write-out | `chunk_sections.hpp` (140) | Packs the flat `blocks[]` array into paletted sections + biome container. |
-| GPU density | `gpu/density_plan.hpp` (315), `density_device.{hpp,cpp}` (913/458) | Optional device evaluation of the same `DfNode` tree; auto-benchmark picks faster backend once. |
+| GPU density | `gpu/density.hpp` (315), `density_device.{hpp,cpp}` (913/458) | Optional device evaluation of the same `DfNode` tree; auto-benchmark picks faster backend once. |
 | Dimension | `dimension.hpp` (172) | Per-dimension noise preset/biome preset/min_y/height; overworld/nether/end stubs. |
 
 ### 1.2 Data flow today

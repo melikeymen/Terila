@@ -27,7 +27,7 @@
 #include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -75,7 +75,7 @@ namespace terila::world::worldgen {
                 if (found == biomes_.end()) {
                     continue;
                 }
-                const Plan plan = derive(*found->second);
+                const Plan plan = derive(found->second);
                 terrain::Biome& biome = biomes[index];
 
                 if (plan.trees_per_chunk > 0.0 && !plan.species.empty()) {
@@ -114,7 +114,7 @@ namespace terila::world::worldgen {
         }
 
     private:
-        using Json = nlohmann::json;
+        using Json = json::Value;
 
         struct Plan {
             double trees_per_chunk = 0.0;
@@ -138,7 +138,7 @@ namespace terila::world::worldgen {
         }
 
         static bool index(const Json& root, const char* name,
-            std::unordered_map<std::string, const Json*>& out) {
+            std::unordered_map<std::string, Json>& out) {
             if (root.is_null()) {
                 LOG_WARN(Chunk, "worldgen: the {} registry is missing", name);
                 return false;
@@ -152,7 +152,7 @@ namespace terila::world::worldgen {
                 if (id.empty() || !entry.contains("data")) {
                     continue;
                 }
-                out[id] = &entry["data"];
+                out[id] = entry["data"];
             }
             return true;
         }
@@ -174,7 +174,7 @@ namespace terila::world::worldgen {
                     if (found == placed_.end()) {
                         continue;
                     }
-                    add_placed(*found->second, plan);
+                    add_placed(found->second, plan);
                 }
             }
             return plan;
@@ -183,7 +183,7 @@ namespace terila::world::worldgen {
         // A name the data uses can be a configured feature or a placed one that only wraps
         // it. A selector of a savanna names `acacia_checked`, which is the acacia tree with a
         // survival check in front of it, so the wrapper is followed to what actually grows.
-        const Json* resolve(const std::string& id) const {
+        Json resolve(const std::string& id) const {
             std::string name = id;
             for (int hop = 0; hop < 8 && !name.empty(); ++hop) {
                 if (const auto found = configured_.find(name); found != configured_.end()) {
@@ -191,26 +191,26 @@ namespace terila::world::worldgen {
                 }
                 const auto placed = placed_.find(name);
                 if (placed == placed_.end()) {
-                    return nullptr;
+                    return Json{};
                 }
-                name = placed->second->value("feature", std::string());
+                name = placed->second.value("feature", std::string());
             }
-            return nullptr;
+            return Json{};
         }
 
         void add_placed(const Json& placed, Plan& plan) {
-            const Json* found = resolve(placed.value("feature", std::string()));
-            if (found == nullptr) {
+            const Json found = resolve(placed.value("feature", std::string()));
+            if (!found.valid()) {
                 return;
             }
             double patch = 1.0;
             const double starts = expected_starts(
-                placed.contains("placement") ? placed["placement"] : Json::array(), patch);
+                placed.contains("placement") ? placed["placement"] : json::empty_array(), patch);
             if (starts <= 0.0) {
                 return;
             }
             const double blocks = starts * patch;
-            const Json& configured = *found;
+            const Json& configured = found;
             const std::string type = configured.value("type", std::string());
 
             if (type == "minecraft:simple_block") {
@@ -244,11 +244,10 @@ namespace terila::world::worldgen {
             }
 
             if (type == "minecraft:block_column") {
-                if (!configured.contains("layers") || !configured["layers"].is_array() ||
-                    configured["layers"].empty()) {
+                if (!configured["layers"].is_array() || configured["layers"].size() == 0) {
                     return;
                 }
-                const Json& layer = configured["layers"].front();
+                const Json layer = configured["layers"].at(0);
                 const auto name = block_name(layer.value("provider", Json()));
                 if (!name) {
                     return;
@@ -316,8 +315,8 @@ namespace terila::world::worldgen {
             // leaves those starts without a tree, the way the game leaves them empty.
             double total = 0.0;
             for (const auto& offer : offers) {
-                const Json* found = resolve(offer.id);
-                if (found != nullptr && found->value("type", std::string()) == "minecraft:tree") {
+                const Json found = resolve(offer.id);
+                if (found.valid() && found.value("type", std::string()) == "minecraft:tree") {
                     total += offer.weight;
                 }
             }
@@ -325,11 +324,11 @@ namespace terila::world::worldgen {
                 return;
             }
             for (const auto& offer : offers) {
-                const Json* found = resolve(offer.id);
-                if (found == nullptr || found->value("type", std::string()) != "minecraft:tree") {
+                const Json found = resolve(offer.id);
+                if (!found.valid() || found.value("type", std::string()) != "minecraft:tree") {
                     continue;
                 }
-                if (add_species(*found, offer.weight, plan)) {
+                if (add_species(found, offer.weight, plan)) {
                     plan.trees_per_chunk += starts * offer.weight / total;
                 }
             }
@@ -542,7 +541,7 @@ namespace terila::world::worldgen {
         // The block state providers, in the shape the registry dump has: the entries live one
         // level down and carry the same id/data pair as the other registries.
         static bool index_registry(const Json& root,
-            std::unordered_map<std::string, const Json*>& out) {
+            std::unordered_map<std::string, Json>& out) {
             if (root.is_null() || !root.contains("registries")) {
                 return false;
             }
@@ -556,14 +555,27 @@ namespace terila::world::worldgen {
                 if (id.empty() || !entry.contains("data")) {
                     continue;
                 }
-                out[id] = &entry["data"];
+                out[id] = entry["data"];
             }
             return true;
         }
 
+        // The plans live as long as the server, so the documents that own their buffers do
+        // too. A failed parse only leaves a warning; the caller sees an empty value.
+        static Json parse_document(const std::string& text, const std::string& name) {
+            static std::vector<std::unique_ptr<json::Document>> documents;
+            auto document = std::make_unique<json::Document>();
+            if (std::string error; !document->load_text(text, error)) {
+                LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", name, error);
+                return Json{};
+            }
+            documents.push_back(std::move(document));
+            return Json{ documents.back()->root(), true };
+        }
+
         // The tests and the server both run with an input directory somewhere above the
         // working directory, and an embedded build answers without a filesystem at all.
-        static nlohmann::json read_json(const std::string& relative) {
+        static json::Value read_json(const std::string& relative) {
             std::error_code ec;
             for (const char* prefix : { "input/", "", "../input/", "../../input/" }) {
                 const std::filesystem::path path = std::string(prefix) + relative;
@@ -580,26 +592,19 @@ namespace terila::world::worldgen {
                 if (text.empty()) {
                     continue;
                 }
-                try {
-                    return nlohmann::json::parse(text);
+                if (auto parsed = parse_document(text, path.string()); parsed.valid()) {
+                    return parsed;
                 }
-                catch (const std::exception& error) {
-                    LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", path.string(),
-                        error.what());
-                    return nlohmann::json{};
-                }
+                return json::Value{};
             }
             std::string text;
-            if (data::input::read_text(relative, text)) {
-                try {
-                    return nlohmann::json::parse(text);
-                }
-                catch (const std::exception& error) {
-                    LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", relative, error.what());
+            if (data::input::read_text(relative, text) && !text.empty()) {
+                if (auto parsed = parse_document(text, relative); parsed.valid()) {
+                    return parsed;
                 }
             }
             LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
-            return nlohmann::json{};
+            return json::Value{};
         }
 
         terrain::IdResolver block_;
@@ -607,10 +612,10 @@ namespace terila::world::worldgen {
         Json placed_doc_;
         Json biomes_doc_;
         Json provider_doc_;
-        std::unordered_map<std::string, const Json*> configured_;
-        std::unordered_map<std::string, const Json*> placed_;
-        std::unordered_map<std::string, const Json*> biomes_;
-        std::unordered_map<std::string, const Json*> providers_by_name_;
+        std::unordered_map<std::string, Json> configured_;
+        std::unordered_map<std::string, Json> placed_;
+        std::unordered_map<std::string, Json> biomes_;
+        std::unordered_map<std::string, Json> providers_by_name_;
         std::vector<StateProvider> providers_;
         bool loaded_ = false;
     };

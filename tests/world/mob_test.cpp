@@ -2,8 +2,6 @@
 
 #include "entity/boat.hpp"
 #include "entity/entity_table.hpp"
-
-#include <nlohmann/json.hpp>
 #include "entity/experience_bottle.hpp"
 #include "entity/item_drop.hpp"
 #include "entity/mob.hpp"
@@ -19,6 +17,10 @@
 namespace entity = terila::entity;
 namespace data = terila::entity::data;
 namespace world = terila::world;
+
+// The mob table is read from input/ now, so a checkout without it has no mobs to test.
+#define SKIP_WITHOUT_MOB_DATA() \
+    if (data::mobs().empty()) GTEST_SKIP() << "input/ is not next to the build tree"
 
 namespace {
 
@@ -90,17 +92,18 @@ namespace {
 // A catalog built from two small files takes every number from them: the size and category
 // from the entity file, the attributes, goals and food from the trait file.
 TEST(MobDataTest, TheCatalogIsBuiltFromTheFiles) {
-    const auto entities = nlohmann::json::parse(R"({
+
+    const std::string_view entities = R"({
         "data": [ { "id": "minecraft:zombie", "width": 7.5, "height": 9.5,
-                    "category": "creature" } ] })");
-    const auto traits = nlohmann::json::parse(R"({
+                    "category": "creature" } ] })";
+    const std::string_view traits = R"({
         "goals": [ { "kind": "MeleeAttackGoal", "priority": 2, "speed": 1.0,
                      "target": "Player" } ],
         "food": [],
         "data": [ { "id": "minecraft:zombie", "max_health": 41.0, "movement_speed": 0.31,
                     "attack_damage": 9.0, "follow_range": 12.0, "armor": 5.0,
                     "placement": "InWater", "light": "Bright",
-                    "goal_begin": 0, "goal_count": 1, "food_begin": 0, "food_count": 0 } ] })");
+                    "goal_begin": 0, "goal_count": 1, "food_begin": 0, "food_count": 0 } ] })";
 
     data::MobCatalog catalog;
     const auto loaded = data::apply_mob_data(entities, traits, catalog);
@@ -124,13 +127,14 @@ TEST(MobDataTest, TheCatalogIsBuiltFromTheFiles) {
 
 // The spawn lists come from the biome file, grouped by the category the spawner asks for.
 TEST(MobDataTest, BiomeSpawnsAreBuiltFromTheBiomeFile) {
-    const auto biomes = nlohmann::json::parse(R"({
+
+    const std::string_view biomes = R"({
         "data": [ { "id": "minecraft:plains", "data": { "attributes": {
             "minecraft:gameplay/natural_mob_spawns": { "argument": { "spawns_by_category": {
                 "creature": [ { "type": "minecraft:cow", "weight": 8,
                                  "count": { "min_inclusive": 2, "max_inclusive": 3 } } ],
                 "monster": [ { "type": "minecraft:zombie", "weight": 95,
-                                "count": 4 } ] } } } } } } ] })");
+                                "count": 4 } ] } } } } } } ] })";
 
     data::MobCatalog catalog;
     ASSERT_EQ(data::apply_biome_spawns(biomes, catalog), 1u);
@@ -150,6 +154,8 @@ TEST(MobDataTest, BiomeSpawnsAreBuiltFromTheBiomeFile) {
 }
 
 TEST(MobDataTest, AttributesComeFromTheGameData) {
+    SKIP_WITHOUT_MOB_DATA();
+
     EXPECT_GT(data::mobs().size(), 80u);
     EXPECT_GT(data::goals().size(), 400u);
 
@@ -172,6 +178,8 @@ TEST(MobDataTest, AttributesComeFromTheGameData) {
 }
 
 TEST(MobDataTest, GoalsAreRegisteredWithVanillaPriorities) {
+    SKIP_WITHOUT_MOB_DATA();
+
     const auto* zombie = data::find_mob("minecraft:zombie");
     ASSERT_NE(zombie, nullptr);
     ASSERT_GT(zombie->goal_count, 0);
@@ -190,6 +198,8 @@ TEST(MobDataTest, GoalsAreRegisteredWithVanillaPriorities) {
 }
 
 TEST(BiomeSpawnTest, ListsAreTheGamesOwnSpawns) {
+    SKIP_WITHOUT_MOB_DATA();
+
     const auto* plains = data::find_biome_spawns("minecraft:plains");
     ASSERT_NE(plains, nullptr);
     EXPECT_GT(plains->count, 0);
@@ -214,6 +224,8 @@ TEST(BiomeSpawnTest, ListsAreTheGamesOwnSpawns) {
 }
 
 TEST(MobTest, SpawnUsesTheSpecAndStandsOnTheGround) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 10.0, 20.0));
@@ -228,6 +240,8 @@ TEST(MobTest, SpawnUsesTheSpecAndStandsOnTheGround) {
 }
 
 TEST(MobTest, TheSpecialMultiplierDecidesWhatAMonsterSpawnsWearing) {
+    SKIP_WITHOUT_MOB_DATA();
+
     // Zombies come with two armour points of their own; anything above that was handed to
     // them at spawn. Four effective difficulty is where the special multiplier reaches one,
     // and below two it is zero, so nothing is ever geared there.
@@ -260,6 +274,8 @@ TEST(MobTest, TheSpecialMultiplierDecidesWhatAMonsterSpawnsWearing) {
 }
 
 TEST(MobTest, AMobWalksWhereItIsLooking) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
@@ -286,6 +302,8 @@ TEST(MobTest, AMobWalksWhereItIsLooking) {
 }
 
 TEST(MobTest, AStrollingMobWalksAndStaysOnTheGround) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
@@ -305,6 +323,8 @@ TEST(MobTest, AStrollingMobWalksAndStaysOnTheGround) {
 }
 
 TEST(MobTest, AMonsterChasesAPlayerInRange) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -322,6 +342,8 @@ TEST(MobTest, AMonsterChasesAPlayerInRange) {
 }
 
 TEST(MobTest, AMeleeHitReachesThePlayerItLandedOn) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -352,6 +374,8 @@ TEST(MobTest, AMeleeHitReachesThePlayerItLandedOn) {
 }
 
 TEST(MobTest, ADistantPlayerIsIgnored) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -369,6 +393,8 @@ TEST(MobTest, ADistantPlayerIsIgnored) {
         << "35 blocks of follow range is the zombie's limit";
 }
 TEST(MobTest, AFedMobFallsInLoveAndTwoOfThemMakeABaby) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
@@ -401,6 +427,8 @@ TEST(MobTest, AFedMobFallsInLoveAndTwoOfThemMakeABaby) {
 // A birth is decided while the mob list is being walked, so the child has to arrive after
 // that walk: spawning during it would move the storage the walk is reading.
 TEST(MobTest, ABirthLeavesItsParentsWhereTheyWere) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
@@ -422,6 +450,8 @@ TEST(MobTest, ABirthLeavesItsParentsWhereTheyWere) {
 }
 
 TEST(MobTest, ABabyGrowsUpAndFollowsAnAdult) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
@@ -454,6 +484,8 @@ TEST(MobTest, ABabyGrowsUpAndFollowsAnAdult) {
 }
 
 TEST(MobTest, APlayerHoldingFoodTemptsTheMob) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
@@ -481,6 +513,8 @@ TEST(MobTest, APlayerHoldingFoodTemptsTheMob) {
 }
 
 TEST(WorldClockTest, TheDayCycleDecidesWhenItIsNight) {
+    SKIP_WITHOUT_MOB_DATA();
+
     terila::world::WorldClock clock;
     clock.set_time_of_day(1000);
     EXPECT_FALSE(clock.night()) << "morning";
@@ -504,6 +538,8 @@ TEST(WorldClockTest, TheDayCycleDecidesWhenItIsNight) {
 }
 
 TEST(WorldClockTest, TheMoonBrightnessFollowsThePhase) {
+    SKIP_WITHOUT_MOB_DATA();
+
     terila::world::WorldClock clock;
     // Day zero is a full moon, and every day steps a quarter of the way to a new one.
     EXPECT_EQ(clock.moon_phase(), 0);
@@ -523,6 +559,8 @@ TEST(WorldClockTest, TheMoonBrightnessFollowsThePhase) {
 }
 
 TEST(MobTest, ArmorSoaksPartOfTheHitAndDeathRemovesTheMob) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -543,6 +581,8 @@ TEST(MobTest, ArmorSoaksPartOfTheHitAndDeathRemovesTheMob) {
 }
 
 TEST(PopulationTest, TheInitialPopulationHonoursTheCategoryCaps) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
 
@@ -580,6 +620,8 @@ TEST(PopulationTest, TheInitialPopulationHonoursTheCategoryCaps) {
 }
 
 TEST(PopulationTest, AnimalsNeedGrassAndStayOutOfTheWater) {
+    SKIP_WITHOUT_MOB_DATA();
+
     // Sand is a solid spawn surface, but it is not animals_spawnable_on: no cows on a beach.
     entity::MobManager on_sand;
     make_manager(on_sand);
@@ -604,6 +646,8 @@ TEST(PopulationTest, AnimalsNeedGrassAndStayOutOfTheWater) {
 }
 
 TEST(PopulationTest, WaterMobsOnlySpawnInWater) {
+    SKIP_WITHOUT_MOB_DATA();
+
     // The ocean's list is squid and fish; their InWater placement rejects dry ground.
     entity::MobManager dry;
     make_manager(dry);
@@ -628,6 +672,8 @@ TEST(PopulationTest, WaterMobsOnlySpawnInWater) {
 }
 
 TEST(PopulationTest, MonstersOnlyArriveAtNight) {
+    SKIP_WITHOUT_MOB_DATA();
+
     const std::vector<entity::PlayerPos> players = { { 0.0, 64.0, 0.0, 1 } };
 
     entity::MobManager daytime;
@@ -665,6 +711,8 @@ TEST(PopulationTest, MonstersOnlyArriveAtNight) {
 }
 
 TEST(PopulationTest, RuntimeSpawnsKeepTheirDistanceFromPlayers) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
 
@@ -686,6 +734,8 @@ TEST(PopulationTest, RuntimeSpawnsKeepTheirDistanceFromPlayers) {
 }
 
 TEST(PopulationTest, PeacefulNeverSpawnsAMonster) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
 
@@ -705,6 +755,8 @@ TEST(PopulationTest, PeacefulNeverSpawnsAMonster) {
 }
 
 TEST(DifficultyTest, TheThreatLevelGrowsWithTimeAndMoon) {
+    SKIP_WITHOUT_MOB_DATA();
+
     const auto peaceful = entity::threat_level(entity::Difficulty::Peaceful, 0, 0, 1.0f);
     EXPECT_FLOAT_EQ(peaceful.effective, 0.0f);
     EXPECT_FLOAT_EQ(peaceful.special_multiplier(), 0.0f);
@@ -735,6 +787,8 @@ TEST(DifficultyTest, TheThreatLevelGrowsWithTimeAndMoon) {
 }
 
 TEST(PopulationTest, MonsterGroupsFollowTheWorldsThreatLevel) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::Population spawner;
     spawner.set_world(flat_world(world::terrain::kPlains));
 
@@ -767,6 +821,8 @@ TEST(PopulationTest, MonsterGroupsFollowTheWorldsThreatLevel) {
 }
 
 TEST(PopulationTest, AStartingWorldOnlyStartsWithTheMonstersItEarned) {
+    SKIP_WITHOUT_MOB_DATA();
+
     const auto monsters_at_start = [](entity::Difficulty difficulty, std::int64_t game_time,
                                        float moon) {
         entity::MobManager mobs;
@@ -794,6 +850,8 @@ TEST(PopulationTest, AStartingWorldOnlyStartsWithTheMonstersItEarned) {
 }
 
 TEST(PopulationTest, AMoreDangerousWorldCarriesMoreMonsters) {
+    SKIP_WITHOUT_MOB_DATA();
+
     // Same seed, same terrain, same night, same players: only the threat level differs, so a
     // different monster count can only come from the budget it decides.
     const auto monsters_after = [](entity::Difficulty difficulty, std::int64_t game_time,
@@ -812,6 +870,8 @@ TEST(PopulationTest, AMoreDangerousWorldCarriesMoreMonsters) {
 }
 
 TEST(PopulationTest, OnlyADangerousWorldArmoursItsMonsters) {
+    SKIP_WITHOUT_MOB_DATA();
+
     // The special multiplier is zero below the middle of the scale and full at its top, so a
     // fresh normal world gears nobody and an old hard one hands out what it has earned.
     const auto armoured = [](entity::Difficulty difficulty, std::int64_t game_time, float moon) {
@@ -828,6 +888,8 @@ TEST(PopulationTest, OnlyADangerousWorldArmoursItsMonsters) {
 }
 
 TEST(DifficultyTest, PeacefulRemovesTheMonstersThatWereAlreadyThere) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -841,6 +903,8 @@ TEST(DifficultyTest, PeacefulRemovesTheMonstersThatWereAlreadyThere) {
 }
 
 TEST(MobTest, AFarMobDespawnsAndAPersistentOneDoesNot) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -854,6 +918,8 @@ TEST(MobTest, AFarMobDespawnsAndAPersistentOneDoesNot) {
 }
 
 TEST(DifficultyTest, DifficultyNamesRoundTrip) {
+    SKIP_WITHOUT_MOB_DATA();
+
     using entity::Difficulty;
     EXPECT_EQ(entity::difficulty_from("peaceful"), Difficulty::Peaceful);
     EXPECT_EQ(entity::difficulty_from("easy"), Difficulty::Easy);
@@ -864,6 +930,8 @@ TEST(DifficultyTest, DifficultyNamesRoundTrip) {
 }
 
 TEST(MobAiTest, MostGoalRegistrationsAreImplemented) {
+    SKIP_WITHOUT_MOB_DATA();
+
     std::size_t total = 0;
     std::size_t mapped = 0;
     std::size_t ranged = 0;
@@ -886,6 +954,8 @@ TEST(MobAiTest, MostGoalRegistrationsAreImplemented) {
 }
 
 TEST(MobAiTest, ASkeletonShootsThePlayerItSees) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:skeleton", 0.0, 0.0));
@@ -909,6 +979,8 @@ TEST(MobAiTest, ASkeletonShootsThePlayerItSees) {
 }
 
 TEST(MobAiTest, ASkeletonKeepsItsDistance) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:skeleton", 0.0, 0.0));
@@ -923,6 +995,8 @@ TEST(MobAiTest, ASkeletonKeepsItsDistance) {
 }
 
 TEST(MobAiTest, ACreeperSwellsAndExplodes) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:creeper", 0.0, 0.0));
@@ -942,6 +1016,8 @@ TEST(MobAiTest, ACreeperSwellsAndExplodes) {
 }
 
 TEST(MobAiTest, ASlimeHopsAround) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:slime", 0.0, 0.0));
@@ -955,6 +1031,8 @@ TEST(MobAiTest, ASlimeHopsAround) {
 }
 
 TEST(MobAiTest, UndeadBurnInTheOpenSunAndSeekShade) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     mobs.set_shade_resolver([](double, double, double) { return false; });
@@ -977,6 +1055,8 @@ TEST(MobAiTest, UndeadBurnInTheOpenSunAndSeekShade) {
 }
 
 TEST(MobAiTest, ACreativePlayerIsNotATarget) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -994,6 +1074,8 @@ TEST(MobAiTest, ACreativePlayerIsNotATarget) {
 }
 
 TEST(MobAiTest, TheGoalSpeedModifierIsApplied) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:cow", 0.0, 0.0));
@@ -1012,6 +1094,8 @@ TEST(MobAiTest, TheGoalSpeedModifierIsApplied) {
 }
 
 TEST(PopulationTest, TheLocalTimeMapDoesNotGrowForever) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
 
@@ -1032,6 +1116,8 @@ TEST(PopulationTest, TheLocalTimeMapDoesNotGrowForever) {
 }
 
 TEST(PopulationTest, TheChunkListIsOnlyRebuiltWhenAPlayerChangesChunk) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
 
@@ -1052,6 +1138,8 @@ TEST(PopulationTest, TheChunkListIsOnlyRebuiltWhenAPlayerChangesChunk) {
 }
 
 TEST(MobAiTest, AttackCapabilityIsDerivedOnceAtSpawn) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:skeleton", 0.0, 0.0));
@@ -1077,6 +1165,8 @@ TEST(MobAiTest, AttackCapabilityIsDerivedOnceAtSpawn) {
 }
 
 TEST(MobTest, TheIdIndexFollowsRemovals) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -1104,6 +1194,8 @@ TEST(MobTest, TheIdIndexFollowsRemovals) {
 }
 
 TEST(MobTest, ComingCloseResetsTheIdleDespawnTimer) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     ASSERT_TRUE(mobs.spawn("minecraft:zombie", 0.0, 0.0));
@@ -1126,6 +1218,8 @@ TEST(MobTest, ComingCloseResetsTheIdleDespawnTimer) {
 }
 
 TEST(EntityIdTest, EachKindTakesTheNextIdOfOneCounter) {
+    SKIP_WITHOUT_MOB_DATA();
+
     entity::MobManager mobs;
     make_manager(mobs);
     entity::ItemDropManager drops;

@@ -1,13 +1,12 @@
 #include "plugin/plugin_state.hpp"
 
-#include <algorithm>
-#include <exception>
-#include <fstream>
-#include <system_error>
-
-#include <nlohmann/json.hpp>
-
+#include "data/json_dom.hpp"
 #include "log/logger.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <system_error>
 
 namespace terila::plugin {
     namespace internal {
@@ -29,25 +28,20 @@ namespace terila::plugin {
                 LOG_WARN(Plugin, "the stopped list {} cannot be read", path.string());
                 return;
             }
-            nlohmann::json document;
-            try {
-                in >> document;
-            }
-            catch (const std::exception& failure) {
+            const std::string text((std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+            terila::data::json::Document document;
+            if (std::string error; !document.load_text(text, error)) {
                 LOG_WARN(Plugin, "the stopped list {} is not valid JSON: {}", path.string(),
-                    failure.what());
-                return;
-            }
-            if (document.is_discarded()) {
-                LOG_WARN(Plugin, "the stopped list {} is not valid JSON", path.string());
+                    error);
                 return;
             }
 
-            const auto list = document.find("stopped");
-            if (list == document.end() || !list->is_array()) return;
-            for (const auto& entry : *list) {
-                if (!entry.is_string()) continue;
-                const std::string id = entry.get<std::string>();
+            const auto root = terila::data::json::Value{ document.root(), true };
+            const auto list = root["stopped"];
+            if (!list.is_array()) return;
+            for (const auto& entry : list.items()) {
+                const std::string id = entry.text();
                 if (!id.empty()) ids.push_back(id);
             }
         }
@@ -55,9 +49,12 @@ namespace terila::plugin {
         void StopList::write() const {
             if (path.empty()) return;
 
-            nlohmann::json document;
-            document["schema"] = 1;
-            document["stopped"] = ids;
+            std::string text = "{\n  \"schema\": 1,\n  \"stopped\": [";
+            for (std::size_t i = 0; i < ids.size(); ++i) {
+                if (i != 0) text += ", ";
+                text += terila::data::json::quote(ids[i]);
+            }
+            text += "]\n}\n";
 
             std::error_code ec;
             if (!path.parent_path().empty()) {
@@ -71,7 +68,7 @@ namespace terila::plugin {
                         path.string());
                     return;
                 }
-                out << document.dump(2) << '\n';
+                out << text;
             }
             std::filesystem::rename(temporary, path, ec);
             if (ec) {

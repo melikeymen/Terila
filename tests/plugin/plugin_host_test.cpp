@@ -5,12 +5,15 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
+
+#include "data/json_dom.hpp"
 
 #include "plugin/capability.hpp"
 #include "plugin/manifest.hpp"
@@ -42,11 +45,11 @@ namespace {
 
         const fs::path& root() const { return root_; }
 
-        void write(const fs::path& relative, const nlohmann::json& document) {
+        void write(const fs::path& relative, const std::string& document) {
             const fs::path path = root_ / relative;
             fs::create_directories(path.parent_path());
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out << document.dump(2);
+            out << document;
         }
 
         void write_text(const fs::path& relative, const std::string& text) {
@@ -60,35 +63,61 @@ namespace {
         fs::path root_;
     };
 
-    nlohmann::json manifest_of(const std::string& id) {
-        return nlohmann::json{
-            { "schema", 1 },
-            { "api_version", 1 },
-            { "id", id },
-            { "name", "Demo" },
-            { "version", "0.1.0" },
-            { "module", "plugin.wasm" },
-        };
+    // The gate reads text, so the fixtures build text: simdjson only reads, and a test
+    // document is short enough to spell out.
+    std::string quoted(const std::string& text) {
+        return terila::data::json::quote(text);
     }
 
-    nlohmann::json request_of(const std::string& id, std::vector<std::string> requested) {
-        return nlohmann::json{
-            { "schema", 1 },
-            { "api_version", 1 },
-            { "id", id },
-            { "requested", std::move(requested) },
-        };
+    std::string list_text(const std::vector<std::string>& items) {
+        std::string text = "[";
+        for (const std::string& item : items) {
+            if (text.size() > 1) text.push_back(',');
+            text += quoted(item);
+        }
+        text.push_back(']');
+        return text;
     }
 
-    nlohmann::json grant_of(const std::string& id, std::vector<std::string> granted) {
-        return nlohmann::json{ { "id", id }, { "granted", std::move(granted) } };
+    std::string manifest_of(const std::string& id, const std::string& module = "plugin.wasm",
+        int memory_pages = 0) {
+        std::string text = "{\"schema\":1,\"api_version\":1,\"id\":" + quoted(id) +
+            ",\"name\":\"Demo\",\"version\":\"0.1.0\",\"module\":" + quoted(module);
+        if (memory_pages != 0) {
+            text += ",\"memory_pages\":" + std::to_string(memory_pages);
+        }
+        text += "}";
+        return text;
     }
 
-    nlohmann::json grant_with_limits(const std::string& id, std::vector<std::string> granted,
+    std::string request_of(const std::string& id, std::vector<std::string> requested) {
+        return "{\"schema\":1,\"api_version\":1,\"id\":" + quoted(id) +
+            ",\"requested\":" + list_text(requested) + "}";
+    }
+
+    std::string grant_of(const std::string& id, std::vector<std::string> granted) {
+        return "{\"id\":" + quoted(id) + ",\"granted\":" + list_text(granted) + "}";
+    }
+
+    std::string grant_with_limits(const std::string& id, std::vector<std::string> granted,
         int fuel, int events) {
-        nlohmann::json document = grant_of(id, std::move(granted));
-        document["limits"] = { { "fuel_per_call", fuel }, { "events_per_second", events } };
-        return document;
+        std::string text = grant_of(id, std::move(granted));
+        text.pop_back();  // The closing brace makes room for the limits.
+        text += ",\"limits\":{\"fuel_per_call\":" + std::to_string(fuel) +
+            ",\"events_per_second\":" + std::to_string(events) + "}}";
+        return text;
+    }
+
+    // A value points into its document, so the documents stay for the whole run.
+    terila::data::json::Value document_of(const std::string& text) {
+        static std::vector<std::unique_ptr<terila::data::json::Document>> documents;
+        auto document = std::make_unique<terila::data::json::Document>();
+        std::string error;
+        if (!document->load_text(text, error)) {
+            return terila::data::json::Value{};
+        }
+        documents.push_back(std::move(document));
+        return terila::data::json::Value{ documents.back()->root(), true };
     }
 
     const Plugin* find_plugin(const std::string& id) {
@@ -125,32 +154,34 @@ TEST(PluginCapability, IdsThatWouldEscapeThePackAreRejected) {
 }
 
 TEST(PluginGrant, LimitsSetTheBudgetsAndAreChecked) {
-    nlohmann::json document = grant_with_limits("demo", { "log.write" }, 5000, 7);
-    const auto result = terila::plugin::parse_grant(document);
+    const auto result = terila::plugin::parse_grant(
+        document_of(grant_with_limits("demo", { "log.write" }, 5000, 7)));
     ASSERT_TRUE(result);
     EXPECT_EQ(result.limits.fuel_per_call, 5000);
     EXPECT_EQ(result.limits.events_per_second, 7);
 
-    document["limits"]["fuel_per_call"] = 0;
-    const auto refused_fuel = terila::plugin::parse_grant(document);
+    const auto refused_fuel = terila::plugin::parse_grant(
+        document_of(grant_with_limits("demo", { "log.write" }, 0, 7)));
     ASSERT_FALSE(refused_fuel);
     EXPECT_EQ(refused_fuel.problem->field, "limits.fuel_per_call");
 
-    document = grant_with_limits("demo", { "log.write" }, 5000, 0);
-    const auto refused_events = terila::plugin::parse_grant(document);
+    const auto refused_events = terila::plugin::parse_grant(
+        document_of(grant_with_limits("demo", { "log.write" }, 5000, 0)));
     ASSERT_FALSE(refused_events);
     EXPECT_EQ(refused_events.problem->field, "limits.events_per_second");
 }
 
 TEST(PluginGrant, WithoutLimitsTheDefaultsApply) {
-    const auto result = terila::plugin::parse_grant(grant_of("demo", { "log.write" }));
+    const auto result =
+        terila::plugin::parse_grant(document_of(grant_of("demo", { "log.write" })));
     ASSERT_TRUE(result);
     EXPECT_EQ(result.limits.fuel_per_call, terila::plugin::kDefaultFuelPerCall);
     EXPECT_EQ(result.limits.events_per_second, terila::plugin::kDefaultEventsPerSecond);
 }
 
 TEST(PluginManifest, UnknownCapabilityIsRefused) {
-    const auto result = terila::plugin::parse_request(request_of("demo", { "world.nuke" }));
+    const auto result = terila::plugin::parse_request(
+        document_of(request_of("demo", { "world.nuke" })));
     ASSERT_FALSE(result);
     EXPECT_EQ(result.problem->field, "requested");
     EXPECT_NE(result.problem->text().find("world.nuke"), std::string::npos);
@@ -158,26 +189,24 @@ TEST(PluginManifest, UnknownCapabilityIsRefused) {
 
 TEST(PluginManifest, DuplicatedCapabilityIsRefused) {
     const auto result = terila::plugin::parse_request(
-        request_of("demo", { "log.write", "log.write" }));
+        document_of(request_of("demo", { "log.write", "log.write" })));
     ASSERT_FALSE(result);
 }
 
 TEST(PluginManifest, ModuleCannotLeaveThePackage) {
-    nlohmann::json document = manifest_of("demo");
-    document["module"] = "../../etc/passwd";
-    EXPECT_FALSE(terila::plugin::parse_manifest(document));
-    document["module"] = "C:/windows/system32/x.wasm";
-    EXPECT_FALSE(terila::plugin::parse_manifest(document));
-    document["module"] = "nested/plugin.wasm";
-    EXPECT_TRUE(terila::plugin::parse_manifest(document));
+    EXPECT_FALSE(terila::plugin::parse_manifest(
+        document_of(manifest_of("demo", "../../etc/passwd"))));
+    EXPECT_FALSE(terila::plugin::parse_manifest(
+        document_of(manifest_of("demo", "C:/windows/system32/x.wasm"))));
+    EXPECT_TRUE(terila::plugin::parse_manifest(
+        document_of(manifest_of("demo", "nested/plugin.wasm"))));
 }
 
 TEST(PluginManifest, MemoryCeilingIsEnforced) {
-    nlohmann::json document = manifest_of("demo");
-    document["memory_pages"] = 4096;
-    EXPECT_FALSE(terila::plugin::parse_manifest(document));
-    document["memory_pages"] = 128;
-    const auto result = terila::plugin::parse_manifest(document);
+    EXPECT_FALSE(terila::plugin::parse_manifest(
+        document_of(manifest_of("demo", "plugin.wasm", 4096))));
+    const auto result = terila::plugin::parse_manifest(
+        document_of(manifest_of("demo", "plugin.wasm", 128)));
     ASSERT_TRUE(result);
     EXPECT_EQ(result.manifest.memory_pages, 128u);
 }
@@ -2866,10 +2895,10 @@ TEST(PluginHost, AStopIsWrittenDownAndOutlivesTheNextStart) {
     ASSERT_TRUE(fs::is_regular_file(state)) << state.string();
     {
         std::ifstream in(state, std::ios::binary);
-        nlohmann::json document;
-        in >> document;
-        ASSERT_NE(document.find("stopped"), document.end());
-        EXPECT_EQ(document["stopped"], nlohmann::json::array({ "demo" }));
+        const std::string text((std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>());
+        ASSERT_NE(text.find("\"stopped\""), std::string::npos) << text;
+        EXPECT_NE(text.find("\"demo\""), std::string::npos) << text;
     }
 
     // A start of the server reads the same answer instead of starting the package again.

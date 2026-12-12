@@ -21,16 +21,16 @@
 #include <unordered_map>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
     // The providers of the data pack, by the id they are registered under.
-    using ProviderRegistry = std::unordered_map<std::string, const nlohmann::json*>;
+    using ProviderRegistry = std::unordered_map<std::string, json::Value>;
 
     class StateProvider {
     public:
-        using Json = nlohmann::json;
+        using Json = json::Value;
 
         // Reads the provider a `to_place` value names. A string is a registry provider when the
         // registry knows it and a block otherwise, so a feature that spells its block directly
@@ -44,7 +44,7 @@ namespace terila::world::worldgen {
             if (value.is_string()) {
                 const std::string name = value.get<std::string>();
                 if (const auto found = registry.find(name); found != registry.end()) {
-                    return build(*found->second, block, registry, depth + 1);
+                    return build(found->second, block, registry, depth + 1);
                 }
                 const auto state = add_block(name, block);
                 if (!state) {
@@ -178,18 +178,18 @@ namespace terila::world::worldgen {
                     ? build(value["source"], block, registry, depth + 1) : false;
             }
 
-            const Json* list = nullptr;
-            if (value.contains("entries") && value["entries"].is_array()) {
-                list = &value["entries"];
+            Json list;
+            if (value["entries"].is_array()) {
+                list = value["entries"];
             }
             else if (value.is_array()) {
-                list = &value;
+                list = value;
             }
-            if (list == nullptr) {
+            if (!list.valid()) {
                 return false;
             }
             kind_ = Kind::Weighted;
-            for (const auto& entry : *list) {
+            for (const auto& entry : list) {
                 const Json& data = entry.is_object() && entry.contains("data") ? entry["data"]
                     : entry;
                 const double weight = entry.is_object() ? entry.value("weight", 1.0) : 1.0;

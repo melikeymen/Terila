@@ -6,7 +6,7 @@
 #include "world/worldgen/structures/template.hpp"
 #include "world/worldgen/structures/writer.hpp"
 
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 
 #include <gtest/gtest.h>
 
@@ -53,17 +53,23 @@ namespace {
         if (!terila::data::input::read_text("blocks/state_ids.json", text)) {
             return false;
         }
-        const nlohmann::json dump = nlohmann::json::parse(text);
-        for (const nlohmann::json& entry : dump.at("data")) {
-            const std::string block = entry.at("id").get<std::string>();
-            registry.block_state_ids[block] = entry.at("default_state_id").get<std::int32_t>();
-            for (const nlohmann::json& variant : entry.at("states")) {
+        terila::data::json::Document document;
+        std::string error;
+        if (!document.load_text(text, error)) {
+            return false;
+        }
+        const terila::data::json::Value dump{ document.root(), true };
+        for (const terila::data::json::Value entry : dump.at("data")) {
+            const std::string block = entry.at("id").text();
+            registry.block_state_ids[block] = static_cast<std::int32_t>(
+                entry.at("default_state_id").integer());
+            for (const terila::data::json::Value variant : entry.at("states")) {
                 BlockStateInfo info;
-                info.id = variant.at("id").get<std::int32_t>();
-                const nlohmann::json properties =
-                    variant.value("properties", nlohmann::json::object());
-                for (auto property = properties.begin(); property != properties.end(); ++property) {
-                    info.properties[property.key()] = property.value().get<std::string>();
+                info.id = static_cast<std::int32_t>(variant.at("id").integer());
+                const terila::data::json::Value properties =
+                    variant.value("properties", terila::data::json::Value());
+                for (const auto& [key, value] : properties.members()) {
+                    info.properties[key] = value.text();
                 }
                 registry.block_states[block].push_back(info);
             }

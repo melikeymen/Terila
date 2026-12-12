@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -249,8 +249,14 @@ namespace terila::world::worldgen {
 
     class DensityGraph {
     public:
-        bool load(std::uint32_t world_seed, const nlohmann::json& functions,
-            const nlohmann::json& noises) {
+        bool load(std::uint32_t world_seed, std::string_view functions_text,
+            std::string_view noises_text) {
+            std::string error;
+            if (!functions_document_.load_text(functions_text, error) ||
+                !noises_document_.load_text(noises_text, error)) {
+                return false;
+            }
+            const auto noises = json::Value{ noises_document_.root(), true };
             if (!noises_.load(world_seed, noises)) {
                 return false;
             }
@@ -259,11 +265,12 @@ namespace terila::world::worldgen {
             world_seed_ = world_seed;
             factory_ = RandomSource::from_seed(world_seed).fork_positional();
 
-            const nlohmann::json* entries = entries_of(functions);
-            if (entries == nullptr) {
+            const auto functions = json::Value{ functions_document_.root(), true };
+            const auto entries = entries_of(functions);
+            if (!entries.is_array()) {
                 return false;
             }
-            for (const auto& entry : *entries) {
+            for (const auto& entry : entries.items()) {
                 if (!entry.contains("id") || !entry.contains("data")) {
                     continue;
                 }
@@ -314,7 +321,7 @@ namespace terila::world::worldgen {
         // A density node written inline in the noise settings (the nether's temperature and
         // vegetation fields are spelled out there instead of being named) compiles through
         // the same parser as the registry entries.
-        DfPtr compile(const nlohmann::json& value) { return parse(value, 0); }
+        DfPtr compile(const json::Value& value) { return parse(value, 0); }
 
         double sample(const DfPtr& node, double x, double y, double z,
             EvalContext& context) const {
@@ -325,17 +332,14 @@ namespace terila::world::worldgen {
         }
 
     private:
-        static const nlohmann::json* entries_of(const nlohmann::json& root) {
-            if (root.contains("data") && root["data"].is_array()) {
-                return &root["data"];
+        static json::Value entries_of(const json::Value& root) {
+            if (root["data"].is_array()) {
+                return root["data"];
             }
-            if (root.contains("registries") && root["registries"].contains("entries")) {
-                return &root["registries"]["entries"];
-            }
-            return nullptr;
+            return root["registries"]["entries"];
         }
 
-        DfPtr parse(const nlohmann::json& value, int depth) {
+        DfPtr parse(const json::Value& value, int depth) {
             if (depth > 64) {
                 auto zero = std::make_shared<DfNode>();
                 zero->kind = DfKind::Zero;
@@ -532,14 +536,14 @@ namespace terila::world::worldgen {
             return node;
         }
 
-        DfPtr parse_field(const nlohmann::json& object, const char* name, int depth) {
+        DfPtr parse_field(const json::Value& object, const char* name, int depth) {
             if (!object.contains(name) || object[name].is_null()) {
                 return nullptr;
             }
             return parse(object[name], depth);
         }
 
-        void parse_spline(const nlohmann::json& spline, DfNode& node, int depth) {
+        void parse_spline(const json::Value& spline, DfNode& node, int depth) {
             if (!spline.is_object() || depth > 64) {
                 return;
             }
@@ -979,7 +983,9 @@ namespace terila::world::worldgen {
         }
 
         NoiseRegistry noises_;
-        std::unordered_map<std::string, nlohmann::json> raw_;
+        json::Document functions_document_;
+        json::Document noises_document_;
+        std::unordered_map<std::string, json::Value> raw_;
         mutable         std::unordered_map<std::string, DfPtr> resolved_;
         int next_cache_index_ = 0;
         int next_interp_index_ = 0;

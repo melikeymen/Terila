@@ -7,7 +7,7 @@
 #include "protocol/packet.hpp"
 #include "protocol/packet_ids.hpp"
 #include "protocol/primitives.hpp"
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -112,19 +112,24 @@ namespace terila::protocol {
     }
 
     inline bool write_status_response(std::vector<std::uint8_t>& output, const StatusResponse& response) {
-        nlohmann::json j;
-
-        j["version"]["name"] = response.version_name;
-        j["version"]["protocol"] = response.version_protocol;
-        j["players"]["max"] = response.players_max;
-        j["players"]["online"] = response.players_online;
-        j["description"]["text"] = response.description;
-
+        std::string json_str;
+        json_str.reserve(256);
+        json_str += "{\"version\":{\"name\":";
+        json_str += data::json::quote(response.version_name);
+        json_str += ",\"protocol\":";
+        json_str += std::to_string(response.version_protocol);
+        json_str += "},\"players\":{\"max\":";
+        json_str += std::to_string(response.players_max);
+        json_str += ",\"online\":";
+        json_str += std::to_string(response.players_online);
+        json_str += "},\"description\":{\"text\":";
+        json_str += data::json::quote(response.description);
+        json_str += "}";
         if (!response.favicon.empty()) {
-            j["favicon"] = response.favicon;
+            json_str += ",\"favicon\":";
+            json_str += data::json::quote(response.favicon);
         }
-
-        std::string json_str = j.dump();
+        json_str += "}";
 
         std::vector<std::uint8_t> payload;
         if (!write_string(payload, json_str)) {
@@ -162,28 +167,28 @@ namespace terila::protocol {
             return std::nullopt;
         }
 
-        try {
-            auto j = nlohmann::json::parse(json_result->value);
-
-            StatusResponse response;
-            response.version_name = j["version"]["name"].get<std::string>();
-            response.version_protocol = j["version"]["protocol"].get<std::int32_t>();
-            response.players_max = j["players"]["max"].get<std::int32_t>();
-            response.players_online = j["players"]["online"].get<std::int32_t>();
-            response.description = j["description"]["text"].get<std::string>();
-
-            if (j.contains("favicon")) {
-                response.favicon = j["favicon"].get<std::string>();
-            }
-            else {
-                response.favicon = "";
-            }
-
-            return response;
-        }
-        catch (const nlohmann::json::exception& e) {
-            LOG_WARN(Protocol, "read_status_response: json parse failed: {}", e.what());
+        data::json::Document document;
+        if (std::string error; !document.load_text(json_result->value, error)) {
+            LOG_WARN(Protocol, "read_status_response: json parse failed: {}", error);
             return std::nullopt;
         }
+        const data::json::Value root{ document.root(), true };
+        if (!root.is_object() || !root.contains("version") || !root.contains("players") ||
+            !root.contains("description")) {
+            LOG_WARN(Protocol, "read_status_response: json is missing a required object");
+            return std::nullopt;
+        }
+
+        StatusResponse response;
+        response.version_name = root.at("version").at("name").text();
+        response.version_protocol =
+            static_cast<std::int32_t>(root.at("version").at("protocol").integer());
+        response.players_max =
+            static_cast<std::int32_t>(root.at("players").at("max").integer());
+        response.players_online =
+            static_cast<std::int32_t>(root.at("players").at("online").integer());
+        response.description = root.at("description").at("text").text();
+        response.favicon = root.at("favicon").text();
+        return response;
     }
 }

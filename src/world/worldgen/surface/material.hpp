@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -47,12 +47,20 @@ namespace terila::world::worldgen {
         using BlockResolver = std::function<std::optional<std::int32_t>(std::string_view)>;
         using BiomeResolver = std::function<std::optional<std::int32_t>(std::string_view)>;
 
-        bool load(const nlohmann::json& rules, const nlohmann::json& conditions,
+        // The two registry files are parsed here and owned here: the rules a condition names
+        // later are read from the same document, so it has to outlive the load.
+        bool load(std::string_view rules_text, std::string_view conditions_text,
             const DensityGraph& density, BlockResolver block, BiomeResolver biome,
             std::string_view root_id = "minecraft:overworld", int min_y = -64,
             std::uint32_t world_seed = 0) {
-            return load_impl(rules, conditions, density, std::move(block), std::move(biome),
-                root_id, min_y, world_seed);
+            std::string error;
+            if (!rules_document_.load_text(rules_text, error) ||
+                !conditions_document_.load_text(conditions_text, error)) {
+                return false;
+            }
+            return load_impl(json::Value{ rules_document_.root(), true },
+                json::Value{ conditions_document_.root(), true }, density, std::move(block),
+                std::move(biome), root_id, min_y, world_seed);
         }
 
         bool ready() const noexcept { return root_ != nullptr; }
@@ -97,17 +105,14 @@ namespace terila::world::worldgen {
             const NormalNoise* noise = nullptr;
         };
 
-        static const nlohmann::json* entries_of(const nlohmann::json& root) {
-            if (root.contains("registries") && root["registries"].contains("entries")) {
-                return &root["registries"]["entries"];
+        static json::Value entries_of(const json::Value& root) {
+            if (root["registries"]["entries"].is_array()) {
+                return root["registries"]["entries"];
             }
-            if (root.contains("data") && root["data"].is_array()) {
-                return &root["data"];
-            }
-            return nullptr;
+            return root["data"];
         }
 
-        static int anchor_of(const nlohmann::json& value, int min_y) {
+        static int anchor_of(const json::Value& value, int min_y) {
             if (value.is_object()) {
                 if (value.contains("absolute") && value["absolute"].is_number()) {
                     return value["absolute"].get<int>();
@@ -122,13 +127,13 @@ namespace terila::world::worldgen {
             return 0;
         }
 
-        bool load_registry(const nlohmann::json& root,
-            std::unordered_map<std::string, nlohmann::json>& out) {
-            const auto* entries = entries_of(root);
-            if (entries == nullptr) {
+        bool load_registry(const json::Value& root,
+            std::unordered_map<std::string, json::Value>& out) {
+            const auto entries = entries_of(root);
+            if (!entries.is_array()) {
                 return false;
             }
-            for (const auto& entry : *entries) {
+            for (const auto& entry : entries) {
                 if (entry.contains("id") && entry.contains("data")) {
                     out[entry["id"].get<std::string>()] = entry["data"];
                 }
@@ -136,7 +141,7 @@ namespace terila::world::worldgen {
             return true;
         }
 
-        bool load_impl(const nlohmann::json& rules, const nlohmann::json& conditions,
+        bool load_impl(const json::Value& rules, const json::Value& conditions,
             const DensityGraph& density, BlockResolver block, BiomeResolver biome,
             std::string_view root_id, int min_y, std::uint32_t world_seed) {
             block_ = std::move(block);
@@ -176,7 +181,7 @@ namespace terila::world::worldgen {
             return parsed;
         }
 
-        NodePtr condition_ref(const nlohmann::json& value, int depth) {
+        NodePtr condition_ref(const json::Value& value, int depth) {
             if (value.is_string()) {
                 const std::string id = value.get<std::string>();
                 if (const auto hit = conditions_.find(id); hit != conditions_.end()) {
@@ -194,7 +199,7 @@ namespace terila::world::worldgen {
             return parse_condition(value, depth + 1);
         }
 
-        NodePtr parse_rule(const nlohmann::json& value, int depth) {
+        NodePtr parse_rule(const json::Value& value, int depth) {
             if (depth > 48) {
                 return nothing();
             }
@@ -257,7 +262,7 @@ namespace terila::world::worldgen {
             return nothing();
         }
 
-        NodePtr parse_condition(const nlohmann::json& value, int depth) {
+        NodePtr parse_condition(const json::Value& value, int depth) {
             if (depth > 48) {
                 return constant(false);
             }
@@ -273,8 +278,8 @@ namespace terila::world::worldgen {
 
             if (type == "minecraft:vertical_gradient") {
                 node->kind = Kind::VerticalGradient;
-                node->v0 = anchor_of(value.value("true_at_and_below", nlohmann::json{}), min_y_);
-                node->v1 = anchor_of(value.value("false_at_and_above", nlohmann::json{}), min_y_);
+                node->v0 = anchor_of(value.value("true_at_and_below", json::Value{}), min_y_);
+                node->v1 = anchor_of(value.value("false_at_and_above", json::Value{}), min_y_);
                 node->factory = surface_factory_
                     .from_hash_of(value.value("random_name", std::string()))
                     .fork_positional();
@@ -289,13 +294,13 @@ namespace terila::world::worldgen {
                     }
                 };
                 // A newer rule may name a whole group of biomes instead of one.
-                const auto raw = value.find("biome_is");
-                if (raw != value.end()) {
-                    if (raw->is_string()) {
-                        add(raw->get<std::string>());
+                const auto raw = value["biome_is"];
+                if (raw.valid()) {
+                    if (raw.is_string()) {
+                        add(raw.get<std::string>());
                     }
-                    else if (raw->is_array()) {
-                        for (const auto& name : *raw) {
+                    else if (raw.is_array()) {
+                        for (const auto& name : raw) {
                             if (name.is_string()) {
                                 add(name.get<std::string>());
                             }
@@ -328,7 +333,7 @@ namespace terila::world::worldgen {
             }
             if (type == "minecraft:y_above") {
                 node->kind = Kind::YAbove;
-                node->v0 = anchor_of(value.value("anchor", nlohmann::json{}), min_y_);
+                node->v0 = anchor_of(value.value("anchor", json::Value{}), min_y_);
                 node->flag = value.value("add_stone_depth", false);
                 node->v1 = value.value("surface_depth_multiplier", 0);
                 return node;
@@ -489,8 +494,10 @@ namespace terila::world::worldgen {
             }
         }
 
-        std::unordered_map<std::string, nlohmann::json> rules_raw_;
-        std::unordered_map<std::string, nlohmann::json> conditions_raw_;
+        json::Document rules_document_;
+        json::Document conditions_document_;
+        std::unordered_map<std::string, json::Value> rules_raw_;
+        std::unordered_map<std::string, json::Value> conditions_raw_;
         std::unordered_map<std::string, NodePtr> rules_;
         std::unordered_map<std::string, NodePtr> conditions_;
         NodePtr root_;

@@ -5,6 +5,36 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `nlohmann/json` is gone from the build. The remaining readers use `json::Document` and
+  `json::Value`: `data/registry_loader.hpp`, `data/recipe_book.cpp`, `world/advancements.cpp`,
+  `world/worldgen/structures/catalog.hpp`, `world/worldgen/structures/jigsaw.hpp`,
+  `protocol/status.hpp`, `plugin/manifest.hpp`, `plugin/plugin_host.cpp`,
+  `network/mojang_profile.cpp` and `main.cpp`. The four tests that built or read documents the
+  same way follow: they parse with `json::Document` and build their fixtures as JSON text,
+  because simdjson writes nothing. `json::Value` gained `is_integer()`, `is_number_float()`
+  and `dump()`, `protocol/status.hpp` builds its status reply with `json::quote()`, and the
+  `FetchContent(nlohmann_json)` block and its link lines are removed from `CMakeLists.txt` and
+  `cmake/parity_dump.cmake`.
+- The worldgen loaders read with simdjson instead of `nlohmann/json`. `settings.hpp` reads
+  the preset files as text and hands the text to the loader that owns it, so `density`,
+  `noise`, `climate`, `surface/material`, `carver`, `state_provider`, `ore_decoration` and
+  the vegetation planner each keep the `json::Document` that owns their buffer. `read_json`
+  in the two feature planners stores its documents for the life of the server for the same
+  reason.   `json::Value` gained `at(key)`, `operator[](index)`, `begin`/`end`, `is_boolean`
+  and `json::empty_array()`, so a body that read a member or looped a list barely changed.
+  `json::Document` can now be moved, which lets `WorldGenerator` move out of a factory.
+- `json::Value::value(key, fallback)` also takes a `json::Value` fallback and gives back the
+  member, which the surface rules need for `true_at_and_below` and its kin; without it the
+  deepslate gradient read an empty anchor and no deepslate reached the world. `number()` and
+  `integer()` now read either spelling of a number, as `nlohmann/json` did.
+- `src/world/worldgen/feature/vegetation_plan.hpp` is `feature/vegetation.hpp` and
+  `src/world/worldgen/gpu/density_plan.hpp` is `gpu/density.hpp`; the includes and
+  `docs/worldgen.md` follow the new names.
+- `BiomeParameters` reads its table from text: `load(text, preset)` replaces the overload
+  that took a parsed document, and `BiomeParametersTest` passes the dumped table.
+
 ### Added
 
 - `worldgen_bench` times whole chunk generation on a fixed set of chunk positions and
@@ -250,6 +280,32 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The mob tests skip themselves when the checkout has no `input/`, the way the structure
+  and dimension tests already do. The mob table is data now, so a CI checkout without the
+  game data used to fail 38 tests (`MobTest`, `PopulationTest`, `MobAiTest`, and two villager
+  cases) against an empty catalog; with `input/` present they still run.
+- `src/protocol/packet_ids_loader.hpp` reads the packet ids with simdjson instead of
+  `nlohmann/json`, and `src/data/json_dom.hpp` gained `member()` so nested lookups chain.
+- `src/data/json_dom.hpp` gained a `Value` wrapper (member, index and array reads with a
+  fallback) and `quote()` for the few files that write JSON text, so a loader reads like
+  `root["data"].items()` instead of a chain of `contains`/`value` calls.
+- `json::Value` gained `contains`, `is_number`, `value(key, fallback)` and `get<T>()`, so a
+  loader written against the old DOM reads the same way after a type change only. The
+  worldgen cluster (`settings`, `carver`, `density`, `noise`, `climate`, `material`,
+  `state_provider`) is the next batch and needs no other new helper.
+- Three more readers moved to simdjson: `src/world/worldgen/dimension.hpp`,
+  `src/world/worldgen/structures/template.hpp`, and `src/plugin/plugin_state.cpp` (which also
+  writes its stopped list as text now that simdjson can no longer build a document).
+- The block light table (`src/data/block_light_loader.hpp`) and the whole mob catalog
+  (`src/entity/entity_table.hpp`) read their files with simdjson instead of
+  `nlohmann/json`. A new reader, `src/data/json_dom.hpp`, keeps a document and the parser
+  that owns its buffer in one object and offers typed reads that fall back to a default on a
+  missing member, a null or a wrong type. The chunk, protocol and `all_tests` targets now
+  link `simdjson::simdjson` so the shared headers compile there.
+- `nlohmann/json` is still linked. Nineteen files under `src/` and four test files use it:
+  the worldgen loaders, the plugin host and manifest, the recipe book, the advancements, the
+  packet ids, the player profile and the status reply (which builds JSON text, something
+  simdjson cannot do). Moving them over is the rest of this refactor.
 - No mob number is compiled in any more. `src/entity/mob_data.hpp` is now the shape of the
   catalog and nothing else, and the server fills it at startup (`load_catalog` in
   `src/entity/entity_table.hpp`) from three data files: `input/entities/minecraft.json` for a

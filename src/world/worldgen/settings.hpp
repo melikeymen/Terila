@@ -6,6 +6,7 @@
 // own JSON instead of being written into the code.
 
 #include "data/input_store.hpp"
+#include "data/json_dom.hpp"
 #include "world/worldgen/aquifer.hpp"
 #include "world/worldgen/carver.hpp"
 #include "world/worldgen/density/climate.hpp"
@@ -21,43 +22,48 @@
 #include <string_view>
 #include <unordered_map>
 
-#include <nlohmann/json.hpp>
-
 namespace terila::world::worldgen {
+
 
     class Settings {
     public:
         bool load(std::uint32_t seed, std::string_view preset = "minecraft:overworld",
             std::string_view biome_preset = "minecraft/overworld") {
             seed_ = seed;
-            const nlohmann::json noise_settings = read_json("worldgen/noise_settings.json");
-            if (noise_settings.is_null()) {
+
+            std::string text;
+            if (!read_text("worldgen/noise_settings.json", text)) {
                 return false;
             }
+            json::Document settings_document;
+            if (std::string error; !settings_document.load_text(text, error)) {
+                LOG_WARN(Chunk, "worldgen: cannot parse noise_settings: {}", error);
+                return false;
+            }
+            const auto root = json::Value{ settings_document.root(), true };
 
-            const nlohmann::json* preset_data = find_preset(noise_settings, preset);
-            if (preset_data == nullptr) {
+            const auto data = find_preset(root, preset);
+            if (!data.valid()) {
                 LOG_WARN(Chunk, "worldgen: preset '{}' is missing from noise_settings", preset);
                 return false;
             }
 
-            const nlohmann::json& data = *preset_data;
-            if (data.contains("noise") && data["noise"].is_object()) {
-                min_y_ = data["noise"].value("min_y", -64);
-                height_ = data["noise"].value("height", 384);
+            if (data["noise"].is_object()) {
+                min_y_ = static_cast<int>(data["noise"].value("min_y", -64));
+                height_ = static_cast<int>(data["noise"].value("height", 384));
             }
-            sea_level_ = data.value("sea_level", 63);
+            sea_level_ = static_cast<int>(data.value("sea_level", 63));
             default_block_ = data.value("default_block", std::string("minecraft:stone"));
             default_fluid_ = data.value("default_fluid", std::string("minecraft:water"));
             material_rule_id_ = data.value("material_rule", std::string("minecraft:overworld"));
 
-            const nlohmann::json functions = read_json("worldgen/density_functions.json");
-            const nlohmann::json noises = read_json(
-                "registries/dump/minecraft/worldgen/noise.json");
-            if (functions.is_null() || noises.is_null()) {
+            std::string functions_text;
+            std::string noises_text;
+            if (!read_text("worldgen/density_functions.json", functions_text) ||
+                !read_text("registries/dump/minecraft/worldgen/noise.json", noises_text)) {
                 return false;
             }
-            if (!density_.load(seed, functions, noises)) {
+            if (!density_.load(seed, functions_text, noises_text)) {
                 LOG_WARN(Chunk, "worldgen: cannot load the density functions");
                 return false;
             }
@@ -65,37 +71,44 @@ namespace terila::world::worldgen {
             // The End has no climate table: its biomes follow the island noise instead, so
             // an empty preset leaves the multi-noise source unused.
             if (!biome_preset.empty()) {
-                const nlohmann::json parameters = read_json("worldgen/biome_parameters.json");
-                if (parameters.is_null() || !climate_.load(parameters, biome_preset)) {
+                std::string parameters_text;
+                if (!read_text("worldgen/biome_parameters.json", parameters_text) ||
+                    !climate_.load(parameters_text, biome_preset)) {
                     LOG_WARN(Chunk, "worldgen: cannot load the biome parameters of {}",
                         preset);
                     return false;
                 }
                 climate_ready_ = true;
             }
-            load_ground();
 
-            material_rules_ = read_json("registries/dump/minecraft/worldgen/material_rule.json");
-            material_conditions_ = read_json(
-                "registries/dump/minecraft/worldgen/material_condition.json");
-            if (material_rules_.is_null() || material_conditions_.is_null()) {
+            std::string biomes_text;
+            if (!read_text("worldgen/biomes.json", biomes_text)) {
+                return false;
+            }
+            load_ground(biomes_text);
+
+            if (!read_text("registries/dump/minecraft/worldgen/material_rule.json",
+                    material_rules_text_) ||
+                !read_text("registries/dump/minecraft/worldgen/material_condition.json",
+                    material_conditions_text_)) {
                 return false;
             }
 
-            if (data.contains("noise_router") && data["noise_router"].is_object()) {
-                for (const auto& entry : data["noise_router"].items()) {
-                    if (entry.value().is_string()) {
-                        router_[entry.key()] = density_.find(entry.value().get<std::string>());
+            const auto router = data["noise_router"];
+            if (router.is_object()) {
+                for (const auto& [key, entry] : router.members()) {
+                    if (entry.is_string()) {
+                        router_[key] = density_.find(entry.get<std::string>());
                     }
-                    else if (!entry.value().is_null()) {
+                    else if (!entry.is_null()) {
                         // Some dimensions spell a field out inline (the nether's temperature
                         // and vegetation are plain noise nodes) instead of naming it.
-                        router_[entry.key()] = density_.compile(entry.value());
+                        router_[key] = density_.compile(entry);
                     }
                 }
             }
 
-            final_density_ = root("final_density");
+            final_density_ = root_field("final_density");
             if (!final_density_) {
                 LOG_WARN(Chunk, "worldgen: the density router has no final_density");
                 return false;
@@ -103,8 +116,8 @@ namespace terila::world::worldgen {
 
             // The aquifer names six fields of its own, spelled inline in the preset rather
             // than in the router. A preset that has none (a superflat) keeps the plain sea.
-            if (data.contains("aquifers") && data["aquifers"].is_object()) {
-                const nlohmann::json& aquifers = data["aquifers"];
+            const auto aquifers = data["aquifers"];
+            if (aquifers.is_object()) {
                 const auto field = [this, &aquifers](const char* name) -> DfPtr {
                     return aquifers.contains(name) ? density_.compile(aquifers[name]) : nullptr;
                 };
@@ -138,9 +151,12 @@ namespace terila::world::worldgen {
         const DensityGraph& density() const noexcept { return density_; }
         const BiomeParameters& climate() const noexcept { return climate_; }
         bool has_climate() const noexcept { return climate_ready_; }
-        const nlohmann::json& material_rules() const noexcept { return material_rules_; }
-        const nlohmann::json& material_conditions() const noexcept {
-            return material_conditions_;
+
+        // The two registry files travel as text: the material loader parses them into its own
+        // document, so nothing here has to outlive it.
+        std::string_view material_rules_text() const noexcept { return material_rules_text_; }
+        std::string_view material_conditions_text() const noexcept {
+            return material_conditions_text_;
         }
 
         DfPtr root(std::string_view name) const {
@@ -170,16 +186,17 @@ namespace terila::world::worldgen {
 
         // The biome registry carries the two values the surface freeze reads: the temperature a
         // biome settles at, and whether anything falls out of its sky at all.
-        void load_ground() {
-            const nlohmann::json biomes = read_json("worldgen/biomes.json");
-            if (!biomes.contains("data") || !biomes["data"].is_array()) {
+        void load_ground(std::string_view text) {
+            json::Document document;
+            if (std::string error; !document.load_text(text, error)) {
                 return;
             }
-            for (const auto& entry : biomes["data"]) {
-                if (!entry.contains("data") || !entry["data"].is_object()) {
+            const auto root = json::Value{ document.root(), true };
+            for (const auto& entry : root["data"].items()) {
+                const auto data = entry["data"];
+                if (!data.is_object()) {
                     continue;
                 }
-                const nlohmann::json& data = entry["data"];
                 Ground ground;
                 ground.precipitation = data.value("has_precipitation", true);
                 ground.temperature = static_cast<float>(data.value("temperature", 1.0));
@@ -190,34 +207,36 @@ namespace terila::world::worldgen {
         // The carvers are named by the biome list, so they are read once the biome registry of
         // this build is known.
         bool load_carvers() {
-            const nlohmann::json configured =
-                read_json("registries/dump/minecraft/worldgen/carver.json");
-            const nlohmann::json biomes = read_json("worldgen/biomes.json");
-            if (configured.is_null() || biomes.is_null()) {
+            std::string configured;
+            std::string biomes;
+            if (!read_text("registries/dump/minecraft/worldgen/carver.json", configured) ||
+                !read_text("worldgen/biomes.json", biomes)) {
                 return false;
             }
             return carvers_.load(configured, biomes);
         }
 
     private:
-        static const nlohmann::json* find_preset(const nlohmann::json& root,
-            std::string_view id) {
-            if (!root.contains("data") || !root["data"].is_array()) {
-                return nullptr;
-            }
-            for (const auto& entry : root["data"]) {
+        static json::Value find_preset(const json::Value& root, std::string_view id) {
+            for (const auto& entry : root["data"].items()) {
                 if (entry.value("id", std::string()) == id && entry.contains("data")) {
-                    return &entry["data"];
+                    return entry["data"];
                 }
             }
-            return nullptr;
+            return json::Value{};
+        }
+
+        DfPtr root_field(const char* name) const {
+            const auto found = router_.find(std::string(name));
+            return found == router_.end() ? nullptr : found->second;
         }
 
         // The tests and the server both run with an input directory somewhere above the
         // working directory, and an embedded build answers without a filesystem at all.
-        static nlohmann::json read_json(const std::string& relative) {
+        static bool read_text(const std::string& relative, std::string& text) {
             std::error_code ec;
-            for (const char* prefix : { "input/", "", "../input/", "../../input/" }) {
+            for (const char* prefix : { "input/", "", "../input/", "../../input/",
+                     "../../../input/" }) {
                 const std::filesystem::path path = std::string(prefix) + relative;
                 if (!std::filesystem::is_regular_file(path, ec) || ec) {
                     ec.clear();
@@ -227,38 +246,23 @@ namespace terila::world::worldgen {
                 if (!file) {
                     continue;
                 }
-                std::string text((std::istreambuf_iterator<char>(file)),
+                text.assign(std::istreambuf_iterator<char>(file),
                     std::istreambuf_iterator<char>());
-                if (text.empty()) {
-                    continue;
-                }
-                try {
-                    return nlohmann::json::parse(text);
-                }
-                catch (const std::exception& error) {
-                    LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", path.string(),
-                        error.what());
-                    return nlohmann::json{};
+                if (!text.empty()) {
+                    return true;
                 }
             }
-            // Embedded builds read from the table compiled into the binary.
-            std::string text;
-            if (data::input::read_text(relative, text)) {
-                try {
-                    return nlohmann::json::parse(text);
-                }
-                catch (const std::exception& error) {
-                    LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", relative, error.what());
-                }
+            if (data::input::read_text(relative, text) && !text.empty()) {
+                return true;
             }
             LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
-            return nlohmann::json{};
+            return false;
         }
 
         DensityGraph density_;
         BiomeParameters climate_;
-        nlohmann::json material_rules_;
-        nlohmann::json material_conditions_;
+        std::string material_rules_text_;
+        std::string material_conditions_text_;
         std::unordered_map<std::string, DfPtr> router_;
         std::unordered_map<std::string, Ground> ground_;
         DfPtr final_density_;

@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -595,18 +595,18 @@ namespace terila::world::worldgen {
     // is seeded from the hash of its own name, so the table can be walked in any order.
     class NoiseRegistry {
     public:
-        bool load(std::uint32_t world_seed, const nlohmann::json& root) {
+        bool load(std::uint32_t world_seed, const json::Value& root) {
             noises_.clear();
-            const auto* entries = find_entries(root);
-            if (entries == nullptr) {
+            const auto entries = find_entries(root);
+            if (!entries.is_array()) {
                 return false;
             }
             PositionalFactory factory = RandomSource::from_seed(world_seed).fork_positional();
-            for (const auto& entry : *entries) {
+            for (const auto& entry : entries.items()) {
                 if (!entry.contains("id") || !entry.contains("data")) {
                     continue;
                 }
-                const auto& data = entry["data"];
+                const auto data = entry["data"];
                 NoiseSpec spec;
                 spec.base_octave = data.value("base_octave", 0);
                 spec.base_amplitude = data.value("base_amplitude", 1.0);
@@ -621,7 +621,7 @@ namespace terila::world::worldgen {
                 }
                 if (data.contains("amplitude_modifiers") &&
                     data["amplitude_modifiers"].is_array()) {
-                    for (const auto& value : data["amplitude_modifiers"]) {
+                    for (const auto& value : data["amplitude_modifiers"].items()) {
                         if (value.is_number()) {
                             spec.amplitude_modifiers.push_back(value.get<double>());
                         }
@@ -643,14 +643,11 @@ namespace terila::world::worldgen {
         std::size_t size() const noexcept { return noises_.size(); }
 
     private:
-        static const nlohmann::json* find_entries(const nlohmann::json& root) {
-            if (root.contains("registries") && root["registries"].contains("entries")) {
-                return &root["registries"]["entries"];
+        static json::Value find_entries(const json::Value& root) {
+            if (root["registries"]["entries"].is_array()) {
+                return root["registries"]["entries"];
             }
-            if (root.contains("data") && root["data"].is_array()) {
-                return &root["data"];
-            }
-            return nullptr;
+            return root["data"];
         }
 
         std::unordered_map<std::string, NormalNoise> noises_;

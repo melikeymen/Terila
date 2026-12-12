@@ -3,7 +3,7 @@
 #include "data/input_store.hpp"
 #include "log/logger.hpp"
 
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 
 #include <algorithm>
 #include <map>
@@ -12,14 +12,12 @@ namespace terila::data {
 
     namespace {
 
-        using json = nlohmann::json;
-
         bool contains(const std::vector<std::int32_t>& items, std::int32_t item) {
             return std::find(items.begin(), items.end(), item) != items.end();
         }
 
         // A recipe ingredient is either one id, a list of ids or a "#tag" reference.
-        Ingredient read_ingredient(const json& value,
+        Ingredient read_ingredient(const json::Value& value,
             const std::unordered_map<std::string, std::int32_t>& item_ids,
             const std::unordered_map<std::string, std::vector<std::int32_t>>& tags) {
 
@@ -45,12 +43,12 @@ namespace terila::data {
             };
 
             if (value.is_string()) {
-                add(value.get<std::string>());
+                add(value.text());
             }
             else if (value.is_array()) {
-                for (const auto& entry : value) {
+                for (const json::Value entry : value) {
                     if (entry.is_string()) {
-                        add(entry.get<std::string>());
+                        add(entry.text());
                     }
                 }
             }
@@ -58,18 +56,18 @@ namespace terila::data {
             return ingredient;
         }
 
-        std::int32_t read_item(const json& value,
+        std::int32_t read_item(const json::Value& value,
             const std::unordered_map<std::string, std::int32_t>& item_ids) {
             if (!value.is_object() || !value.contains("id")) {
                 return 0;
             }
-            const auto it = item_ids.find(value["id"].get<std::string>());
+            const auto it = item_ids.find(value.at("id").text());
             return it == item_ids.end() ? 0 : it->second;
         }
 
-        std::int32_t read_count(const json& value) {
+        std::int32_t read_count(const json::Value& value) {
             if (value.is_object() && value.contains("count")) {
-                return value["count"].get<std::int32_t>();
+                return static_cast<std::int32_t>(value.at("count").integer());
             }
             return 1;
         }
@@ -91,20 +89,22 @@ namespace terila::data {
         // generated table instead of the filesystem.
         std::string tags_text;
         if (input::read_text(item_tags_path, tags_text)) {
-            try {
-                const auto tags = json::parse(tags_text);
-                for (const auto& row : tags["data"]) {
+            json::Document document;
+            std::string error;
+            if (!document.load_text(tags_text, error)) {
+                LOG_WARN(Data, "cannot parse item tags '{}': {}", item_tags_path, error);
+            }
+            else {
+                const json::Value tags{ document.root(), true };
+                for (const json::Value row : tags.at("data")) {
                     std::vector<std::string> values;
-                    for (const auto& value : row["values"]) {
+                    for (const json::Value value : row.at("values")) {
                         if (value.is_string()) {
-                            values.push_back(value.get<std::string>());
+                            values.push_back(value.text());
                         }
                     }
-                    raw_tags[row["id"].get<std::string>()] = std::move(values);
+                    raw_tags[row.at("id").text()] = std::move(values);
                 }
-            }
-            catch (const std::exception& e) {
-                LOG_WARN(Data, "cannot parse item tags '{}': {}", item_tags_path, e.what());
             }
         }
 
@@ -145,32 +145,40 @@ namespace terila::data {
             return false;
         }
 
-        try {
-            const auto root = json::parse(recipes_text);
-            for (const auto& row : root["data"]) {
-                const std::string type = row.value("type", "");
-                const auto& recipe = row["recipe"];
-                const std::string recipe_type = recipe.value("type", "");
+        json::Document document;
+        if (std::string error; !document.load_text(recipes_text, error)) {
+            LOG_ERROR(Data, "cannot parse recipes '{}': {}", recipes_path, error);
+            return false;
+        }
+        {
+            const json::Value root{ document.root(), true };
+            for (const json::Value row : root.at("data")) {
+                const std::string type = row.value("type", std::string());
+                const json::Value recipe = row.at("recipe");
+                const std::string recipe_type = recipe.value("type", std::string());
 
                 if (type == "minecraft:crafting" && recipe_type == "minecraft:crafting_shaped") {
                     ShapedRecipe shaped;
-                    const auto& pattern = recipe["pattern"];
+                    const json::Value pattern = recipe.at("pattern");
                     shaped.height = static_cast<int>(pattern.size());
-                    for (const auto& line : pattern) {
+                    for (const json::Value line : pattern) {
                         shaped.width = std::max(shaped.width,
-                            static_cast<int>(line.get<std::string>().size()));
+                            static_cast<int>(line.text().size()));
                     }
 
-                    const auto& key = recipe["key"];
+                    const json::Value key = recipe.at("key");
                     std::unordered_map<char, Ingredient> by_char;
-                    for (auto it = key.begin(); it != key.end(); ++it) {
-                        by_char[it.key()[0]] = read_ingredient(it.value(), item_ids, tags);
+                    for (const auto& [symbol, slot] : key.members()) {
+                        if (!symbol.empty()) {
+                            by_char[symbol.front()] = read_ingredient(slot, item_ids, tags);
+                        }
                     }
 
                     shaped.grid.resize(static_cast<std::size_t>(shaped.width) *
                         static_cast<std::size_t>(shaped.height));
                     for (int y = 0; y < shaped.height; ++y) {
-                        const std::string line = pattern[y].get<std::string>();
+                        const std::string line =
+                            pattern.at(static_cast<std::size_t>(y)).text();
                         for (int x = 0; x < shaped.width; ++x) {
                             const char symbol = x < static_cast<int>(line.size()) ? line[x] : ' ';
                             const auto entry = by_char.find(symbol);
@@ -181,8 +189,8 @@ namespace terila::data {
                         }
                     }
 
-                    shaped.result_item = read_item(recipe["result"], item_ids);
-                    shaped.result_count = read_count(recipe["result"]);
+                    shaped.result_item = read_item(recipe.at("result"), item_ids);
+                    shaped.result_count = read_count(recipe.at("result"));
                     if (shaped.result_item != 0 && shaped.width > 0) {
                         shaped_.push_back(std::move(shaped));
                     }
@@ -190,12 +198,12 @@ namespace terila::data {
                 else if (type == "minecraft:crafting" &&
                     recipe_type == "minecraft:crafting_shapeless") {
                     ShapelessRecipe shapeless;
-                    for (const auto& entry : recipe["ingredients"]) {
+                    for (const json::Value entry : recipe.at("ingredients")) {
                         shapeless.ingredients.push_back(
                             read_ingredient(entry, item_ids, tags));
                     }
-                    shapeless.result_item = read_item(recipe["result"], item_ids);
-                    shapeless.result_count = read_count(recipe["result"]);
+                    shapeless.result_item = read_item(recipe.at("result"), item_ids);
+                    shapeless.result_count = read_count(recipe.at("result"));
                     if (shapeless.result_item != 0 && !shapeless.ingredients.empty()) {
                         shapeless_.push_back(std::move(shapeless));
                     }
@@ -203,19 +211,15 @@ namespace terila::data {
                 else if (type == "minecraft:smelting" || type == "minecraft:blasting" ||
                     type == "minecraft:smoking" || type == "minecraft:campfire_cooking") {
                     CookingRecipe cooking;
-                    cooking.input = read_ingredient(recipe["ingredient"], item_ids, tags);
-                    cooking.result_item = read_item(recipe["result"], item_ids);
-                    cooking.result_count = read_count(recipe["result"]);
-                    cooking.cook_ticks = recipe.value("cookingtime", 200);
+                    cooking.input = read_ingredient(recipe.at("ingredient"), item_ids, tags);
+                    cooking.result_item = read_item(recipe.at("result"), item_ids);
+                    cooking.result_count = read_count(recipe.at("result"));
+                    cooking.cook_ticks = static_cast<int>(recipe.value("cookingtime", 200));
                     if (cooking.result_item != 0 && !cooking.input.empty()) {
                         cooking_.push_back(std::move(cooking));
                     }
                 }
             }
-        }
-        catch (const std::exception& e) {
-            LOG_ERROR(Data, "cannot parse recipes '{}': {}", recipes_path, e.what());
-            return false;
         }
 
         // A small fuel table: what a furnace accepts and for how long it burns.

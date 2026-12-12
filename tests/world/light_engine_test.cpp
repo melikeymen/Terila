@@ -6,7 +6,7 @@
 #include "world/light_engine.hpp"
 #include "world/terrain_biomes.hpp"
 
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -391,15 +391,20 @@ TEST(LightEngineTest, TheBlockDataAnswersTheLightOfEveryState) {
             if (!terila::data::input::read_text("blocks/state_ids.json", text)) {
                 return table;
             }
-            const auto j = nlohmann::json::parse(text);
-            for (const auto& entry : j["data"]) {
-                if (entry.contains("default_state_id")) {
-                    table[entry["id"].get<std::string>()] =
-                        entry["default_state_id"].get<std::int32_t>();
+            terila::data::json::Document document;
+            std::string error;
+            if (!document.load_text(text, error)) {
+                return table;
+            }
+            const terila::data::json::Value j{ document.root(), true };
+            for (const terila::data::json::Value entry : j.at("data")) {
+                if (entry.at("default_state_id").is_integer()) {
+                    table[entry.at("id").text()] = static_cast<std::int32_t>(
+                        entry.at("default_state_id").integer());
                 }
-                else if (entry.contains("min_state_id")) {
-                    table[entry["id"].get<std::string>()] =
-                        entry["min_state_id"].get<std::int32_t>();
+                else if (entry.at("min_state_id").is_integer()) {
+                    table[entry.at("id").text()] = static_cast<std::int32_t>(
+                        entry.at("min_state_id").integer());
                 }
             }
             return table;

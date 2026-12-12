@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -46,24 +47,21 @@ namespace terila::plugin {
         constexpr const char* kStateFile = "plugins-state.json";
         constexpr const char* kStoppedStatus = "disabled: an operator stopped it";
 
-        bool read_json(const std::filesystem::path& path, nlohmann::json& out,
-            std::string& error) {
+        // The document owns the buffer the value points into, so the caller keeps both.
+        bool read_json(const std::filesystem::path& path, json::Document& document,
+            json::Value& out, std::string& error) {
             std::ifstream in(path, std::ios::binary);
             if (!in) {
                 error = "cannot be read";
                 return false;
             }
-            try {
-                in >> out;
-            }
-            catch (const std::exception& failure) {
-                error = failure.what();
-                return false;
-            }
-            if (out.is_discarded()) {
+            const std::string text((std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+            if (!document.load_text(text, error)) {
                 error = "is not valid JSON";
                 return false;
             }
+            out = json::Value{ document.root(), true };
             return true;
         }
 
@@ -349,14 +347,15 @@ namespace terila::plugin {
             plugins_.push_back(std::move(plugin));
         };
 
-        nlohmann::json manifest_json;
+        json::Document manifest_document;
+        json::Value manifest_json;
         std::string error;
         const auto manifest_path = directory / kManifestFile;
         if (!std::filesystem::is_regular_file(manifest_path, ec)) {
             stop("refused: plugin.json is missing");
             return;
         }
-        if (!read_json(manifest_path, manifest_json, error)) {
+        if (!read_json(manifest_path, manifest_document, manifest_json, error)) {
             stop("refused: plugin.json " + error);
             return;
         }
@@ -372,8 +371,9 @@ namespace terila::plugin {
             return;
         }
 
-        nlohmann::json request_json;
-        if (!read_json(request_path, request_json, error)) {
+        json::Document request_document;
+        json::Value request_json;
+        if (!read_json(request_path, request_document, request_json, error)) {
             stop("refused: permissions.json " + error);
             return;
         }
@@ -392,13 +392,14 @@ namespace terila::plugin {
         // The grant is the operator's file, never the package's. A package cannot grant
         // itself anything.
         const auto grant_path = grants / (plugin.manifest.id + ".json");
-        nlohmann::json grant_json;
+        json::Document grant_document;
+        json::Value grant_json;
         if (!std::filesystem::is_regular_file(grant_path, ec)) {
             plugin.accepted = true;
             stop("disabled: no grant file at " + grant_path.string());
             return;
         }
-        if (!read_json(grant_path, grant_json, error)) {
+        if (!read_json(grant_path, grant_document, grant_json, error)) {
             stop("disabled: grant " + error);
             return;
         }
