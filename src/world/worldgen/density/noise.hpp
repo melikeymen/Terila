@@ -621,7 +621,7 @@ namespace terila::world::worldgen {
                 }
                 if (data.contains("amplitude_modifiers") &&
                     data["amplitude_modifiers"].is_array()) {
-                    for (const auto& value : data["amplitude_modifiers"].items()) {
+                    for (const auto& value : data["amplitude_modifiers"]) {
                         if (value.is_number()) {
                             spec.amplitude_modifiers.push_back(value.get<double>());
                         }

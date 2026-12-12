@@ -638,7 +638,7 @@ namespace terila::world::worldgen {
                 return false;
             }
             std::unordered_map<std::string, int> positions;
-            for (const auto& entry : configured["registries"]["entries"].items()) {
+            for (const auto& entry : configured["registries"]["entries"]) {
                 if (!entry.contains("id") || !entry.contains("data")) {
                     continue;
                 }
