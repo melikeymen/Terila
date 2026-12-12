@@ -17,9 +17,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -563,50 +560,19 @@ namespace terila::world::worldgen {
             return true;
         }
 
-        // The plans live as long as the server, so the documents that own their buffers do
-        // too. A failed parse only leaves a warning; the caller sees an empty value.
-        static Json parse_document(const std::string& text, const std::string& name) {
-            static std::vector<std::unique_ptr<json::Document>> documents;
-            auto document = std::make_unique<json::Document>();
-            if (std::string error; !document->load_text(text, error)) {
-                LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", name, error);
-                return Json{};
-            }
-            documents.push_back(std::move(document));
-            return Json{ documents.back()->root(), true };
-        }
-
-        // The tests and the server both run with an input directory somewhere above the
-        // working directory, and an embedded build answers without a filesystem at all.
+        // The plans live as long as the server, so the parse keeps its document in the shared
+        // list. A failed parse only leaves a warning; the caller sees an empty value.
         static json::Value read_json(const std::string& relative) {
-            std::error_code ec;
-            for (const char* prefix : { "input/", "", "../input/", "../../input/" }) {
-                const std::filesystem::path path = std::string(prefix) + relative;
-                if (!std::filesystem::is_regular_file(path, ec) || ec) {
-                    ec.clear();
-                    continue;
-                }
-                std::ifstream file(path, std::ios::binary);
-                if (!file) {
-                    continue;
-                }
-                std::string text((std::istreambuf_iterator<char>(file)),
-                    std::istreambuf_iterator<char>());
-                if (text.empty()) {
-                    continue;
-                }
-                if (auto parsed = parse_document(text, path.string()); parsed.valid()) {
-                    return parsed;
-                }
+            std::string text;
+            if (!data::input::read_text_anywhere(relative, text)) {
+                LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
                 return json::Value{};
             }
-            std::string text;
-            if (data::input::read_text(relative, text) && !text.empty()) {
-                if (auto parsed = parse_document(text, relative); parsed.valid()) {
-                    return parsed;
-                }
+            std::string error;
+            if (const json::Value parsed = json::parse_shared(text, error); parsed.valid()) {
+                return parsed;
             }
-            LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
+            LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", relative, error);
             return json::Value{};
         }
 

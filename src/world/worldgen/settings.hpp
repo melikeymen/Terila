@@ -14,9 +14,6 @@
 #include "log/logger.hpp"
 
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -93,6 +90,7 @@ namespace terila::world::worldgen {
                     material_conditions_text_)) {
                 return false;
             }
+            load_ground(biomes_text);
 
             const auto router = data["noise_router"];
             if (router.is_object()) {
@@ -231,28 +229,8 @@ namespace terila::world::worldgen {
             return found == router_.end() ? nullptr : found->second;
         }
 
-        // The tests and the server both run with an input directory somewhere above the
-        // working directory, and an embedded build answers without a filesystem at all.
         static bool read_text(const std::string& relative, std::string& text) {
-            std::error_code ec;
-            for (const char* prefix : { "input/", "", "../input/", "../../input/",
-                     "../../../input/" }) {
-                const std::filesystem::path path = std::string(prefix) + relative;
-                if (!std::filesystem::is_regular_file(path, ec) || ec) {
-                    ec.clear();
-                    continue;
-                }
-                std::ifstream file(path, std::ios::binary);
-                if (!file) {
-                    continue;
-                }
-                text.assign(std::istreambuf_iterator<char>(file),
-                    std::istreambuf_iterator<char>());
-                if (!text.empty()) {
-                    return true;
-                }
-            }
-            if (data::input::read_text(relative, text) && !text.empty()) {
+            if (data::input::read_text_anywhere(relative, text)) {
                 return true;
             }
             LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
