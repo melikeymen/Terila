@@ -90,6 +90,7 @@ namespace terila::world::worldgen {
                     material_conditions_text_)) {
                 return false;
             }
+            load_ground(biomes_text);
 
             const auto router = data["noise_router"];
             if (router.is_object()) {

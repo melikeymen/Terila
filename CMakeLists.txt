@@ -869,6 +869,7 @@ if(TERILA_BUILD_FUZZERS)
     target_link_libraries(fuzz_trf_decode PRIVATE OpenSSL::Crypto)
 
     terila_add_fuzzer(fuzz_protocol "tests/fuzz/fuzz_protocol.cpp")
+    target_link_libraries(fuzz_protocol PRIVATE simdjson::simdjson)
     terila_add_fuzzer(fuzz_chunk "tests/fuzz/fuzz_chunk.cpp")
 
     # Every parser in one binary: the per-parser targets keep their corpora apart, and this
@@ -882,7 +883,7 @@ if(TERILA_BUILD_FUZZERS)
         "src/world/trf/trf_slot.cpp"
         "src/world/trf/trf_lz4.cpp"
     )
-    target_link_libraries(all_fuzz PRIVATE OpenSSL::Crypto)
+    target_link_libraries(all_fuzz PRIVATE OpenSSL::Crypto simdjson::simdjson)
 
     # Build every fuzzer at once when the compile is the only thing being checked.
     add_custom_target(all_fuzz_targets

@@ -318,6 +318,19 @@ namespace terila::world::worldgen {
             return Json{};
         }
 
+        // The parsed registries stay for the life of the server, so the documents that own
+        // their buffers live here as well.
+        static Json parse_document(const std::string& text, const std::string& name) {
+            static std::vector<std::unique_ptr<json::Document>> documents;
+            auto document = std::make_unique<json::Document>();
+            if (std::string error; !document->load_text(text, error)) {
+                LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", name, error);
+                return Json{};
+            }
+            documents.push_back(std::move(document));
+            return Json{ documents.back()->root(), true };
+        }
+
         static bool index(const Json& root, const char* name,
             std::unordered_map<std::string, Json>& out) {
             if (!root.contains("data") || !root["data"].is_array()) {

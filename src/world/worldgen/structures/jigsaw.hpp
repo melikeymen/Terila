@@ -189,6 +189,18 @@ namespace terila::world::worldgen {
         std::string fallback;
     };
 
+    // A parsed file stays for the life of the process, so the documents that own their
+    // buffers live here as well.
+    inline json::Value parse_document(const std::string& text) {
+        static std::vector<std::unique_ptr<json::Document>> documents;
+        auto document = std::make_unique<json::Document>();
+        if (std::string error; !document->load_text(text, error)) {
+            return json::Value{};
+        }
+        documents.push_back(std::move(document));
+        return json::Value{ documents.back()->root(), true };
+    }
+
     // Parse a pool element from JSON.
     inline PoolElement parse_pool_element(const json::Value& je) {
         PoolElement pe;
