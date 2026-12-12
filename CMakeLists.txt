@@ -421,6 +421,12 @@ set(SIMDJSON_JUST_LIBRARY ON CACHE BOOL "" FORCE)
 set(SIMDJSON_BUILD_STATIC ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(simdjson)
 
+# Server-side headers such as src/data/json_dom.hpp read the data files with simdjson, and a
+# target that compiles one of them needs the include path even when its link line was written
+# before the dependency existed. One directory-level path keeps every target able to include
+# the header, so a missed link entry shows up as a link error instead of a missing header.
+include_directories(SYSTEM "${simdjson_SOURCE_DIR}/include")
+
 # Standalone Asio
 FetchContent_Declare(
   asio
