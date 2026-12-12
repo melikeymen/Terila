@@ -3,7 +3,7 @@
 #include "log/logger.hpp"
 #include "protocol/uuid.hpp"
 
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -292,24 +292,24 @@ namespace terila::network {
         }
 
         const std::vector<protocol::ProfileProperty>& read_properties(
-            const nlohmann::json& profile_json) {
+            const terila::data::json::Value& profile_json) {
             static const std::vector<protocol::ProfileProperty> empty;
-            if (!profile_json.contains("properties") || !profile_json["properties"].is_array()) {
+            const terila::data::json::Value properties = profile_json.at("properties");
+            if (!properties.is_array()) {
                 return empty;
             }
             // The caller stores the result; the static keeps the signature simple.
             static thread_local std::vector<protocol::ProfileProperty> parsed;
             parsed.clear();
-            for (const auto& property : profile_json["properties"]) {
-                if (!property.contains("name") || !property["name"].is_string() ||
-                    !property.contains("value") || !property["value"].is_string()) {
+            for (const terila::data::json::Value property : properties) {
+                if (!property.at("name").is_string() || !property.at("value").is_string()) {
                     continue;
                 }
                 protocol::ProfileProperty entry;
-                entry.name = property["name"].get<std::string>();
-                entry.value = property["value"].get<std::string>();
-                if (property.contains("signature") && property["signature"].is_string()) {
-                    entry.signature = property["signature"].get<std::string>();
+                entry.name = property.at("name").text();
+                entry.value = property.at("value").text();
+                if (property.at("signature").is_string()) {
+                    entry.signature = property.at("signature").text();
                     entry.signed_value = !entry.signature.empty();
                 }
                 parsed.push_back(std::move(entry));
@@ -337,14 +337,16 @@ namespace terila::network {
         // the session server then hands out the signed skin texture.
         if (const auto account = https_get("api.mojang.com",
                 "/users/profiles/minecraft/" + url_encode(name))) {
-            const auto json = nlohmann::json::parse(*account, nullptr, false);
-            if (!json.is_discarded() && json.contains("id") && json["id"].is_string()) {
-                const std::string hex = json["id"].get<std::string>();
+            terila::data::json::Document account_document;
+            std::string account_error;
+            if (account_document.load_text(*account, account_error)) {
+                const terila::data::json::Value json{ account_document.root(), true };
+                const std::string hex = json.value("id", std::string());
                 if (const auto uuid = protocol::uuid_from_hex(hex)) {
                     profile.uuid = *uuid;
                     profile.found = true;
-                    if (json.contains("name") && json["name"].is_string()) {
-                        profile.name = json["name"].get<std::string>();
+                    if (json.at("name").is_string()) {
+                        profile.name = json.at("name").text();
                     }
 
                     // The session server only answers the dashed form; the bare hex one
@@ -352,8 +354,11 @@ namespace terila::network {
                     if (const auto session = https_get("sessionserver.mojang.com",
                             "/session/minecraft/profile/" +
                                 protocol::uuid_to_string(*uuid))) {
-                        const auto session_json = nlohmann::json::parse(*session, nullptr, false);
-                        if (!session_json.is_discarded()) {
+                        terila::data::json::Document session_document;
+                        std::string session_error;
+                        if (session_document.load_text(*session, session_error)) {
+                            const terila::data::json::Value session_json{
+                                session_document.root(), true };
                             const auto& properties = read_properties(session_json);
                             profile.properties.assign(properties.begin(), properties.end());
                         }

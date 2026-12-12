@@ -34,7 +34,7 @@
 #include "world/trf/trf_store.hpp"
 #include "commands/registry.hpp"
 #include "server/plugin_runtime.hpp"
-#include <nlohmann/json.hpp>
+#include "data/json_dom.hpp"
 #include <memory>
 #include <optional>
 #include <filesystem>
@@ -315,7 +315,12 @@ int main() {
             LOG_FATAL(Registry, "index.json not found in the input data");
             return 7;
         }
-        auto idx = nlohmann::json::parse(index_text);
+        terila::data::json::Document index_document;
+        if (std::string index_error; !index_document.load_text(index_text, index_error)) {
+            LOG_FATAL(Registry, "index.json is not valid JSON: {}", index_error);
+            return 7;
+        }
+        const terila::data::json::Value idx{ index_document.root(), true };
 
         static const std::vector<std::string> keep = {
             "minecraft:worldgen/biome", "minecraft:painting_variant", "minecraft:damage_type",
@@ -336,9 +341,9 @@ int main() {
             "minecraft:dispense_behavior",
 #endif
         };
-        for (const auto& entry : idx["index"]) {
-            if (entry["source"] != "datapack") continue;
-            auto id = entry["id"].get<std::string>();
+        for (const terila::data::json::Value entry : idx.at("index")) {
+            if (entry.value("source", std::string()) != "datapack") continue;
+            const auto id = entry.value("id", std::string());
             if (std::find(keep.begin(), keep.end(), id) != keep.end())
                 data.datapack_registries.push_back(id);
         }

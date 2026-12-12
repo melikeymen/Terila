@@ -18,7 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -60,7 +60,7 @@ namespace terila::world::worldgen {
             }
         }
 
-        static FloatProvider parse(const nlohmann::json& value, float fallback) {
+        static FloatProvider parse(const json::Value& value, float fallback) {
             FloatProvider result;
             result.min = fallback;
             result.max = fallback;
@@ -117,7 +117,7 @@ namespace terila::world::worldgen {
             }
         }
 
-        static IntProvider parse(const nlohmann::json& value) {
+        static IntProvider parse(const json::Value& value) {
             IntProvider result;
             if (value.is_number()) {
                 result.min = value.get<int>();
@@ -160,7 +160,7 @@ namespace terila::world::worldgen {
             }
         }
 
-        static HeightAnchor parse(const nlohmann::json& value) {
+        static HeightAnchor parse(const json::Value& value) {
             HeightAnchor result;
             if (value.is_number()) {
                 result.value = value.get<int>();
@@ -201,7 +201,7 @@ namespace terila::world::worldgen {
             return low + random.next_int(high - low + 1);
         }
 
-        static HeightProvider parse(const nlohmann::json& value) {
+        static HeightProvider parse(const json::Value& value) {
             HeightProvider result;
             if (!value.is_object()) {
                 result.min = HeightAnchor::parse(value);
@@ -256,7 +256,7 @@ namespace terila::world::worldgen {
             return value;
         }
 
-        static ConfiguredCarver parse(std::string id_in, const nlohmann::json& data) {
+        static ConfiguredCarver parse(std::string id_in, const json::Value& data) {
             ConfiguredCarver carver;
             carver.id = std::move(id_in);
             carver.probability = data.value("probability", 0.0f);
@@ -265,7 +265,7 @@ namespace terila::world::worldgen {
             if (type.find("canyon") != std::string::npos) {
                 carver.kind = Kind::Canyon;
                 carver.vertical_rotation = FloatProvider::parse(data.at("vertical_rotation"), 0.0f);
-                const nlohmann::json& shape = data.at("shape");
+                const json::Value& shape = data.at("shape");
                 carver.distance_factor = FloatProvider::parse(shape.at("distance_factor"), 1.0f);
                 carver.thickness = FloatProvider::parse(shape.at("thickness"), 0.0f);
                 carver.width_smoothness = shape.value("width_smoothness", 3);
@@ -289,7 +289,7 @@ namespace terila::world::worldgen {
                 FloatProvider::parse(data.at("vertical_radius_multiplier"), 1.0f);
             carver.start_vertical_radius_multiplier = FloatProvider::parse(
                 data.contains("start_vertical_radius_multiplier")
-                    ? data["start_vertical_radius_multiplier"] : nlohmann::json(), 1.0f);
+                    ? data["start_vertical_radius_multiplier"] : json::Value(), 1.0f);
             carver.floor_level = FloatProvider::parse(data.at("floor_level"), 0.0f);
             return carver;
         }
@@ -622,13 +622,23 @@ namespace terila::world::worldgen {
     // The configured carvers, indexed the way each biome lists them.
     class Carvers {
     public:
-        bool load(const nlohmann::json& configured, const nlohmann::json& biomes) {
-            if (!configured.contains("registries") ||
-                !configured["registries"].contains("entries")) {
+        // Both files are parsed here; nothing they hold is kept after the load.
+        bool load(std::string_view configured_text, std::string_view biomes_text) {
+            json::Document configured_document;
+            json::Document biomes_document;
+            std::string error;
+            if (!configured_document.load_text(configured_text, error) ||
+                !biomes_document.load_text(biomes_text, error)) {
+                return false;
+            }
+            const auto configured = json::Value{ configured_document.root(), true };
+            const auto biomes = json::Value{ biomes_document.root(), true };
+
+            if (!configured["registries"]["entries"].is_array()) {
                 return false;
             }
             std::unordered_map<std::string, int> positions;
-            for (const auto& entry : configured["registries"]["entries"]) {
+            for (const auto& entry : configured["registries"]["entries"].items()) {
                 if (!entry.contains("id") || !entry.contains("data")) {
                     continue;
                 }
@@ -654,8 +664,8 @@ namespace terila::world::worldgen {
             // carries: the nether names a cave carver of its own.
             per_biome_.clear();
             default_list_ = {};
-            if (biomes.contains("data") && biomes["data"].is_array()) {
-                for (const auto& entry : biomes["data"]) {
+            if (biomes["data"].is_array()) {
+                for (const auto& entry : biomes["data"].items()) {
                     if (!entry.contains("id") || !entry.contains("data")) {
                         continue;
                     }

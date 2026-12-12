@@ -15,11 +15,12 @@
 #include <string_view>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
+#include "data/json_dom.hpp"
 #include "plugin/capability.hpp"
 
 namespace terila::plugin {
+
+    namespace json = terila::data::json;
 
     inline constexpr int kSchema = 1;
     inline constexpr int kApiVersion = 1;
@@ -87,58 +88,56 @@ namespace terila::plugin {
 
     namespace detail {
 
-        inline bool read_string(const nlohmann::json& json, const char* key, std::string& out,
+        inline bool read_string(const json::Value& document, const char* key, std::string& out,
             std::optional<Problem>& problem, bool required) {
-            const auto it = json.find(key);
-            if (it == json.end() || it->is_null()) {
+            if (!document.contains(key) || document.at(key).is_null()) {
                 if (required) {
                     problem = Problem{ key, "is required" };
                     return false;
                 }
                 return true;
             }
-            if (!it->is_string()) {
+            if (!document.at(key).is_string()) {
                 problem = Problem{ key, "must be a string" };
                 return false;
             }
-            out = it->get<std::string>();
+            out = document.at(key).text();
             return true;
         }
 
-        inline bool read_integer(const nlohmann::json& json, const char* key, int& out,
+        inline bool read_integer(const json::Value& document, const char* key, int& out,
             std::optional<Problem>& problem, bool required) {
-            const auto it = json.find(key);
-            if (it == json.end() || it->is_null()) {
+            if (!document.contains(key) || document.at(key).is_null()) {
                 if (required) {
                     problem = Problem{ key, "is required" };
                     return false;
                 }
                 return true;
             }
-            if (!it->is_number_integer()) {
+            if (!document.at(key).is_integer()) {
                 problem = Problem{ key, "must be an integer" };
                 return false;
             }
-            out = it->get<int>();
+            out = static_cast<int>(document.at(key).integer());
             return true;
         }
 
         // A capability list is an array of strings. Unknown names are reported by the caller,
         // because a request may only use known names while a grant may be stale.
-        inline bool read_capabilities(const nlohmann::json& json, const char* key,
+        inline bool read_capabilities(const json::Value& document, const char* key,
             std::vector<std::string>& out, std::optional<Problem>& problem) {
-            const auto it = json.find(key);
-            if (it == json.end()) return true;
-            if (!it->is_array()) {
+            if (!document.contains(key)) return true;
+            const json::Value list = document.at(key);
+            if (!list.is_array()) {
                 problem = Problem{ key, "must be an array of capability names" };
                 return false;
             }
-            for (const auto& item : *it) {
+            for (const json::Value item : list) {
                 if (!item.is_string()) {
                     problem = Problem{ key, "must contain only strings" };
                     return false;
                 }
-                out.push_back(item.get<std::string>());
+                out.push_back(item.text());
             }
             return true;
         }
@@ -163,9 +162,9 @@ namespace terila::plugin {
 
     } // namespace detail
 
-    inline ManifestResult parse_manifest(const nlohmann::json& json) {
+    inline ManifestResult parse_manifest(const json::Value& document) {
         ManifestResult result;
-        if (!json.is_object()) {
+        if (!document.is_object()) {
             result.problem = Problem{ "", "plugin.json must contain an object" };
             return result;
         }
@@ -173,12 +172,13 @@ namespace terila::plugin {
         std::optional<Problem>& problem = result.problem;
         Manifest& out = result.manifest;
 
-        if (!detail::read_integer(json, "schema", out.schema, problem, false)) return result;
+        if (!detail::read_integer(document, "schema", out.schema, problem, false))
+            return result;
         if (out.schema != kSchema) {
             problem = Problem{ "schema", "this build reads schema " + std::to_string(kSchema) };
             return result;
         }
-        if (!detail::read_integer(json, "api_version", out.api_version, problem, false)) {
+        if (!detail::read_integer(document, "api_version", out.api_version, problem, false)) {
             return result;
         }
         if (out.api_version != kApiVersion) {
@@ -187,19 +187,20 @@ namespace terila::plugin {
             return result;
         }
 
-        if (!detail::read_string(json, "id", out.id, problem, true)) return result;
+        if (!detail::read_string(document, "id", out.id, problem, true)) return result;
         if (!is_valid_plugin_id(out.id)) {
             problem = Problem{ "id", "'" + out.id + "' is not a valid plugin id" };
             return result;
         }
-        if (!detail::read_string(json, "name", out.name, problem, true)) return result;
-        if (!detail::read_string(json, "version", out.version, problem, true)) return result;
-        if (!detail::read_string(json, "description", out.description, problem, false)) {
+        if (!detail::read_string(document, "name", out.name, problem, true)) return result;
+        if (!detail::read_string(document, "version", out.version, problem, true))
+            return result;
+        if (!detail::read_string(document, "description", out.description, problem, false)) {
             return result;
         }
 
         std::string module;
-        if (!detail::read_string(json, "module", module, problem, false)) return result;
+        if (!detail::read_string(document, "module", module, problem, false)) return result;
         if (!module.empty()) {
             if (!detail::module_path_is_contained(module)) {
                 problem = Problem{ "module", "must name a file inside the package" };
@@ -208,13 +209,13 @@ namespace terila::plugin {
             out.module = module;
         }
 
-        const auto pages = json.find("memory_pages");
-        if (pages != json.end() && !pages->is_null()) {
-            if (!pages->is_number_unsigned() && !pages->is_number_integer()) {
+        if (document.contains("memory_pages") && !document.at("memory_pages").is_null()) {
+            const json::Value pages = document.at("memory_pages");
+            if (!pages.is_integer()) {
                 problem = Problem{ "memory_pages", "must be an integer" };
                 return result;
             }
-            const auto value = pages->get<std::int64_t>();
+            const auto value = pages.integer();
             // 1 page is 64 KiB; the ceiling is the same one the design doc states, which
             // keeps a single plugin from reserving the host's whole address space.
             if (value < 1 || value > 1024) {
@@ -227,9 +228,9 @@ namespace terila::plugin {
         return result;
     }
 
-    inline RequestResult parse_request(const nlohmann::json& json) {
+    inline RequestResult parse_request(const json::Value& document) {
         RequestResult result;
-        if (!json.is_object()) {
+        if (!document.is_object()) {
             result.problem = Problem{ "", "permissions.json must contain an object" };
             return result;
         }
@@ -238,19 +239,20 @@ namespace terila::plugin {
 
         int schema = kSchema;
         int api_version = kApiVersion;
-        if (!detail::read_integer(json, "schema", schema, problem, false)) return result;
+        if (!detail::read_integer(document, "schema", schema, problem, false)) return result;
         if (schema != kSchema) {
             problem = Problem{ "schema", "this build reads schema " + std::to_string(kSchema) };
             return result;
         }
-        if (!detail::read_integer(json, "api_version", api_version, problem, false)) return result;
+        if (!detail::read_integer(document, "api_version", api_version, problem, false))
+            return result;
         if (api_version != kApiVersion) {
             problem = Problem{ "api_version",
                 "this build serves api_version " + std::to_string(kApiVersion) };
             return result;
         }
-        if (!detail::read_string(json, "id", result.id, problem, true)) return result;
-        if (!detail::read_capabilities(json, "requested", result.requested, problem)) {
+        if (!detail::read_string(document, "id", result.id, problem, true)) return result;
+        if (!detail::read_capabilities(document, "requested", result.requested, problem)) {
             return result;
         }
 
@@ -274,29 +276,29 @@ namespace terila::plugin {
 
     // A grant is the host's document, so an unknown name here is stale, not a refusal: it is
     // dropped, and a grant that grants nothing simply disables the plugin.
-    inline GrantResult parse_grant(const nlohmann::json& json) {
+    inline GrantResult parse_grant(const json::Value& document) {
         GrantResult result;
-        if (!json.is_object()) {
+        if (!document.is_object()) {
             result.problem = Problem{ "", "a grant must contain an object" };
             return result;
         }
         std::optional<Problem>& problem = result.problem;
-        if (!detail::read_string(json, "id", result.id, problem, true)) return result;
+        if (!detail::read_string(document, "id", result.id, problem, true)) return result;
 
         std::vector<std::string> listed;
-        if (!detail::read_capabilities(json, "granted", listed, problem)) return result;
+        if (!detail::read_capabilities(document, "granted", listed, problem)) return result;
         for (const std::string& name : listed) {
             if (is_known_capability(name)) result.granted.push_back(name);
         }
 
-        const auto limits = json.find("limits");
-        if (limits != json.end() && !limits->is_null()) {
-            if (!limits->is_object()) {
+        if (document.contains("limits") && !document.at("limits").is_null()) {
+            const json::Value limits = document.at("limits");
+            if (!limits.is_object()) {
                 problem = Problem{ "limits", "must contain an object" };
                 return result;
             }
             int fuel = kDefaultFuelPerCall;
-            if (!detail::read_integer(*limits, "fuel_per_call", fuel, problem, false)) {
+            if (!detail::read_integer(limits, "fuel_per_call", fuel, problem, false)) {
                 return result;
             }
             if (fuel < 1 || fuel > kMaxFuelPerCall) {
@@ -307,7 +309,7 @@ namespace terila::plugin {
             result.limits.fuel_per_call = fuel;
 
             int events = kDefaultEventsPerSecond;
-            if (!detail::read_integer(*limits, "events_per_second", events, problem, false)) {
+            if (!detail::read_integer(limits, "events_per_second", events, problem, false)) {
                 return result;
             }
             if (events < 1 || events > kMaxEventsPerSecond) {

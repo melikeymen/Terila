@@ -8,7 +8,7 @@
 // the field is compared bit for bit against the CPU, and a device that computes it in singles
 // would not match.
 
-#include "world/worldgen/gpu/density_plan.hpp"
+#include "world/worldgen/gpu/density.hpp"
 
 #include "log/logger.hpp"
 

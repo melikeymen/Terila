@@ -11,7 +11,7 @@
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/template.hpp"
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -189,10 +189,22 @@ namespace terila::world::worldgen {
         std::string fallback;
     };
 
+    // A parsed file stays for the life of the process, so the documents that own their
+    // buffers live here as well.
+    inline json::Value parse_document(const std::string& text) {
+        static std::vector<std::unique_ptr<json::Document>> documents;
+        auto document = std::make_unique<json::Document>();
+        if (std::string error; !document->load_text(text, error)) {
+            return json::Value{};
+        }
+        documents.push_back(std::move(document));
+        return json::Value{ documents.back()->root(), true };
+    }
+
     // Parse a pool element from JSON.
-    inline PoolElement parse_pool_element(const nlohmann::json& je) {
+    inline PoolElement parse_pool_element(const json::Value& je) {
         PoolElement pe;
-        const std::string type = je.value("element_type", "");
+        const std::string type = je.value("element_type", std::string());
         if (type == "minecraft:single_pool_element") {
             pe.type = PoolElement::Type::Single;
         } else if (type == "minecraft:legacy_single_pool_element") {
@@ -204,22 +216,22 @@ namespace terila::world::worldgen {
         } else if (type == "minecraft:empty_pool_element") {
             pe.type = PoolElement::Type::Empty;
         }
-        pe.location = je.value("location", "");
-        pe.feature = je.value("feature", "");
+        pe.location = je.value("location", std::string());
+        pe.feature = je.value("feature", std::string());
         // processors can be a string (processor list id) or an object {processors: [...]}
         if (je.contains("processors")) {
-            const auto& proc = je.at("processors");
+            const json::Value proc = je.at("processors");
             if (proc.is_string()) {
-                pe.processors = proc.get<std::string>();
+                pe.processors = proc.text();
             } else if (proc.is_object() && proc.contains("processors")) {
                 // It's an inline processor list, we don't need the details for placement
                 pe.processors = "inline";
             }
         }
         pe.projection = je.value("projection", "rigid");
-        pe.weight = je.value("weight", 1);
+        pe.weight = static_cast<int>(je.at("weight").integer(1));
         if (pe.type == PoolElement::Type::List) {
-            for (const auto& child : je.value("elements", nlohmann::json::array())) {
+            for (const json::Value child : je.value("elements", json::empty_array())) {
                 pe.elements.push_back(parse_pool_element(child));
             }
         }
@@ -239,19 +251,16 @@ namespace terila::world::worldgen {
             if (!data::input::read_text("worldgen/template_pools.json", text)) {
                 return;
             }
-            try {
-                const nlohmann::json parsed = nlohmann::json::parse(text);
-                for (const auto& entry : parsed.at("data")) {
-                    const std::string id = entry.at("id").get<std::string>();
-                    TemplatePool pool;
-                    pool.id = id;
-                    pool.fallback = entry.at("data").value("fallback", "minecraft:empty");
-                    for (const auto& elem : entry.at("data").at("elements")) {
-                        pool.elements.push_back(parse_pool_element(elem.at("element")));
-                    }
-                    cache.emplace(std::move(id), std::move(pool));
+            const json::Value parsed = parse_document(text);
+            for (const json::Value entry : parsed.at("data")) {
+                const std::string id = entry.at("id").text();
+                TemplatePool pool;
+                pool.id = id;
+                pool.fallback = entry.at("data").value("fallback", "minecraft:empty");
+                for (const json::Value elem : entry.at("data").at("elements")) {
+                    pool.elements.push_back(parse_pool_element(elem.at("element")));
                 }
-            } catch (const std::exception&) {
+                cache.emplace(std::move(id), std::move(pool));
             }
         });
         const auto found = cache.find(pool_id);
@@ -327,22 +336,36 @@ namespace terila::world::worldgen {
         return states;
     }
 
+    // One property value as the text a state lists it with: a string as it stands, a boolean
+    // as `true`/`false`, and a whole number as its digits.
+    inline std::string property_text(const json::Value& value) {
+        if (value.is_string()) {
+            return value.text();
+        }
+        if (value.is_boolean()) {
+            return value.boolean() ? "true" : "false";
+        }
+        if (value.is_number()) {
+            return std::to_string(value.integer());
+        }
+        return {};
+    }
+
     // A processor names a state either as a plain string or as `{id, properties}`; both
     // forms become the `name[key=value,...]` text the resolver already reads.
-    inline std::string state_text(const nlohmann::json& value) {
+    inline std::string state_text(const json::Value& value) {
         if (value.is_string()) {
-            return value.get<std::string>();
+            return value.text();
         }
         if (!value.is_object()) {
             return "minecraft:air";
         }
         std::string text = value.value("id", std::string("minecraft:air"));
-        const auto properties = value.find("properties");
-        if (properties != value.end() && properties->is_object()) {
+        const json::Value properties = value.at("properties");
+        if (properties.is_object()) {
             std::map<std::string, std::string> ordered;
-            for (const auto& [key, property] : properties->items()) {
-                ordered.emplace(key,
-                    property.is_string() ? property.get<std::string>() : property.dump());
+            for (const auto& [key, property] : properties.members()) {
+                ordered.emplace(key, property_text(property));
             }
             text.push_back('[');
             bool first = true;
@@ -361,13 +384,13 @@ namespace terila::world::worldgen {
     }
 
     // The state a predicate matches: newer lists name a full state under `block_state`.
-    inline std::int32_t predicate_state(const nlohmann::json& predicate,
+    inline std::int32_t predicate_state(const json::Value& predicate,
         const StateTextResolver& resolve) {
-        if (const auto state = predicate.find("block_state"); state != predicate.end()) {
-            return resolve(state_text(*state));
+        if (predicate.contains("block_state")) {
+            return resolve(state_text(predicate.at("block_state")));
         }
-        if (const auto block = predicate.find("block"); block != predicate.end()) {
-            return resolve(state_text(*block));
+        if (predicate.contains("block")) {
+            return resolve(state_text(predicate.at("block")));
         }
         return -1;
     }
@@ -379,65 +402,54 @@ namespace terila::world::worldgen {
         const StateTextResolver& resolve) {
         // Read once for the whole process, like the pools: generation asks for lists from
         // several threads.
-        static std::optional<nlohmann::json> file;
-        static std::once_flag once;
-        static bool failed = false;
-        std::call_once(once, [&] {
+        static const json::Value file = [] {
             std::string text;
             if (!data::input::read_text("worldgen/processor_lists.json", text)) {
-                failed = true;
-                return;
+                return json::Value{};
             }
-            try {
-                file = nlohmann::json::parse(text);
-            } catch (const std::exception&) {
-                failed = true;
-            }
-        });
-        if (failed) {
-            return std::nullopt;
-        }
-        if (!file) {
+            return parse_document(text);
+        }();
+        if (!file.valid()) {
             return std::nullopt;
         }
 
-        for (const auto& entry : file->at("data")) {
-            if (entry.at("id").get<std::string>() != id) {
+        for (const json::Value entry : file.at("data")) {
+            if (entry.at("id").text() != id) {
                 continue;
             }
             ProcessorList list;
             if (!entry.contains("data") || !entry.at("data").contains("processors")) {
                 return list;
             }
-            for (const auto& processor : entry.at("data").at("processors")) {
-                const std::string type = processor.value("processor_type", "");
+            for (const json::Value processor : entry.at("data").at("processors")) {
+                const std::string type = processor.value("processor_type", std::string());
                 if (type == "minecraft:block_rot") {
                     list.has_rot = true;
                     list.integrity = processor.value("integrity", 1.0);
                     if (processor.contains("rottable_blocks")) {
                         list.has_rot_table = true;
                         list.rot_table = resolve_tag(
-                            processor.at("rottable_blocks").get<std::string>(), resolve);
+                            processor.at("rottable_blocks").text(), resolve);
                     }
                 } else if (type == "minecraft:protected_blocks") {
                     if (processor.contains("value")) {
                         const auto states = resolve_tag(
-                            processor.at("value").get<std::string>(), resolve);
+                            processor.at("value").text(), resolve);
                         list.protected_states.insert(list.protected_states.end(),
                             states.begin(), states.end());
                     }
                 } else if (type == "minecraft:rule") {
-                    for (const auto& rule : processor.at("rules")) {
-                        const auto location = rule.find("location_predicate");
-                        if (location != rule.end() &&
-                            location->value("predicate_type", "") != "minecraft:always_true") {
+                    for (const json::Value rule : processor.at("rules")) {
+                        if (rule.contains("location_predicate") &&
+                            rule.at("location_predicate").value("predicate_type",
+                                std::string()) != "minecraft:always_true") {
                             continue;
                         }
                         if (rule.contains("position_predicate")) {
                             continue;
                         }
                         RuleEntry compiled;
-                        const nlohmann::json& predicate = rule.at("input_predicate");
+                        const json::Value predicate = rule.at("input_predicate");
                         const std::string predicate_type =
                             predicate.value("predicate_type", "minecraft:always_true");
                         if (predicate_type == "minecraft:block_match") {
@@ -450,7 +462,7 @@ namespace terila::world::worldgen {
                         } else if (predicate_type == "minecraft:tag_match") {
                             compiled.input = RuleEntry::InputType::TagMatch;
                             compiled.input_states = resolve_tag(
-                                predicate.value("tag", ""), resolve);
+                                predicate.value("tag", std::string()), resolve);
                             if (compiled.input_states.empty()) {
                                 continue;
                             }
@@ -520,32 +532,31 @@ namespace terila::world::worldgen {
 
     // Extract jigsaw blocks from a template's block_entities.
     inline std::vector<JigsawBlock> extract_jigsaws(const StructureTemplate& tmpl,
-        const nlohmann::json& parsed) {
+        const json::Value& parsed) {
         std::vector<JigsawBlock> jigsaws;
-        const auto block_entities = parsed.find("block_entities");
-        if (block_entities == parsed.end() || !block_entities->is_array()) {
+        const json::Value block_entities = parsed.at("block_entities");
+        if (!block_entities.is_array()) {
             return jigsaws;
         }
-        for (const auto& be : *block_entities) {
+        for (const json::Value be : block_entities) {
             if (!be.is_object()) continue;
-            const auto nbt = be.find("nbt");
-            if (nbt == be.end() || !nbt->is_object()) continue;
-            if (nbt->value("id", "") != "minecraft:jigsaw") continue;
+            const json::Value nbt = be.at("nbt");
+            if (!nbt.is_object()) continue;
+            if (nbt.value("id", std::string()) != "minecraft:jigsaw") continue;
 
             JigsawBlock jb;
-            const auto pos = be.find("pos");
-            if (pos != be.end() && pos->is_array() && pos->size() >= 3) {
-                jb.x = pos->at(0).get<std::int32_t>();
-                jb.y = pos->at(1).get<std::int32_t>();
-                jb.z = pos->at(2).get<std::int32_t>();
+            const json::Value pos = be.at("pos");
+            if (pos.is_array() && pos.size() >= 3) {
+                jb.x = static_cast<std::int32_t>(pos.at(std::size_t{ 0 }).integer());
+                jb.y = static_cast<std::int32_t>(pos.at(std::size_t{ 1 }).integer());
+                jb.z = static_cast<std::int32_t>(pos.at(std::size_t{ 2 }).integer());
             }
-            const std::string state = be.value("state", "");
-            jb.orientation = state;
-            jb.name = nbt->value("name", "");
-            jb.target_pool = nbt->value("pool", "");
-            jb.target_name = nbt->value("target", "");
-            jb.final_state = nbt->value("final_state", "minecraft:air");
-            jb.joint = nbt->value("joint", "aligned");
+            jb.orientation = be.value("state", std::string());
+            jb.name = nbt.value("name", std::string());
+            jb.target_pool = nbt.value("pool", std::string());
+            jb.target_name = nbt.value("target", std::string());
+            jb.final_state = nbt.value("final_state", "minecraft:air");
+            jb.joint = nbt.value("joint", "aligned");
             jigsaws.push_back(jb);
         }
         return jigsaws;
@@ -587,25 +598,33 @@ namespace terila::world::worldgen {
             return false;
         }
 
-        try {
-            const nlohmann::json parsed = nlohmann::json::parse(text);
+        {
+            const json::Value parsed = parse_document(text);
+            if (!parsed.valid()) {
+                const std::lock_guard lock(mutex);
+                negative_cache.emplace(key, true);
+                return false;
+            }
             StructureTemplate tmpl;
-            const nlohmann::json& size = parsed.at("size");
-            tmpl.size_x = size.at("x").get<std::int32_t>();
-            tmpl.size_y = size.at("y").get<std::int32_t>();
-            tmpl.size_z = size.at("z").get<std::int32_t>();
+            const json::Value size = parsed.at("size");
+            tmpl.size_x = static_cast<std::int32_t>(size.at("x").integer(0));
+            tmpl.size_y = static_cast<std::int32_t>(size.at("y").integer(0));
+            tmpl.size_z = static_cast<std::int32_t>(size.at("z").integer(0));
 
-            const auto blocks = parsed.find("blocks");
-            if (blocks != parsed.end() && blocks->is_object()) {
-                for (auto entry = blocks->begin(); entry != blocks->end(); ++entry) {
-                    const std::int32_t state = entry.key().find("minecraft:structure_void") == 0
-                        ? kStructureVoid : resolve(entry.key());
-                    for (const nlohmann::json& position : entry.value()) {
+            const json::Value blocks = parsed.at("blocks");
+            if (blocks.is_object()) {
+                for (const auto& [name, positions] : blocks.members()) {
+                    const std::int32_t state = name.find("minecraft:structure_void") == 0
+                        ? kStructureVoid : resolve(name);
+                    for (const json::Value position : positions) {
                         if (!position.is_array() || position.size() < 3) continue;
                         TemplateCell cell;
-                        cell.x = position.at(0).get<std::int32_t>();
-                        cell.y = position.at(1).get<std::int32_t>();
-                        cell.z = position.at(2).get<std::int32_t>();
+                        cell.x = static_cast<std::int32_t>(
+                            position.at(std::size_t{ 0 }).integer());
+                        cell.y = static_cast<std::int32_t>(
+                            position.at(std::size_t{ 1 }).integer());
+                        cell.z = static_cast<std::int32_t>(
+                            position.at(std::size_t{ 2 }).integer());
                         cell.state = state;
                         tmpl.cells.push_back(cell);
                     }
@@ -634,10 +653,6 @@ namespace terila::world::worldgen {
             const std::lock_guard lock(mutex);
             cache.emplace(key, std::make_pair(out_tmpl, out_jigsaws));
             return true;
-        } catch (const std::exception&) {
-            const std::lock_guard lock(mutex);
-            negative_cache.emplace(key, true);
-            return false;
         }
     }
 

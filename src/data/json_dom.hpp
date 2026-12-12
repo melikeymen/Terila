@@ -7,19 +7,29 @@
 #include <simdjson.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace terila::data::json {
+
+    class Value;
+
+    // The JSON text of one value, for the few callers that hand a subtree on as text.
+    inline std::string dump(const Value& value);
 
     class Document {
     public:
         Document() = default;
         Document(const Document&) = delete;
         Document& operator=(const Document&) = delete;
+        Document(Document&&) = default;
+        Document& operator=(Document&&) = default;
 
         bool load_text(std::string_view text, std::string& error) {
             const simdjson::padded_string padded{ text };
@@ -141,7 +151,30 @@ namespace terila::data::json {
         Value() = default;
 
         Value(simdjson::dom::element element, bool valid) noexcept
-            : element_(element), valid_(valid) {}
+            : element_(element), valid_(valid) {
+            if (valid) {
+                has_array_ = element.get_array().get(array_) == simdjson::SUCCESS;
+            }
+        }
+
+        // Range-for over an array: a loader that walked the old DOM with `for (auto& x : v)`
+        // keeps its shape, and a value that is not an array yields an empty loop.
+        class Iterator {
+        public:
+            explicit Iterator(simdjson::dom::array::iterator it) noexcept : it_(it) {}
+            Value operator*() const { return Value{ *it_, true }; }
+            Iterator& operator++() {
+                ++it_;
+                return *this;
+            }
+            bool operator!=(const Iterator& other) const { return it_ != other.it_; }
+
+        private:
+            simdjson::dom::array::iterator it_;
+        };
+
+        Iterator begin() const { return Iterator{ array_.begin() }; }
+        Iterator end() const { return Iterator{ array_.end() }; }
 
         bool valid() const noexcept { return valid_; }
         explicit operator bool() const noexcept { return valid_; }
@@ -153,6 +186,79 @@ namespace terila::data::json {
         }
         bool is_string() const noexcept {
             return valid_ && element_.type() == simdjson::dom::element_type::STRING;
+        }
+
+        bool is_boolean() const noexcept {
+            return valid_ && element_.type() == simdjson::dom::element_type::BOOL;
+        }
+
+        bool is_integer() const noexcept {
+            if (!valid_) return false;
+            const auto type = element_.type();
+            return type == simdjson::dom::element_type::INT64 ||
+                type == simdjson::dom::element_type::UINT64;
+        }
+
+        bool is_number_float() const noexcept {
+            return valid_ && element_.type() == simdjson::dom::element_type::DOUBLE;
+        }
+
+        std::string dump() const { return terila::data::json::dump(*this); }
+
+        bool is_number() const noexcept {
+            if (!valid_) return false;
+            const auto type = element_.type();
+            return type == simdjson::dom::element_type::INT64 ||
+                type == simdjson::dom::element_type::UINT64 ||
+                type == simdjson::dom::element_type::DOUBLE;
+        }
+
+        bool contains(std::string_view key) const noexcept {
+            return valid_ && has(element_, key);
+        }
+
+        // A typo in a data file reads as the fallback, never as an error the loader has to
+        // handle, which is how the game's own readers behave.
+        template <class T>
+        T value(std::string_view key, T fallback) const {
+            const Value child = (*this)[key];
+            if constexpr (std::is_same_v<T, std::string>) {
+                return child.text(std::move(fallback));
+            }
+            else if constexpr (std::is_same_v<T, bool>) {
+                return child.boolean(fallback);
+            }
+            else if constexpr (std::is_floating_point_v<T>) {
+                return static_cast<T>(child.number(static_cast<double>(fallback)));
+            }
+            else if constexpr (std::is_integral_v<T>) {
+                return static_cast<T>(child.integer(static_cast<std::int64_t>(fallback)));
+            }
+            else if constexpr (std::is_same_v<T, Value>) {
+                return child.valid() ? child : fallback;
+            }
+            else {
+                return fallback;
+            }
+        }
+
+        template <class T>
+        T get() const {
+            if constexpr (std::is_same_v<T, std::string>) {
+                return text();
+            }
+            else if constexpr (std::is_same_v<T, bool>) {
+                return boolean();
+            }
+            else if constexpr (std::is_floating_point_v<T>) {
+                return static_cast<T>(number());
+            }
+            else if constexpr (std::is_integral_v<T>) {
+                return static_cast<T>(integer());
+            }
+            else {
+                return T{};
+            }
         }
 
         Value operator[](std::string_view key) const noexcept {
@@ -168,6 +274,10 @@ namespace terila::data::json {
             if (element_.get_object().get(object) == simdjson::SUCCESS) return object.size();
             return 0;
         }
+
+        Value at(std::string_view key) const { return (*this)[key]; }
+
+        Value operator[](std::size_t index) const { return at(index); }
 
         Value at(std::size_t index) const {
             simdjson::dom::array array;
@@ -210,14 +320,34 @@ namespace terila::data::json {
 
         double number(double fallback = 0.0) const {
             double out = 0.0;
-            if (!valid_ || element_.get_double().get(out) != simdjson::SUCCESS) return fallback;
-            return out;
+            if (!valid_) return fallback;
+            if (element_.get_double().get(out) == simdjson::SUCCESS) return out;
+            // A whole number is legal wherever the game writes a decimal, so both spellings
+            // of a number read the same.
+            std::int64_t whole = 0;
+            if (element_.get_int64().get(whole) == simdjson::SUCCESS) {
+                return static_cast<double>(whole);
+            }
+            std::uint64_t count = 0;
+            if (element_.get_uint64().get(count) == simdjson::SUCCESS) {
+                return static_cast<double>(count);
+            }
+            return fallback;
         }
 
         std::int64_t integer(std::int64_t fallback = 0) const {
             std::int64_t out = 0;
-            if (!valid_ || element_.get_int64().get(out) != simdjson::SUCCESS) return fallback;
-            return out;
+            if (!valid_) return fallback;
+            if (element_.get_int64().get(out) == simdjson::SUCCESS) return out;
+            std::uint64_t count = 0;
+            if (element_.get_uint64().get(count) == simdjson::SUCCESS) {
+                return static_cast<std::int64_t>(count);
+            }
+            double decimal = 0.0;
+            if (element_.get_double().get(decimal) == simdjson::SUCCESS) {
+                return static_cast<std::int64_t>(decimal);
+            }
+            return fallback;
         }
 
         bool boolean(bool fallback = false) const {
@@ -230,7 +360,71 @@ namespace terila::data::json {
 
     private:
         simdjson::dom::element element_{};
+        simdjson::dom::array array_{};
         bool valid_ = false;
+        bool has_array_ = false;
     };
+
+    inline std::string dump(const Value& value) {
+        if (!value.valid() || value.is_null()) {
+            return "null";
+        }
+        if (value.is_string()) {
+            return quote(value.text());
+        }
+        if (value.is_boolean()) {
+            return value.boolean() ? "true" : "false";
+        }
+        if (value.is_integer()) {
+            return std::to_string(value.integer());
+        }
+        if (value.is_number()) {
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.17g", value.number());
+            return text;
+        }
+        if (value.is_array()) {
+            std::string out = "[";
+            bool first = true;
+            for (const Value child : value) {
+                if (!first) {
+                    out.push_back(',');
+                }
+                first = false;
+                out += dump(child);
+            }
+            out.push_back(']');
+            return out;
+        }
+        if (value.is_object()) {
+            std::string out = "{";
+            bool first = true;
+            for (const auto& [key, child] : value.members()) {
+                if (!first) {
+                    out.push_back(',');
+                }
+                first = false;
+                out += quote(key);
+                out.push_back(':');
+                out += dump(child);
+            }
+            out.push_back('}');
+            return out;
+        }
+        return "null";
+    }
+
+    // An array with no members, for the defaults a loader used to spell as Json::array().
+    inline Value empty_array() {
+        static const std::unique_ptr<Document> document = [] {
+            auto fresh = std::make_unique<Document>();
+            std::string error;
+            if (!fresh->load_text("[]", error)) {
+                return std::unique_ptr<Document>{};
+            }
+            return fresh;
+        }();
+        return document ? Value{ document->root(), true } : Value{};
+    }
 
 } // namespace terila::data::json

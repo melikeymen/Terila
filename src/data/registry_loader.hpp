@@ -14,8 +14,9 @@
 #include <iterator>
 #include <unordered_map>
 #include <exception>
-#include <nlohmann/json.hpp>
 #include <simdjson.h>
+
+#include "data/json_dom.hpp"
 
 namespace terila::data {
 
@@ -69,20 +70,21 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-			if (!j.contains("registries") || !j["registries"].contains("entries")) {
-				LOG_WARN(Data, "unexpected format in {} (no registries.entries)", path);
-				return;
-			}
-
-			for (const auto& e : j["registries"]["entries"]) {
-				if (!e.contains("id") || !e.contains("protocol_id")) continue;
-				out[e["id"].get<std::string>()] = e["protocol_id"].get<std::int32_t>();
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		const json::Value entries = j.at("registries").at("entries");
+		if (!j.contains("registries") || !entries.is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no registries.entries)", path);
+			return;
+		}
+
+		for (const json::Value e : entries) {
+			if (!e.contains("id") || !e.contains("protocol_id")) continue;
+			out[e.at("id").text()] = static_cast<std::int32_t>(e.at("protocol_id").integer());
 		}
 
 		LOG_DEBUG(Data, "data component ids: {} entries", out.size());
@@ -101,21 +103,22 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-			if (!j.contains("registries") || !j["registries"].contains("entries")) {
-				LOG_WARN(Data, "unexpected format in {} (no registries.entries)", path);
-				return;
-			}
-
-			for (const auto& e : j["registries"]["entries"]) {
-				if (!e.contains("id") || !e["id"].is_string()) continue;
-				if (!e.contains("protocol_id")) continue;
-				out[e["id"].get<std::string>()] = e["protocol_id"].get<std::int32_t>();
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		const json::Value entries = j.at("registries").at("entries");
+		if (!j.contains("registries") || !entries.is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no registries.entries)", path);
+			return;
+		}
+
+		for (const json::Value e : entries) {
+			if (!e.contains("id") || !e.at("id").is_string()) continue;
+			if (!e.contains("protocol_id")) continue;
+			out[e.at("id").text()] = static_cast<std::int32_t>(e.at("protocol_id").integer());
 		}
 
 		LOG_DEBUG(Data, "enchantment_ids: {} entries", out.size());
@@ -194,41 +197,41 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-			if (!j.contains("data") || !j["data"].is_array()) {
-				LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
-				return;
-			}
-
-			for (const auto& entry : j["data"]) {
-				if (!entry.contains("id") || !entry["id"].is_string()) continue;
-
-				const std::string name = entry["id"].get<std::string>();
-				BlockBreakInfo info;
-				info.block = name;
-				if (entry.contains("hardness")) {
-					info.hardness = entry["hardness"].get<float>();
-				}
-				info.requires_correct_tool = entry.value("requires_correct_tool", false);
-
-				if (const auto variants = out.block_states.find(name);
-					variants != out.block_states.end()) {
-					for (const auto& variant : variants->second) {
-						out.block_break_info[variant.id] = info;
-					}
-					continue;
-				}
-
-				// Blocks without variants live at their single state id.
-				if (const auto single = out.block_state_ids.find(name);
-					single != out.block_state_ids.end()) {
-					out.block_break_info[single->second] = info;
-				}
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		if (!j.contains("data") || !j.at("data").is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
+			return;
+		}
+
+		for (const json::Value entry : j.at("data")) {
+			if (!entry.contains("id") || !entry.at("id").is_string()) continue;
+
+			const std::string name = entry.at("id").text();
+			BlockBreakInfo info;
+			info.block = name;
+			if (entry.contains("hardness")) {
+				info.hardness = static_cast<float>(entry.at("hardness").number());
+			}
+			info.requires_correct_tool = entry.value("requires_correct_tool", false);
+
+			if (const auto variants = out.block_states.find(name);
+				variants != out.block_states.end()) {
+				for (const auto& variant : variants->second) {
+					out.block_break_info[variant.id] = info;
+				}
+				continue;
+			}
+
+			// Blocks without variants live at their single state id.
+			if (const auto single = out.block_state_ids.find(name);
+				single != out.block_state_ids.end()) {
+				out.block_break_info[single->second] = info;
+			}
 		}
 
 		LOG_DEBUG(Data, "block break info: {} states", out.block_break_info.size());
@@ -267,25 +270,25 @@ namespace terila::data {
 		}
 
 		std::unordered_map<std::string, std::vector<std::string>> tags;
-		try {
-			auto j = nlohmann::json::parse(text);
-			if (!j.contains("data") || !j["data"].is_array()) {
-				LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
-				return;
-			}
-
-			for (const auto& entry : j["data"]) {
-				if (!entry.contains("id") || !entry["id"].is_string() || !entry.contains("values")) continue;
-				std::vector<std::string> values;
-				for (const auto& value : entry["values"]) {
-					if (value.is_string()) values.push_back(value.get<std::string>());
-				}
-				tags[entry["id"].get<std::string>()] = std::move(values);
-			}
-		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
 			return;
+		}
+		const json::Value j{ document.root(), true };
+		if (!j.contains("data") || !j.at("data").is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
+			return;
+		}
+
+		for (const json::Value entry : j.at("data")) {
+			if (!entry.contains("id") || !entry.at("id").is_string() || !entry.contains("values"))
+				continue;
+			std::vector<std::string> values;
+			for (const json::Value value : entry.at("values")) {
+				if (value.is_string()) values.push_back(value.text());
+			}
+			tags[entry.at("id").text()] = std::move(values);
 		}
 
 		std::unordered_set<std::string> visiting;
@@ -307,39 +310,43 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-			if (!j.contains("data") || !j["data"].is_array()) {
-				LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
-				return;
-			}
-
-			for (const auto& entry : j["data"]) {
-				if (!entry.contains("protocol_id") || !entry.contains("components")) continue;
-
-				const auto& components = entry["components"];
-				const auto tool = components.find("minecraft:tool");
-				if (tool == components.end() || !tool->contains("rules") || !(*tool)["rules"].is_array()) {
-					continue;
-				}
-
-				std::vector<world::ToolRule> rules;
-				for (const auto& rule : (*tool)["rules"]) {
-					if (!rule.contains("blocks") || !rule["blocks"].is_string()) continue;
-					world::ToolRule parsed;
-					parsed.blocks = rule["blocks"].get<std::string>();
-					parsed.correct_for_drops = rule.value("correct_for_drops", false);
-					parsed.speed = rule.value("speed", 1.0f);
-					rules.push_back(std::move(parsed));
-				}
-
-				if (!rules.empty()) {
-					out.tool_rules[entry["protocol_id"].get<std::int32_t>()] = std::move(rules);
-				}
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		if (!j.contains("data") || !j.at("data").is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
+			return;
+		}
+
+		for (const json::Value entry : j.at("data")) {
+			if (!entry.contains("protocol_id") || !entry.contains("components")) continue;
+
+			const json::Value components = entry.at("components");
+			if (!components.contains("minecraft:tool")) {
+				continue;
+			}
+			const json::Value tool = components.at("minecraft:tool");
+			if (!tool.contains("rules") || !tool.at("rules").is_array()) {
+				continue;
+			}
+
+			std::vector<world::ToolRule> rules;
+			for (const json::Value rule : tool.at("rules")) {
+				if (!rule.contains("blocks") || !rule.at("blocks").is_string()) continue;
+				world::ToolRule parsed;
+				parsed.blocks = rule.at("blocks").text();
+				parsed.correct_for_drops = rule.value("correct_for_drops", false);
+				parsed.speed = static_cast<float>(rule.value("speed", 1.0));
+				rules.push_back(std::move(parsed));
+			}
+
+			if (!rules.empty()) {
+				out.tool_rules[static_cast<std::int32_t>(
+					entry.at("protocol_id").integer())] = std::move(rules);
+			}
 		}
 
 		LOG_DEBUG(Data, "tool rules: {} items", out.tool_rules.size());
@@ -354,25 +361,22 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-
-			if (!j.contains("data") || !j["data"].is_array()) {
-				LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
-				return;
-			}
-
-			for (const auto& e : j["data"]) {
-				if (!e.contains("id") || !e["id"].is_string()) continue;
-				if (!e.contains("protocol_id")) continue;
-
-				std::string name = e["id"].get<std::string>();
-				std::int32_t id = e["protocol_id"].get<std::int32_t>();
-				out[name] = id;
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		if (!j.contains("data") || !j.at("data").is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
+			return;
+		}
+
+		for (const json::Value e : j.at("data")) {
+			if (!e.contains("id") || !e.at("id").is_string()) continue;
+			if (!e.contains("protocol_id")) continue;
+
+			out[e.at("id").text()] = static_cast<std::int32_t>(e.at("protocol_id").integer());
 		}
 
 		LOG_DEBUG(Data, "biome_ids: {} entries", out.size());
@@ -387,23 +391,22 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-
-			if (!j.contains("data") || !j["data"].is_array()) {
-				LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
-				return;
-			}
-
-			for (const auto& e : j["data"]) {
-				if (!e.contains("id") || !e["id"].is_string()) continue;
-				if (!e.contains("protocol_id")) continue;
-
-				out[e["id"].get<std::string>()] = e["protocol_id"].get<std::int32_t>();
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		if (!j.contains("data") || !j.at("data").is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
+			return;
+		}
+
+		for (const json::Value e : j.at("data")) {
+			if (!e.contains("id") || !e.at("id").is_string()) continue;
+			if (!e.contains("protocol_id")) continue;
+
+			out[e.at("id").text()] = static_cast<std::int32_t>(e.at("protocol_id").integer());
 		}
 
 		LOG_DEBUG(Data, "entity_type_ids: {} entries", out.size());
@@ -418,23 +421,22 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-
-			if (!j.contains("data") || !j["data"].is_array()) {
-				LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
-				return;
-			}
-
-			for (const auto& e : j["data"]) {
-				if (!e.contains("id") || !e["id"].is_string()) continue;
-				if (!e.contains("protocol_id")) continue;
-
-				out[e["id"].get<std::string>()] = e["protocol_id"].get<std::int32_t>();
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		if (!j.contains("data") || !j.at("data").is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
+			return;
+		}
+
+		for (const json::Value e : j.at("data")) {
+			if (!e.contains("id") || !e.at("id").is_string()) continue;
+			if (!e.contains("protocol_id")) continue;
+
+			out[e.at("id").text()] = static_cast<std::int32_t>(e.at("protocol_id").integer());
 		}
 
 		LOG_DEBUG(Data, "item_ids: {} entries", out.size());
@@ -448,23 +450,22 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-
-			if (!j.contains("data") || !j["data"].is_array()) {
-				LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
-				return;
-			}
-
-			for (const auto& e : j["data"]) {
-				if (!e.contains("id") || !e["id"].is_string()) continue;
-				if (!e.contains("category") || !e["category"].is_string()) continue;
-
-				out[e["id"].get<std::string>()] = e["category"].get<std::string>();
-			}
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		const json::Value j{ document.root(), true };
+		if (!j.contains("data") || !j.at("data").is_array()) {
+			LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
+			return;
+		}
+
+		for (const json::Value e : j.at("data")) {
+			if (!e.contains("id") || !e.at("id").is_string()) continue;
+			if (!e.contains("category") || !e.at("category").is_string()) continue;
+
+			out[e.at("id").text()] = e.at("category").text();
 		}
 
 		LOG_DEBUG(Data, "entity_categories: {} entries", out.size());
@@ -480,58 +481,67 @@ namespace terila::data {
 			return;
 		}
 
-		try {
-			auto j = nlohmann::json::parse(text);
-			nlohmann::json ow;
+		json::Document document;
+		if (std::string error; !document.load_text(text, error)) {
+			LOG_WARN(Data, "parse failed: {} ({})", path, error);
+			return;
+		}
+		const json::Value j{ document.root(), true };
+		json::Value ow;
 
-			if (j.contains("data") && j["data"].is_array()) {
-				for (const auto& e : j["data"]) {
-					if (e.contains("id") && e["id"].is_string() && e["id"] == "minecraft:overworld") {
-						ow = e;
-						break;
-					}
+		if (j.contains("data") && j.at("data").is_array()) {
+			for (const json::Value e : j.at("data")) {
+				if (e.contains("id") && e.at("id").is_string() &&
+					e.at("id").text() == "minecraft:overworld") {
+					ow = e;
+					break;
 				}
-			}
-			else if (j.is_array()) {
-				for (const auto& e : j) {
-					if (e.contains("id") && e["id"].is_string() && e["id"] == "minecraft:overworld") {
-						ow = e;
-						break;
-					}
-				}
-			}
-			else if (j.is_object()) {
-				if (j.contains("minecraft:overworld"))      ow = j["minecraft:overworld"];
-				else if (j.contains("overworld"))           ow = j["overworld"];
-			}
-
-			if (!ow.is_null()) {
-				const auto& body = ow.contains("data") && ow["data"].is_object() ? ow["data"] : ow;
-				if (body.contains("min_y"))          out.min_y = body["min_y"].get<std::int32_t>();
-				if (body.contains("height"))         out.height = body["height"].get<std::int32_t>();
-				if (body.contains("logical_height")) out.logical_height = body["logical_height"].get<std::int32_t>();
-
-				// The darkness window a monster needs: a uniform range, or one fixed value.
-				if (body.contains("monster_spawn_light_level")) {
-					const auto& level = body["monster_spawn_light_level"];
-					if (level.is_number_integer()) {
-						out.monster_spawn_light_min = level.get<int>();
-						out.monster_spawn_light_max = out.monster_spawn_light_min;
-					}
-					else if (level.is_object()) {
-						out.monster_spawn_light_min = level.value("min_inclusive", 0);
-						out.monster_spawn_light_max = level.value("max_inclusive", 7);
-					}
-				}
-				out.monster_spawn_block_light_limit =
-					body.value("monster_spawn_block_light_limit", 0);
-			}
-			else {
-				LOG_WARN(Data, "overworld entry not found in {}", path);
 			}
 		}
-		catch (const std::exception& e) {
-			LOG_WARN(Data, "parse failed: {} ({})", path, e.what());
+		else if (j.is_array()) {
+			for (const json::Value e : j) {
+				if (e.contains("id") && e.at("id").is_string() &&
+					e.at("id").text() == "minecraft:overworld") {
+					ow = e;
+					break;
+				}
+			}
+		}
+		else if (j.is_object()) {
+			if (j.contains("minecraft:overworld"))      ow = j.at("minecraft:overworld");
+			else if (j.contains("overworld"))           ow = j.at("overworld");
+		}
+
+		if (!ow.is_null()) {
+			const json::Value body = ow.contains("data") && ow.at("data").is_object()
+				? ow.at("data") : ow;
+			if (body.contains("min_y"))
+				out.min_y = static_cast<std::int32_t>(body.at("min_y").integer());
+			if (body.contains("height"))
+				out.height = static_cast<std::int32_t>(body.at("height").integer());
+			if (body.contains("logical_height"))
+				out.logical_height = static_cast<std::int32_t>(
+					body.at("logical_height").integer());
+
+			// The darkness window a monster needs: a uniform range, or one fixed value.
+			if (body.contains("monster_spawn_light_level")) {
+				const json::Value level = body.at("monster_spawn_light_level");
+				if (level.is_number()) {
+					out.monster_spawn_light_min = static_cast<int>(level.integer());
+					out.monster_spawn_light_max = out.monster_spawn_light_min;
+				}
+				else if (level.is_object()) {
+					out.monster_spawn_light_min =
+						static_cast<int>(level.value("min_inclusive", 0));
+					out.monster_spawn_light_max =
+						static_cast<int>(level.value("max_inclusive", 7));
+				}
+			}
+			out.monster_spawn_block_light_limit =
+				static_cast<int>(body.value("monster_spawn_block_light_limit", 0));
+		}
+		else {
+			LOG_WARN(Data, "overworld entry not found in {}", path);
 		}
 
 		LOG_DEBUG(Data, "overworld: min_y={} height={}", out.min_y, out.height);

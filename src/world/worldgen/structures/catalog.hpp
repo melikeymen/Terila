@@ -10,15 +10,16 @@
 #include "world/terrain_noise.hpp"
 #include "world/worldgen/structures/placement.hpp"
 
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -68,37 +69,35 @@ namespace terila::world::worldgen {
         }
     };
 
-    inline bool read_worldgen_doc(const char* path, nlohmann::json& out) {
+    // The catalog keeps every parsed file for the life of the server: its values point into
+    // the buffer that the document owns.
+    inline json::Value read_worldgen_doc(const char* path) {
+        static std::vector<std::unique_ptr<json::Document>> documents;
         std::string text;
         if (!data::input::read_text(path, text)) {
-            return false;
+            return json::Value{};
         }
-        try {
-            out = nlohmann::json::parse(text);
+        auto document = std::make_unique<json::Document>();
+        if (std::string error; !document->load_text(text, error)) {
+            return json::Value{};
         }
-        catch (const std::exception&) {
-            return false;
+        const json::Value root{ document->root(), true };
+        if (!root.contains("data") || !root["data"].is_array()) {
+            return json::Value{};
         }
-        return out.contains("data") && out["data"].is_array();
+        documents.push_back(std::move(document));
+        return root;
     }
 
     // The two documents every lookup below starts from, parsed once: startup asks for a set,
     // its spread and its biomes repeatedly, and the files name hundreds of entries.
-    inline const nlohmann::json& structures_doc() {
-        static const nlohmann::json doc = [] {
-            nlohmann::json parsed;
-            read_worldgen_doc("worldgen/structures.json", parsed);
-            return parsed;
-        }();
+    inline const json::Value& structures_doc() {
+        static const json::Value doc = read_worldgen_doc("worldgen/structures.json");
         return doc;
     }
 
-    inline const nlohmann::json& structure_sets_doc() {
-        static const nlohmann::json doc = [] {
-            nlohmann::json parsed;
-            read_worldgen_doc("worldgen/structure_sets.json", parsed);
-            return parsed;
-        }();
+    inline const json::Value& structure_sets_doc() {
+        static const json::Value doc = read_worldgen_doc("worldgen/structure_sets.json");
         return doc;
     }
 
@@ -108,31 +107,26 @@ namespace terila::world::worldgen {
     inline std::unordered_map<std::string, std::vector<std::string>> load_registry_tags(
         std::string_view registry) {
         std::unordered_map<std::string, std::vector<std::string>> loaded;
-        std::string text;
-        if (!data::input::read_text("tags/all.json", text)) {
+        const json::Value parsed = read_worldgen_doc("tags/all.json");
+        if (!parsed.valid()) {
             return loaded;
         }
-        try {
-            const nlohmann::json parsed = nlohmann::json::parse(text);
-            for (const nlohmann::json& entry : parsed.at("data")) {
-                if (entry.value("registry", std::string()) != registry) {
-                    continue;
-                }
-                for (const nlohmann::json& tag : entry.at("tags")) {
-                    std::vector<std::string>& names = loaded[tag.value("id", std::string())];
-                    for (const nlohmann::json& value : tag.at("values")) {
-                        const std::string name = value.is_string()
-                            ? value.get<std::string>()
-                            : value.value("id", std::string());
-                        if (!name.empty()) {
-                            names.push_back(name);
-                        }
+        for (const json::Value entry : parsed.at("data")) {
+            if (entry.value("registry", std::string()) != registry) {
+                continue;
+            }
+            for (const json::Value tag : entry.at("tags")) {
+                std::vector<std::string>& names = loaded[tag.value("id", std::string())];
+                for (const json::Value value : tag.at("values")) {
+                    const std::string name = value.is_string()
+                        ? value.text()
+                        : value.value("id", std::string());
+                    if (!name.empty()) {
+                        names.push_back(name);
                     }
                 }
-                break;
             }
-        }
-        catch (const std::exception&) {
+            break;
         }
         return loaded;
     }
@@ -151,7 +145,7 @@ namespace terila::world::worldgen {
 
     // A `biomes` field names either one tag (`#minecraft:has_structure/village_plains`) or a
     // list of them, each with or without a biome of its own.
-    inline std::vector<std::string> expand_biomes(const nlohmann::json& field) {
+    inline std::vector<std::string> expand_biomes(const json::Value& field) {
         std::vector<std::string> names;
         const auto add = [&names](const std::string& entry) {
             if (entry.empty()) {
@@ -172,12 +166,11 @@ namespace terila::world::worldgen {
             }
         };
         if (field.is_string()) {
-            add(field.get<std::string>());
+            add(field.text());
         }
         else if (field.is_array()) {
-            for (const nlohmann::json& entry : field) {
-                add(entry.is_string() ? entry.get<std::string>()
-                                      : entry.value("id", std::string()));
+            for (const json::Value entry : field) {
+                add(entry.is_string() ? entry.text() : entry.value("id", std::string()));
             }
         }
         return names;
@@ -187,12 +180,9 @@ namespace terila::world::worldgen {
     inline const std::unordered_map<std::string, std::vector<std::string>>& structure_biomes() {
         static const std::unordered_map<std::string, std::vector<std::string>> table = [] {
             std::unordered_map<std::string, std::vector<std::string>> loaded;
-            const nlohmann::json& doc = structures_doc();
-            if (!doc.contains("data")) {
-                return loaded;
-            }
-            for (const nlohmann::json& entry : doc.at("data")) {
-                const nlohmann::json& data = entry.at("data");
+            const json::Value& doc = structures_doc();
+            for (const json::Value entry : doc.at("data")) {
+                const json::Value data = entry.at("data");
                 if (data.contains("biomes")) {
                     loaded.emplace(entry.value("id", std::string()),
                         expand_biomes(data.at("biomes")));
@@ -213,20 +203,17 @@ namespace terila::world::worldgen {
     inline const std::unordered_map<std::string, StructureSpread>& structure_spreads() {
         static const std::unordered_map<std::string, StructureSpread> table = [] {
             std::unordered_map<std::string, StructureSpread> loaded;
-            const nlohmann::json& doc = structure_sets_doc();
-            if (!doc.contains("data")) {
-                return loaded;
-            }
-            for (const nlohmann::json& entry : doc.at("data")) {
-                const nlohmann::json& data = entry.at("data");
+            const json::Value& doc = structure_sets_doc();
+            for (const json::Value entry : doc.at("data")) {
+                const json::Value data = entry.at("data");
                 if (!data.contains("placement")) {
                     continue;
                 }
-                const nlohmann::json& placement = data.at("placement");
+                const json::Value placement = data.at("placement");
                 StructureSpread spread;
-                spread.salt = placement.value("salt", 0);
-                spread.spacing = placement.value("spacing", 0);
-                spread.separation = placement.value("separation", 0);
+                spread.salt = static_cast<std::uint64_t>(placement.at("salt").integer(0));
+                spread.spacing = static_cast<int>(placement.at("spacing").integer(0));
+                spread.separation = static_cast<int>(placement.at("separation").integer(0));
                 loaded.emplace(entry.value("id", std::string()), spread);
             }
             return loaded;
@@ -244,20 +231,20 @@ namespace terila::world::worldgen {
     // the placement of the one set they share.
     inline std::vector<JigsawSpec> jigsaw_specs() {
         std::vector<JigsawSpec> specs;
-        const nlohmann::json& structures = structures_doc();
-        const nlohmann::json& sets = structure_sets_doc();
+        const json::Value& structures = structures_doc();
+        const json::Value& sets = structure_sets_doc();
         if (!structures.contains("data") || !sets.contains("data")) {
             return specs;
         }
 
         std::unordered_map<std::string, std::string> set_of;
-        for (const nlohmann::json& set : sets.at("data")) {
+        for (const json::Value set : sets.at("data")) {
             const std::string set_id = set.value("id", std::string());
-            const nlohmann::json& data = set.at("data");
+            const json::Value data = set.at("data");
             if (!data.contains("structures")) {
                 continue;
             }
-            for (const nlohmann::json& member : data.at("structures")) {
+            for (const json::Value member : data.at("structures")) {
                 const std::string id = member.value("structure", std::string());
                 if (!id.empty()) {
                     set_of.emplace(id, set_id);
@@ -265,8 +252,8 @@ namespace terila::world::worldgen {
             }
         }
 
-        for (const nlohmann::json& entry : structures.at("data")) {
-            const nlohmann::json& data = entry.at("data");
+        for (const json::Value entry : structures.at("data")) {
+            const json::Value data = entry.at("data");
             if (data.value("type", std::string()) != "minecraft:jigsaw") {
                 continue;
             }
@@ -276,22 +263,23 @@ namespace terila::world::worldgen {
             spec.set_id = set == set_of.end() ? std::string() : set->second;
             spec.start_pool = data.value("start_pool", std::string());
             spec.start_jigsaw_name = data.value("start_jigsaw_name", std::string());
-            spec.size = data.value("size", 0);
-            spec.max_distance = data.value("max_distance_from_center", 0);
+            spec.size = static_cast<int>(data.at("size").integer(0));
+            spec.max_distance =
+                static_cast<int>(data.at("max_distance_from_center").integer(0));
             spec.terrain_adaptation = data.value("terrain_adaptation", "minecraft:none");
             spec.use_expansion_hack = data.value("use_expansion_hack", false);
             spec.project_start_to_heightmap = data.contains("project_start_to_heightmap");
             if (data.contains("start_height") && data.at("start_height").is_object()) {
-                const nlohmann::json& height = data.at("start_height");
+                const json::Value height = data.at("start_height");
                 // A height provider is either one absolute height (`{"absolute": -27}`),
                 // a constant provider, or a uniform range between two absolute heights.
                 // The range is what puts trial chambers between -40 and -20.
-                const auto absolute = [](const nlohmann::json& value, int fallback) {
+                const auto absolute = [](const json::Value& value, int fallback) {
                     if (value.is_object() && value.contains("absolute")) {
-                        return value.at("absolute").get<int>();
+                        return static_cast<int>(value.at("absolute").integer(fallback));
                     }
                     if (value.is_number()) {
-                        return value.get<int>();
+                        return static_cast<int>(value.integer(fallback));
                     }
                     return fallback;
                 };
@@ -302,9 +290,9 @@ namespace terila::world::worldgen {
                 }
                 else if (height.contains("min_inclusive") || height.contains("max_inclusive")) {
                     spec.height_min =
-                        absolute(height.value("min_inclusive", nlohmann::json()), 0);
+                        absolute(height.value("min_inclusive", json::Value()), 0);
                     spec.height_max = absolute(
-                        height.value("max_inclusive", nlohmann::json()), spec.height_min);
+                        height.value("max_inclusive", json::Value()), spec.height_min);
                     if (spec.height_max < spec.height_min) {
                         std::swap(spec.height_min, spec.height_max);
                     }

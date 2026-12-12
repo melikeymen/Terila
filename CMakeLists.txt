@@ -409,14 +409,6 @@ FetchContent_Declare(
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
-# nlohmann/json
-FetchContent_Declare(
-  nlohmann_json
-  GIT_REPOSITORY https://github.com/nlohmann/json.git
-  GIT_TAG        v3.11.3
-)
-FetchContent_MakeAvailable(nlohmann_json)
-
 # simdjson parses the block registry dump
 FetchContent_Declare(
   simdjson
@@ -490,7 +482,7 @@ function(terila_copy_runtime target)
     endif()
 endfunction()
 
-target_link_libraries(terila PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson terila_asio OpenSSL::Crypto OpenSSL::SSL terila_simd)
+target_link_libraries(terila PRIVATE simdjson::simdjson terila_asio OpenSSL::Crypto OpenSSL::SSL terila_simd)
 if (WIN32)
     # The account lookup opens plain TLS sockets of its own.
     target_link_libraries(terila PRIVATE ws2_32)
@@ -580,7 +572,7 @@ target_include_directories(protocol_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${googletest_SOURCE_DIR}/googletest/include"
 )
-target_link_libraries(protocol_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json simdjson::simdjson terila_asio OpenSSL::Crypto)
+target_link_libraries(protocol_tests PRIVATE GTest::gtest_main simdjson::simdjson terila_asio OpenSSL::Crypto)
 
 terila_copy_runtime(terila)
 terila_copy_runtime(protocol_tests)
@@ -650,8 +642,8 @@ target_include_directories(chunk_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${googletest_SOURCE_DIR}/googletest/include"
 )
-target_link_libraries(chunk_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
-    simdjson::simdjson terila_asio OpenSSL::Crypto)
+target_link_libraries(chunk_tests PRIVATE GTest::gtest_main simdjson::simdjson
+    terila_asio OpenSSL::Crypto)
 
 # The hot loop baseline (issue #25): times the loops the vector layer is aimed at — column
 # generation, section and light packing, the settle scan, the noise sampler and the chunk
@@ -672,7 +664,7 @@ target_include_directories(terila_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src
 # The baseline table has to say which configuration it came from, so the tool is told at
 # build time instead of guessing from NDEBUG.
 target_compile_definitions(terila_bench PRIVATE TERILA_BENCH_BUILD="$<CONFIG>")
-target_link_libraries(terila_bench PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson
+target_link_libraries(terila_bench PRIVATE simdjson::simdjson
     terila_asio OpenSSL::Crypto terila_simd)
 
 # The worldgen baseline (docs/worldgen.md section 5.3): generation speed on a fixed chunk
@@ -690,7 +682,7 @@ if(WIN32)
     target_compile_definitions(worldgen_bench PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 target_include_directories(worldgen_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(worldgen_bench PRIVATE nlohmann_json::nlohmann_json simdjson::simdjson
+target_link_libraries(worldgen_bench PRIVATE simdjson::simdjson
     terila_asio OpenSSL::Crypto terila_simd)
 
 # Spike for the plugin API design (design/plugin-api.md, section 10): what the host
@@ -756,7 +748,7 @@ target_include_directories(plugin_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${googletest_SOURCE_DIR}/googletest/include"
 )
-target_link_libraries(plugin_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json terila_sdk)
+target_link_libraries(plugin_tests PRIVATE GTest::gtest_main terila_sdk)
 
 if(TERILA_WASMTIME_DIR)
     foreach(plugin_target terila plugin_tests)
@@ -814,9 +806,8 @@ target_include_directories(trf_tests PRIVATE
 # The saved fuzz inputs are replayed from tests/fuzz/regressions.
 target_compile_definitions(trf_tests PRIVATE
     TERILA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
-# The portable smoke test also probes the protocol readers, which build JSON replies.
-target_link_libraries(trf_tests PRIVATE GTest::gtest_main OpenSSL::Crypto
-    nlohmann_json::nlohmann_json)
+# The portable smoke test also probes the protocol readers.
+target_link_libraries(trf_tests PRIVATE GTest::gtest_main OpenSSL::Crypto)
 terila_copy_runtime(trf_tests)
 
 # libFuzzer targets, one executable per byte-facing parser so their corpora stay
@@ -835,8 +826,6 @@ function(terila_add_fuzzer name)
     if(WIN32)
         target_compile_definitions(${name} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
-    # The protocol readers build their JSON replies with nlohmann, exactly like the server.
-    target_link_libraries(${name} PRIVATE nlohmann_json::nlohmann_json)
 
     if(MSVC)
         if(TERILA_FUZZ_SANITIZER STREQUAL "thread" OR
@@ -1037,8 +1026,8 @@ target_include_directories(all_tests PRIVATE
 # The saved fuzz inputs are replayed from tests/fuzz/regressions, as in trf_tests.
 target_compile_definitions(all_tests PRIVATE
     TERILA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
-target_link_libraries(all_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json
-    simdjson::simdjson terila_asio OpenSSL::Crypto terila_sdk)
+target_link_libraries(all_tests PRIVATE GTest::gtest_main simdjson::simdjson
+    terila_asio OpenSSL::Crypto terila_sdk)
 terila_copy_runtime(all_tests)
 
 # The suites check behaviour, not the console: one harness turns the log filter off before

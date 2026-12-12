@@ -18,7 +18,7 @@
 #include <string_view>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -42,17 +42,23 @@ namespace terila::world::worldgen {
 
     class BiomeParameters {
     public:
-        bool load(const nlohmann::json& root, std::string_view preset) {
+        bool load(std::string_view text, std::string_view preset) {
             points_.clear();
             buckets_.clear();
             ++generation_;
 
-            const nlohmann::json* values = preset_values(root, preset);
-            if (values == nullptr || !values->contains("biomes") || !(*values)["biomes"].is_array()) {
+            json::Document document;
+            std::string error;
+            if (!document.load_text(text, error)) {
+                return false;
+            }
+            const auto root = json::Value{ document.root(), true };
+            const auto values = preset_values(root, preset);
+            if (!values.valid() || !values["biomes"].is_array()) {
                 return false;
             }
 
-            for (const auto& entry : (*values)["biomes"]) {
+            for (const auto& entry : values["biomes"].items()) {
                 if (!entry.contains("biome") || !entry.contains("parameters")) {
                     continue;
                 }
@@ -64,10 +70,10 @@ namespace terila::world::worldgen {
                 BiomePoint point;
                 point.biome = entry["biome"].get<std::string>();
                 for (std::size_t axis = 0; axis < 6; ++axis) {
-                    const auto found = parameters.find(kAxes[axis]);
-                    point.climate[axis] = found == parameters.end()
-                        ? ClimateRange{ -1.0, 1.0 }
-                        : range_of(*found);
+                    const auto found = parameters[kAxes[axis]];
+                    point.climate[axis] = found.valid()
+                        ? range_of(found)
+                        : ClimateRange{ -1.0, 1.0 };
                     point.quantized[axis].first = quantize(point.climate[axis].min);
                     point.quantized[axis].second = quantize(point.climate[axis].max);
                 }
@@ -247,25 +253,24 @@ namespace terila::world::worldgen {
         std::size_t bucket_count() const noexcept { return buckets_.size(); }
 
     private:
-        static const nlohmann::json* preset_values(const nlohmann::json& root,
-            std::string_view preset) {
-            if (!root.contains("data") || !root["data"].is_object()) {
-                return nullptr;
+        static json::Value preset_values(const json::Value& root, std::string_view preset) {
+            const auto data = root["data"];
+            if (!data.is_object()) {
+                return json::Value{};
             }
-            const auto& data = root["data"];
-            if (const auto exact = data.find(std::string(preset));
-                exact != data.end() && exact->contains("values")) {
-                return &(*exact)["values"];
+            const auto exact = data[preset];
+            if (exact.contains("values")) {
+                return exact["values"];
             }
-            for (const auto& entry : data.items()) {
-                if (entry.value().contains("values")) {
-                    return &entry.value()["values"];
+            for (const auto& [key, entry] : data.members()) {
+                if (entry.contains("values")) {
+                    return entry["values"];
                 }
             }
-            return nullptr;
+            return json::Value{};
         }
 
-        static ClimateRange range_of(const nlohmann::json& value) {
+        static ClimateRange range_of(const json::Value& value) {
             ClimateRange range;
             if (value.is_array() && value.size() == 2) {
                 range.min = value[0].get<double>();

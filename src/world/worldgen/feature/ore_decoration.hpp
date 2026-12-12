@@ -34,7 +34,7 @@
 #include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "world/worldgen/json_alias.hpp"
 
 namespace terila::world::worldgen {
 
@@ -56,7 +56,7 @@ namespace terila::world::worldgen {
 
     class OreDecoration {
     public:
-        using Json = nlohmann::json;
+        using Json = json::Value;
         using Overlay = std::unordered_map<std::uint64_t, std::int32_t>;
 
         // The registered biomes in the order the source hands them out, which is the order the
@@ -322,30 +322,36 @@ namespace terila::world::worldgen {
                 if (text.empty()) {
                     continue;
                 }
-                try {
-                    return Json::parse(text);
+                if (auto parsed = parse_document(text, path.string()); parsed.valid()) {
+                    return parsed;
                 }
-                catch (const std::exception& error) {
-                    LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", path.string(),
-                        error.what());
-                    return Json{};
-                }
+                return Json{};
             }
             std::string text;
             if (data::input::read_text(relative, text) && !text.empty()) {
-                try {
-                    return Json::parse(text);
-                }
-                catch (const std::exception& error) {
-                    LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", relative, error.what());
+                if (auto parsed = parse_document(text, relative); parsed.valid()) {
+                    return parsed;
                 }
             }
             LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
             return Json{};
         }
 
+        // The parsed registries stay for the life of the server, so the documents that own
+        // their buffers live here as well.
+        static Json parse_document(const std::string& text, const std::string& name) {
+            static std::vector<std::unique_ptr<json::Document>> documents;
+            auto document = std::make_unique<json::Document>();
+            if (std::string error; !document->load_text(text, error)) {
+                LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", name, error);
+                return Json{};
+            }
+            documents.push_back(std::move(document));
+            return Json{ documents.back()->root(), true };
+        }
+
         static bool index(const Json& root, const char* name,
-            std::unordered_map<std::string, const Json*>& out) {
+            std::unordered_map<std::string, Json>& out) {
             if (!root.contains("data") || !root["data"].is_array()) {
                 LOG_WARN(Chunk, "worldgen: the {} registry has no entries", name);
                 return false;
@@ -353,7 +359,7 @@ namespace terila::world::worldgen {
             for (const auto& entry : root["data"]) {
                 const std::string id = entry.value("id", std::string());
                 if (!id.empty() && entry.contains("data")) {
-                    out[id] = &entry["data"];
+                    out[id] = entry["data"];
                 }
             }
             return true;
@@ -419,7 +425,7 @@ namespace terila::world::worldgen {
                 predicate.kind = type == "minecraft:all_of" ? Predicate::Kind::All
                     : Predicate::Kind::Any;
                 const Json& rules = value.contains("rules") ? value["rules"]
-                    : value.value("predicates", Json::array());
+                    : value.value("predicates", json::empty_array());
                 if (rules.is_array()) {
                     for (const auto& rule : rules) {
                         predicate.children.push_back(parse_predicate(rule));
@@ -500,7 +506,7 @@ namespace terila::world::worldgen {
                 predicate.kind = type == "minecraft:all_of" ? BlockPredicate::Kind::All
                     : BlockPredicate::Kind::Any;
                 const Json& rules = value.contains("predicates") ? value["predicates"]
-                    : value.value("rules", Json::array());
+                    : value.value("rules", json::empty_array());
                 if (rules.is_array()) {
                     for (const auto& rule : rules) {
                         predicate.children.push_back(parse_block_predicate(rule));
@@ -539,7 +545,7 @@ namespace terila::world::worldgen {
                     feature.fallback = *state;
                 }
             }
-            const Json& rules = value.value("rules", Json::array());
+            const Json& rules = value.value("rules", json::empty_array());
             if (!rules.is_array()) {
                 return false;
             }
@@ -683,12 +689,12 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> index_of;
             std::unordered_map<std::string, int> disk_index_of;
             for (const auto& [id, data] : placed_) {
-                const std::string configured = data->value("feature", std::string());
+                const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
                 if (found == configured_.end()) {
                     continue;
                 }
-                const Json& config = *found->second;
+                const Json& config = found->second;
                 if (config.value("type", std::string()) == "minecraft:disk") {
                     DiskFeature disk;
                     disk.name = id;
@@ -705,7 +711,7 @@ namespace terila::world::worldgen {
                     }
                     disk.target = parse_block_predicate(config.value("target", Json()));
                     if (!parse_state_provider(config.value("state_provider", Json()), disk) ||
-                        !parse_modifiers(data->value("placement", Json::array()),
+                        !parse_modifiers(data.value("placement", json::empty_array()),
                             disk.modifiers)) {
                         continue;
                     }
@@ -739,7 +745,7 @@ namespace terila::world::worldgen {
                     feature.targets.push_back(std::move(parsed));
                 }
                 if (feature.targets.empty() ||
-                    !parse_modifiers(data->value("placement", Json::array()),
+                    !parse_modifiers(data.value("placement", json::empty_array()),
                         feature.modifiers)) {
                     continue;
                 }
@@ -752,11 +758,10 @@ namespace terila::world::worldgen {
             // biome generation settings do.
             for (const auto& [biome_id, data] : biomes_) {
                 const int biome = this->biome_id(biome_id);
-                if (biome < 0 || !data->contains("features") ||
-                    !(*data)["features"].is_array()) {
+                if (biome < 0 || !data["features"].is_array()) {
                     continue;
                 }
-                for (const auto& step : (*data)["features"]) {
+                for (const auto& step : data["features"]) {
                     if (!step.is_array()) {
                         continue;
                     }
@@ -809,13 +814,13 @@ namespace terila::world::worldgen {
 
             for (const auto& biome : sources) {
                 const auto found = biomes_.find(biome);
-                if (found == biomes_.end() || !found->second->contains("features") ||
-                    !(*found->second)["features"].is_array()) {
+                if (found == biomes_.end() || !found->second.contains("features") ||
+                    !(found->second)["features"].is_array()) {
                     continue;
                 }
                 int step = 0;
                 std::vector<int> list;
-                for (const auto& bucket : (*found->second)["features"]) {
+                for (const auto& bucket : (found->second)["features"]) {
                     if (bucket.is_array()) {
                         for (const auto& entry : bucket) {
                             if (!entry.is_string()) {
@@ -951,19 +956,18 @@ namespace terila::world::worldgen {
         // source is that order; a checkout without it falls back to the registry order.
         std::vector<std::string> biome_order() const {
             std::vector<std::string> out;
-            const Json* overworld = nullptr;
-            if (parameter_doc_.contains("data") && parameter_doc_["data"].is_object()) {
-                for (const auto& [key, value] : parameter_doc_["data"].items()) {
+            Json overworld;
+            if (parameter_doc_["data"].is_object()) {
+                for (const auto& [key, value] : parameter_doc_["data"].members()) {
                     if (key.find("overworld") != std::string::npos) {
-                        overworld = &value;
+                        overworld = value;
                         break;
                     }
                 }
             }
-            if (overworld != nullptr && overworld->contains("values") &&
-                (*overworld)["values"].contains("biomes") &&
-                (*overworld)["values"]["biomes"].is_array()) {
-                for (const auto& entry : (*overworld)["values"]["biomes"]) {
+            if (overworld.valid() && overworld["values"].contains("biomes") &&
+                overworld["values"]["biomes"].is_array()) {
+                for (const auto& entry : overworld["values"]["biomes"]) {
                     const std::string name = entry.value("biome", std::string());
                     if (!name.empty()) {
                         out.push_back(name);
@@ -1357,9 +1361,9 @@ namespace terila::world::worldgen {
         Json biome_doc_;
         Json tag_doc_;
         Json parameter_doc_;
-        std::unordered_map<std::string, const Json*> configured_;
-        std::unordered_map<std::string, const Json*> placed_;
-        std::unordered_map<std::string, const Json*> biomes_;
+        std::unordered_map<std::string, Json> configured_;
+        std::unordered_map<std::string, Json> placed_;
+        std::unordered_map<std::string, Json> biomes_;
         std::unordered_map<std::string, std::unordered_set<std::int32_t>> tags_;
         std::vector<std::string> biome_names_;
         std::unordered_map<std::string, int> biome_ids_;
