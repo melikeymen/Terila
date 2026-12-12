@@ -748,7 +748,7 @@ target_include_directories(plugin_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${googletest_SOURCE_DIR}/googletest/include"
 )
-target_link_libraries(plugin_tests PRIVATE GTest::gtest_main terila_sdk)
+target_link_libraries(plugin_tests PRIVATE GTest::gtest_main terila_sdk simdjson::simdjson)
 
 if(TERILA_WASMTIME_DIR)
     foreach(plugin_target terila plugin_tests)
