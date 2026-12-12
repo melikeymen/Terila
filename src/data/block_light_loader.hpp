@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
-#include <string_view>
 
 namespace terila::data {
 
@@ -29,51 +28,44 @@ namespace terila::data {
             return;
         }
 
-        const auto root = document.root();
-        bool has_data = false;
-        const auto rows = json::array_or_empty(root, "data", has_data);
-        if (!has_data) {
+        const json::Value root{ document.root(), true };
+        if (!root["data"].is_array()) {
             LOG_WARN(Data, "unexpected format in {} (no 'data' array)", path);
             return;
         }
 
-        for (simdjson::dom::element entry : rows) {
-            if (!json::has(entry, "id")) continue;
+        for (const json::Value entry : root["data"]) {
+            if (!entry.contains("id")) continue;
 
             BlockLightInfo info;
             info.emission = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
-                json::integer_or(entry, "light_emission", 0), 0, 15));
-            const bool solid_render = json::bool_or(entry, "is_solid_render", false);
-            const bool permeable = json::bool_or(entry, "is_light_permeable", false);
+                entry.value("light_emission", std::int64_t{ 0 }), 0, 15));
+            const bool solid_render = entry.value("is_solid_render", false);
+            const bool permeable = entry.value("is_light_permeable", false);
             // A full render shape takes away all fifteen levels. Anything else that is
             // not an occluding shape lets the sky straight down and takes nothing away;
             // everything else costs the one level every cell costs a light entering it.
-            const bool sky_down = permeable && !json::bool_or(entry, "can_occlude", true);
+            const bool sky_down = permeable && !entry.value("can_occlude", true);
             info.dampening = static_cast<std::uint8_t>(
                 solid_render ? 15 : (sky_down ? 0 : 1));
             info.sky_down = sky_down;
-            info.collides = json::bool_or(entry, "has_collision", true);
+            info.collides = entry.value("has_collision", true);
 
             const auto store = [&out, &info](std::int64_t id) {
                 if (id >= 0) {
                     out.block_light[static_cast<std::int32_t>(id)] = info;
                 }
             };
-            bool has_states = false;
-            const auto states = json::array_or_empty(entry, "states", has_states);
-            if (has_states) {
-                for (simdjson::dom::element state : states) {
-                    std::int64_t id = 0;
-                    if (state["id"].get_int64().get(id) == simdjson::SUCCESS) {
-                        store(id);
+            const json::Value states = entry["states"];
+            if (states.is_array()) {
+                for (const json::Value state : states) {
+                    if (state.contains("id")) {
+                        store(state.at("id").integer());
                     }
                 }
             }
             else {
-                std::int64_t id = 0;
-                if (entry["default_state"]["id"].get_int64().get(id) == simdjson::SUCCESS) {
-                    store(id);
-                }
+                store(entry["default_state"]["id"].integer(-1));
             }
         }
 

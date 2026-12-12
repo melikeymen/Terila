@@ -204,8 +204,7 @@ namespace terila::world::worldgen {
                 return;
             }
             double patch = 1.0;
-            const double starts = expected_starts(
-                placed.contains("placement") ? placed["placement"] : json::empty_array(), patch);
+            const double starts = expected_starts(placed["placement"], patch);
             if (starts <= 0.0) {
                 return;
             }
@@ -384,6 +383,10 @@ namespace terila::world::worldgen {
         // them: everything before `minecraft:biome` decides the anchor, everything after it
         // belongs to the patch around the anchor.
         static double expected_starts(const Json& placement, double& patch) {
+            // A placed feature often carries no placement at all: it starts once.
+            if (!placement.valid()) {
+                return 1.0;
+            }
             if (!placement.is_array()) {
                 return 0.0;
             }

@@ -7,6 +7,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The simdjson layer has one shape. `json::Value` alone reads members, lists and numbers:
+  the free helpers (`has`, `member`, `string_or`, `number_or`, `integer_or`, `bool_or`,
+  `array_or_empty`), `Document::load_file`, `json::empty_array()`, `Value::items()` and the
+  free `dump` are gone, and the entity, packet id, block light and block registry loaders
+  use the same reader as the rest of the code. A value is its own array, so `for (const json::Value x : v)`
+  is the only loop, and a value of another type runs it empty instead of tripping a simdjson
+  check. The placement readers treat a feature without a placement list as having none, and
+  `settings.hpp` names the worldgen alias directly instead of inheriting it from another
+  header.
 - `nlohmann/json` is gone from the build. The remaining readers use `json::Document` and
   `json::Value`: `data/registry_loader.hpp`, `data/recipe_book.cpp`, `world/advancements.cpp`,
   `world/worldgen/structures/catalog.hpp`, `world/worldgen/structures/jigsaw.hpp`,

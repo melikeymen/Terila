@@ -109,7 +109,7 @@ namespace terila::world::worldgen {
         }
 
         const auto root = terila::data::json::Value{ document.root(), true };
-        for (const auto& entry : root["data"].items()) {
+        for (const auto& entry : root["data"]) {
             const std::string id = entry["id"].text();
             DimensionKind kind;
             if (id == "minecraft:the_nether") {

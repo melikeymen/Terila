@@ -6,7 +6,7 @@
 // own JSON instead of being written into the code.
 
 #include "data/input_store.hpp"
-#include "data/json_dom.hpp"
+#include "world/worldgen/json_alias.hpp"
 #include "world/worldgen/aquifer.hpp"
 #include "world/worldgen/carver.hpp"
 #include "world/worldgen/density/climate.hpp"
@@ -192,7 +192,7 @@ namespace terila::world::worldgen {
                 return;
             }
             const auto root = json::Value{ document.root(), true };
-            for (const auto& entry : root["data"].items()) {
+            for (const auto& entry : root["data"]) {
                 const auto data = entry["data"];
                 if (!data.is_object()) {
                     continue;
@@ -218,7 +218,7 @@ namespace terila::world::worldgen {
 
     private:
         static json::Value find_preset(const json::Value& root, std::string_view id) {
-            for (const auto& entry : root["data"].items()) {
+            for (const auto& entry : root["data"]) {
                 if (entry.value("id", std::string()) == id && entry.contains("data")) {
                     return entry["data"];
                 }

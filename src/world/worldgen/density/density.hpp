@@ -270,7 +270,7 @@ namespace terila::world::worldgen {
             if (!entries.is_array()) {
                 return false;
             }
-            for (const auto& entry : entries.items()) {
+            for (const auto& entry : entries) {
                 if (!entry.contains("id") || !entry.contains("data")) {
                     continue;
                 }
