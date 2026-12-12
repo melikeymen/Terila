@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 #ifdef TERILA_EMBEDDED_INPUT
 // Written by tools/embed_input.cpp into the build directory: the files compiled into the
@@ -158,6 +159,33 @@ namespace terila::data::input {
         }
         out.assign(bytes.begin(), bytes.end());
         return true;
+    }
+
+    bool read_text_anywhere(std::string_view relative, std::string& out) {
+        const bool from_store = is_embedded() || !g_root.empty();
+        if (from_store && read_text(relative, out) && !out.empty()) {
+            return true;
+        }
+
+        std::error_code ec;
+        for (const char* prefix : { "input/", "", "../input/", "../../input/",
+                 "../../../input/" }) {
+            const std::filesystem::path path = std::string(prefix) + std::string(relative);
+            if (!std::filesystem::is_regular_file(path, ec) || ec) {
+                ec.clear();
+                continue;
+            }
+            std::ifstream file(path, std::ios::binary);
+            if (!file) {
+                continue;
+            }
+            out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+            if (!out.empty()) {
+                return true;
+            }
+        }
+
+        return !from_store && read_text(relative, out) && !out.empty();
     }
 
     std::vector<std::string> files_under(std::string_view prefix) {

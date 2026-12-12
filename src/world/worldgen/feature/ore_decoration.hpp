@@ -21,10 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <functional>
-#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>
@@ -305,49 +302,20 @@ namespace terila::world::worldgen {
             int disk = -1;
         };
 
+        // The parsed registries stay for the life of the server, so the parse keeps its
+        // document in the shared list.
         static Json read_json(const std::string& relative) {
-            std::error_code ec;
-            for (const char* prefix : { "input/", "", "../input/", "../../input/" }) {
-                const std::filesystem::path path = std::string(prefix) + relative;
-                if (!std::filesystem::is_regular_file(path, ec) || ec) {
-                    ec.clear();
-                    continue;
-                }
-                std::ifstream file(path, std::ios::binary);
-                if (!file) {
-                    continue;
-                }
-                const std::string text((std::istreambuf_iterator<char>(file)),
-                    std::istreambuf_iterator<char>());
-                if (text.empty()) {
-                    continue;
-                }
-                if (auto parsed = parse_document(text, path.string()); parsed.valid()) {
-                    return parsed;
-                }
-                return Json{};
-            }
             std::string text;
-            if (data::input::read_text(relative, text) && !text.empty()) {
-                if (auto parsed = parse_document(text, relative); parsed.valid()) {
-                    return parsed;
-                }
-            }
-            LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
-            return Json{};
-        }
-
-        // The parsed registries stay for the life of the server, so the documents that own
-        // their buffers live here as well.
-        static Json parse_document(const std::string& text, const std::string& name) {
-            static std::vector<std::unique_ptr<json::Document>> documents;
-            auto document = std::make_unique<json::Document>();
-            if (std::string error; !document->load_text(text, error)) {
-                LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", name, error);
+            if (!data::input::read_text_anywhere(relative, text)) {
+                LOG_WARN(Chunk, "worldgen: cannot find {}", relative);
                 return Json{};
             }
-            documents.push_back(std::move(document));
-            return Json{ documents.back()->root(), true };
+            std::string error;
+            if (const Json parsed = json::parse_shared(text, error); parsed.valid()) {
+                return parsed;
+            }
+            LOG_WARN(Chunk, "worldgen: cannot parse {}: {}", relative, error);
+            return Json{};
         }
 
         static bool index(const Json& root, const char* name,
