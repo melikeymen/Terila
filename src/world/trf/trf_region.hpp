@@ -137,6 +137,9 @@ namespace terila::world::trf {
         bool footer_dirty_ = false;
         bool read_only_ = false;
         std::array<std::array<std::optional<Slot>, 2>, index_capacity> slots_{};
+        std::vector<std::byte> index_bytes_;
+        std::uint32_t index_crc32c_ = 0;
+        bool index_dirty_ = true;
         mutable std::mutex mutex_;
     };
 

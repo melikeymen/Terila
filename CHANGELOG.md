@@ -7,6 +7,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A region keeps its index in memory for as long as the file is open. A save or a delete
+  rewrites the one 64-byte slot that changed, and the footer takes the checksum from that
+  buffer, so writing the footer no longer encodes all 1024 entries and 128 KiB of index on
+  every call. The buffer is built once at open, or after compaction, and a region whose
+  slots were rejected at open rebuilds it before the next footer. A new test reads the
+  footer and the on-disk index back and compares their checksums after 50 saves and five
+  deletes.
 - A region holds its lock only for the index lookup and the file read of a column. The
   stored-byte CRC and the LZ4 expansion now run with the lock released, using the copy in
   the thread's buffer, so workers loading from the same region no longer queue behind each

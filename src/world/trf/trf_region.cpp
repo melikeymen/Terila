@@ -273,20 +273,25 @@ namespace terila::world::trf {
         // for a writable open: every save then answers ReadOnly instead of appending.
         read_only_ = (header_.flags & header_flags::read_only) != 0;
 
-        std::vector<std::byte> index_bytes(index_size);
-        if (auto read = file_.read_at(header_size, index_bytes); !read) {
+        index_bytes_.resize(index_size);
+        if (auto read = file_.read_at(header_size, index_bytes_); !read) {
             return std::unexpected(read.error());
         }
 
+        // The bytes that came off disk are kept, so a later slot update touches 64 bytes of
+        // this buffer instead of encoding the whole table again.
+        index_crc32c_ = crc32c(index_bytes_);
+        index_dirty_ = false;
+
         // A sealed index is covered by the footer checksum; without this check a rewritten
         // index would only show up much later as chunks that fail to decode.
-        if (header_.sealed() && footer && footer->index_crc32c != crc32c(index_bytes)) {
+        if (header_.sealed() && footer && footer->index_crc32c != index_crc32c_) {
             return std::unexpected(make_error(TrfErrorCode::CorruptHeader,
                 "sealed index does not match its footer checksum"));
         }
 
         for (std::uint32_t id = 0; id < index_capacity; ++id) {
-            const std::byte* entry = index_bytes.data() + static_cast<std::size_t>(id) * index_entry_size;
+            const std::byte* entry = index_bytes_.data() + static_cast<std::size_t>(id) * index_entry_size;
             slots_[id][0] = Slot::decode(std::span<const std::byte, slot_size>(entry, slot_size));
             slots_[id][1] = Slot::decode(
                 std::span<const std::byte, slot_size>(entry + slot_size, slot_size));
@@ -303,6 +308,7 @@ namespace terila::world::trf {
             int slot = 0;
         };
 
+        bool dropped = false;
         for (std::uint32_t id = 0; id < index_capacity; ++id) {
             for (int s = 0; s < 2; ++s) {
                 if (!slots_[id][s]) {
@@ -311,6 +317,7 @@ namespace terila::world::trf {
                 const auto valid = slots_[id][s]->validate(file_size, id);
                 if (!valid) {
                     slots_[id][s].reset();
+                    dropped = true;
                 }
             }
         }
@@ -355,6 +362,7 @@ namespace terila::world::trf {
                 current.reset();
                 previous.reset();
             }
+            dropped = true;
         }
 
         std::uint32_t live_chunks = 0;
@@ -392,6 +400,12 @@ namespace terila::world::trf {
             header_dirty_ = true;
         }
 
+        // The buffer still holds the entries that were just rejected, so it is built from the
+        // slots that survived instead of left claiming bytes the region no longer trusts.
+        if (dropped) {
+            refresh_index();
+        }
+
         return {};
     }
 
@@ -423,8 +437,8 @@ namespace terila::world::trf {
         return 1;
     }
 
-    std::vector<std::byte> TrfRegion::build_index_bytes() const {
-        std::vector<std::byte> index_bytes(index_size, std::byte{ 0 });
+    void TrfRegion::refresh_index() {
+        index_bytes_.assign(index_size, std::byte{ 0 });
         for (std::uint32_t id = 0; id < index_capacity; ++id) {
             for (int s = 0; s < 2; ++s) {
                 if (!slots_[id][s]) {
@@ -432,12 +446,44 @@ namespace terila::world::trf {
                 }
                 std::array<std::byte, slot_size> encoded{};
                 slots_[id][s]->encode(encoded);
-                std::memcpy(index_bytes.data() +
+                std::memcpy(index_bytes_.data() +
                     static_cast<std::size_t>(id) * index_entry_size + static_cast<std::size_t>(s) * slot_size,
                     encoded.data(), slot_size);
             }
         }
-        return index_bytes;
+        index_crc32c_ = crc32c(index_bytes_);
+        index_dirty_ = false;
+    }
+
+    void TrfRegion::refresh_index_crc() {
+        // A region that was just created has no buffer yet; nothing has been written to it.
+        if (index_bytes_.size() != index_size) {
+            refresh_index();
+            return;
+        }
+        if (!index_dirty_) {
+            return;
+        }
+        index_crc32c_ = crc32c(index_bytes_);
+        index_dirty_ = false;
+    }
+
+    void TrfRegion::store_index_slot(std::uint32_t id, int slot,
+        const std::optional<Slot>& entry) {
+
+        if (index_bytes_.size() != index_size) {
+            refresh_index();
+            return;
+        }
+        auto* target = index_bytes_.data() +
+            static_cast<std::size_t>(id) * index_entry_size + static_cast<std::size_t>(slot) * slot_size;
+        std::array<std::byte, slot_size> encoded{};
+        if (entry) {
+            entry->encode(encoded);
+        }
+        std::memcpy(target, encoded.data(), slot_size);
+        // 128 KiB of checksum is not worth paying on every save; the footer asks for it once.
+        index_dirty_ = true;
     }
 
     std::expected<void, TrfError> TrfRegion::adopt_blank(const RegionOptions& options,
@@ -488,8 +534,8 @@ namespace terila::world::trf {
 
     std::expected<void, TrfError> TrfRegion::write_footer(bool sync) {
         Footer footer = Footer::from_header(header_);
-        const auto index_bytes = build_index_bytes();
-        footer.index_crc32c = crc32c(index_bytes);
+        refresh_index_crc();
+        footer.index_crc32c = index_crc32c_;
 
         std::array<std::byte, footer_size> bytes{};
         footer.encode(bytes);
@@ -507,8 +553,8 @@ namespace terila::world::trf {
     }
 
     std::expected<void, TrfError> TrfRegion::write_index() {
-        const auto index_bytes = build_index_bytes();
-        return file_.write_at(header_size, index_bytes);
+        refresh_index_crc();
+        return file_.write_at(header_size, index_bytes_);
     }
 
     std::expected<void, TrfError> TrfRegion::unseal() {
@@ -788,6 +834,7 @@ namespace terila::world::trf {
         }
 
         slots_[id][target] = slot;
+        store_index_slot(id, target, slots_[id][target]);
 
         if (!previous || previous->deleted() || previous->damaged()) {
             header_.chunk_count += 1;
@@ -892,6 +939,7 @@ namespace terila::world::trf {
         }
 
         slots_[id][target] = tombstone;
+        store_index_slot(id, target, slots_[id][target]);
 
         if (header_.chunk_count > 0) {
             header_.chunk_count -= 1;
@@ -1062,7 +1110,9 @@ namespace terila::world::trf {
 
         next.data_end = static_cast<std::uint32_t>(offset);
 
-        std::vector<std::byte> index_bytes(index_size, std::byte{ 0 });
+        // The new table is built on the side: a failure before the swap must leave the region
+        // describing the file it still has open.
+        std::vector<std::byte> compacted_index(index_size, std::byte{ 0 });
         for (std::uint32_t id = 0; id < index_capacity; ++id) {
             for (int s = 0; s < 2; ++s) {
                 if (!rebuilt[id][s]) {
@@ -1070,18 +1120,19 @@ namespace terila::world::trf {
                 }
                 std::array<std::byte, slot_size> encoded{};
                 rebuilt[id][s]->encode(encoded);
-                std::memcpy(index_bytes.data() +
+                std::memcpy(compacted_index.data() +
                     static_cast<std::size_t>(id) * index_entry_size + static_cast<std::size_t>(s) * slot_size,
                     encoded.data(), slot_size);
             }
         }
 
-        if (auto written = out->write_at(header_size, index_bytes); !written) {
+        if (auto written = out->write_at(header_size, compacted_index); !written) {
             return std::unexpected(written.error());
         }
 
+        const std::uint32_t compacted_crc = crc32c(compacted_index);
         Footer footer = Footer::from_header(next);
-        footer.index_crc32c = crc32c(index_bytes);
+        footer.index_crc32c = compacted_crc;
         footer.sha256 = Sha256Digest{};
         std::array<std::byte, footer_size> footer_bytes{};
         footer.encode(footer_bytes);
@@ -1127,6 +1178,9 @@ namespace terila::world::trf {
 
         header_ = next;
         slots_ = rebuilt;
+        index_bytes_ = std::move(compacted_index);
+        index_crc32c_ = compacted_crc;
+        index_dirty_ = false;
         header_dirty_ = false;
         footer_dirty_ = false;
         return {};
@@ -1149,7 +1203,8 @@ namespace terila::world::trf {
         std::array<std::byte, header_size> header_bytes{};
         header_.encode(header_bytes);
 
-        const auto index_bytes = build_index_bytes();
+        refresh_index_crc();
+        const auto& index_bytes = index_bytes_;
 
         std::vector<std::byte> covered;
         covered.reserve(header_size + index_size);
