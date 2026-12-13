@@ -3,9 +3,9 @@
 # A `plan` job turns the dispatch inputs into a matrix, then one runner per
 # matrix leg executes its share of the work: for every (sanitizer, Minecraft
 # version, target-group) item it configures a build, runs the group's fuzz
-# targets in parallel for `minutes`, and repeats the whole list `rounds`
-# times. "8 runners, 2 rounds" therefore means: every item is fuzzed once
-# across the fleet, then the whole fleet does it again.
+# targets in parallel for `minutes`. `rounds` does not loop inside a job —
+# each round is a fresh wave of legs, so "8 runners, 2 rounds" means two
+# full fleets of jobs, every item fuzzed once per wave.
 #
 # Sharding is automatic round-robin over the cartesian product of
 # sanitizers x versions x target-groups, so "chunk on one runner, trf on
@@ -33,7 +33,7 @@ on:
         required: false
         default: "4"
       rounds:
-        description: "How many times each leg repeats its whole item list"
+        description: "How many fresh job waves; each wave deals its items across `runners` legs (all waves run in parallel)"
         required: false
         default: "1"
       minutes:
@@ -124,30 +124,46 @@ jobs:
           items = [{"san": s, "ver": v, "targets": list(g)}
                    for s in sans for v in vers for g in groups]
 
-          legs = [[] for _ in range(min(runners, len(items)))]
-          for i, item in enumerate(items):
-              legs[i % len(legs)].append(item)
-
+          # One wave per round: the same items are dealt across `runners`
+          # legs again, but as brand-new matrix jobs — nothing loops inside
+          # a leg, so a leg only ever lives for its own items * minutes.
           matrix = []
-          for i, leg in enumerate(legs):
-              if not leg:
-                  continue
-              san_list = sorted({it["san"] for it in leg})
-              matrix.append({
-                  "leg": i,
-                  "name": f"leg-{i}",
-                  "items": leg,
-                  "san_list": ",".join(san_list),
-              })
+          leg_id = 0
+          for rnd in range(1, rounds + 1):
+              slots = min(runners, len(items))
+              dealt = [[] for _ in range(slots)]
+              for i, item in enumerate(items):
+                  dealt[i % slots].append(item)
+              for slot, leg_items in enumerate(dealt):
+                  if not leg_items:
+                      continue
+                  san_list = sorted({it["san"] for it in leg_items})
+                  matrix.append({
+                      "leg": leg_id,
+                      "name": f"r{rnd}-leg-{slot}",
+                      "round": rnd,
+                      "items": leg_items,
+                      "san_list": ",".join(san_list),
+                  })
+                  leg_id += 1
 
           if not matrix:
               sys.exit("empty matrix: nothing to fuzz")
 
           estimated = sum(len(it["targets"]) for leg in matrix for it in leg["items"]) \
-              * minutes * int(os.environ["ROUNDS"]) // 60
-          print(f"plan: {len(items)} work items -> {len(matrix)} legs, "
-                f"{rounds} rounds, {minutes} min/target-group, "
-                f"~{estimated} target-hours total")
+              * minutes // 60
+          worst_leg = max(
+              len(entry["items"]) * minutes
+              + len({(it["san"], it["ver"]) for it in entry["items"]}) * 25
+              for entry in matrix)
+          print(f"plan: {len(items)} work items x {rounds} rounds -> "
+                f"{len(matrix)} legs, {minutes} min/target-group, "
+                f"~{estimated} target-hours total, "
+                f"worst leg ~{worst_leg} min (360 cap)")
+          if worst_leg > 335:
+              print("::warning::a leg is estimated over ~335 min and may hit "
+                    "the 360-minute job timeout; raise `runners` or lower "
+                    "`minutes`/`target_groups`")
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write("matrix=" + json.dumps({"include": matrix}) + "\n")
@@ -158,8 +174,9 @@ jobs:
     name: ${{ matrix.name }}
     needs: plan
     runs-on: ubuntu-latest
-    # 360 is the GitHub cap; size runners/rounds/minutes so a leg fits —
-    # roughly (items_per_leg builds + rounds * minutes) under ~340 min.
+    # 360 is the GitHub cap. A leg only runs its own items once, so its
+    # runtime is roughly (items * minutes) plus one build per (san,ver)
+    # pair; the plan job warns when an estimate crosses ~335 min.
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -168,7 +185,7 @@ jobs:
     env:
       LEG_ITEMS: ${{ toJson(matrix.items) }}
       LEG_SAN_LIST: ${{ matrix.san_list }}
-      ROUNDS: ${{ inputs.rounds || '1' }}
+      ROUND: ${{ matrix.round }}
       MINUTES: ${{ inputs.minutes || '45' }}
 
     steps:
@@ -208,15 +225,13 @@ jobs:
           key: fuzz-corpus-thread-${{ github.run_id }}-${{ matrix.leg }}
           restore-keys: fuzz-corpus-thread-
 
-      # The driver loops rounds -> items -> targets. Builds are cached per
-      # (sanitizer, version) pair inside the leg so a second round or a second
-      # group on the same pair does not recompile.
+      # The driver walks this leg's items once; each round is a separate
+      # matrix job. Builds are cached per (sanitizer, version) pair inside
+      # the leg so two groups on the same pair share one compile.
       - name: Fuzz the assigned items
         run: |
           rc=0
-          for round in $(seq 1 "$ROUNDS"); do
-            echo "=== round $round/$ROUNDS ==="
-            echo "$LEG_ITEMS" | python3 -c '
+          echo "$LEG_ITEMS" | python3 -c '
           import json, os, subprocess, sys, time
 
           items = json.loads(sys.stdin.read())
@@ -294,7 +309,6 @@ jobs:
 
           sys.exit(rc)
           ' || rc=1
-          done
           exit $rc
         env:
           MATRIX_LEG: ${{ matrix.leg }}
@@ -303,7 +317,7 @@ jobs:
       - name: Generate Fuzz Summary Report
         if: always()
         run: |
-          echo "## Deep Fuzz Leg ${{ matrix.name }} (${ROUNDS}x${MINUTES}min)" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Deep Fuzz ${{ matrix.name }} (round ${{ matrix.round }}, ${MINUTES}min/item)" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "| Target | Corpus Files | Corpus Size | Last Stats |" >> "$GITHUB_STEP_SUMMARY"
           echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
