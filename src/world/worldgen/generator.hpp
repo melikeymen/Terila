@@ -79,6 +79,9 @@ namespace terila::world::worldgen {
             if (!terrain::resolve_biomes(biome, blocks_, biomes_)) {
                 return false;
             }
+            // The surface rules test the biome the data names, which is the full registry and
+            // not the smaller table this build folds the climate into.
+            biome_registry_ = biome;
             for (std::size_t index = 0; index < biomes_.size(); ++index) {
                 biome_index_[terrain::kBiomeNames[index]] = static_cast<int>(index);
             }
@@ -156,6 +159,11 @@ namespace terila::world::worldgen {
                 settings_.density(),
                 [&block](std::string_view name) { return block(name); },
                 [this](std::string_view name) -> std::optional<std::int32_t> {
+                    if (biome_registry_) {
+                        if (const auto id = biome_registry_(name)) {
+                            return id;
+                        }
+                    }
                     const int index = biome_index_for(name);
                     if (index < 0) {
                         return std::nullopt;
@@ -1324,7 +1332,7 @@ namespace terila::world::worldgen {
             context.surface_depth = col.surface_depth;
             context.surface_secondary = col.surface_secondary;
             context.temperature = static_cast<double>(col.temperature);
-            context.biome = biome_of(col).id;
+            context.biome = col.biome_registry >= 0 ? col.biome_registry : biome_of(col).id;
             context.steepness = 0.0;
             std::int32_t state = material_.apply(context);
             if (state < 0) {
@@ -1817,6 +1825,13 @@ namespace terila::world::worldgen {
             const ClimateSample climate = climate_sample(x, z);
             result.temperature = static_cast<float>(climate.temperature);
             result.biome = biome_at(x, result.height + 1, z, climate);
+            // The name the climate table gives this cell also carries the registry id the
+            // surface rules compare, which the folded table entry does not.
+            if (const std::string* named = climate_name_at(x, result.height, z, climate)) {
+                if (biome_registry_) {
+                    result.biome_registry = biome_registry_(*named).value_or(-1);
+                }
+            }
             // The sky the surface freeze reads belongs to the biome the game names this cell,
             // which is the nearest entry of the climate table rather than the box that holds
             // the point: the two disagree only on the edges of a table this build does not
@@ -1998,6 +2013,7 @@ namespace terila::world::worldgen {
                 ? (fz >= 0.5f ? d : b)
                 : (fz >= 0.5f ? c : a);
             result.biome = nearest.biome;
+            result.biome_registry = nearest.biome_registry;
             result.ground_temperature = nearest.ground_temperature;
             result.precipitation = nearest.precipitation;
             result.surface_depth = nearest.surface_depth;
@@ -2039,6 +2055,9 @@ namespace terila::world::worldgen {
 
         Settings settings_;
         std::shared_ptr<CellCache<Column>> cell_cache_;
+        // The caller's biome resolver, kept for the surface rules and for the registry id of a
+        // column's biome.
+        terrain::IdResolver biome_registry_;
         std::uint64_t world_id_ = 0;
 
         MaterialRules material_;

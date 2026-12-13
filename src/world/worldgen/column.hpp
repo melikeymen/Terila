@@ -16,7 +16,11 @@ namespace terila::world::worldgen {
 
     struct Column {
         int height = 0;
+        // The entry of this build's biome table, which drives the plants and the ores.
         int biome = 0;
+        // The id the game data gives the biome the climate names. The surface rules compare
+        // biomes by this id, so a warm ocean must not read as the ocean entry of the table.
+        std::int32_t biome_registry = -1;
         float temperature = 0.0f;
         // The biome's own climate: the temperature its surface settles at and whether its sky
         // drops anything at all. The snow line and the ice lid are read from these two.

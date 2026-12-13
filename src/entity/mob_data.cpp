@@ -13,11 +13,14 @@ namespace terila::entity::data {
 
         // One read, on first use: the server loads the catalog before it accepts a player, and
         // a test binary that only asks for a mob gets the same table without its own setup.
+        // A read that ran before the input directory was mounted leaves the catalog empty, so
+        // the attempt is tied to the mounted root: a later root is read again.
         MobCatalog& loaded_storage() {
             auto& instance = storage();
-            static bool attempted = false;
-            if (!attempted && instance.mobs.empty()) {
-                attempted = true;
+            static std::string attempted_root;
+            const std::string& root = terila::data::input::root();
+            if (instance.mobs.empty() && attempted_root != root) {
+                attempted_root = root;
                 (void)load_catalog(instance);
             }
             return instance;

@@ -486,7 +486,9 @@ namespace terila::world::worldgen {
             case Kind::AbovePreliminarySurface:
                 return context.y >= context.surface_y;
             case Kind::Hole:
-                return false;
+                // A column whose surface layer is drawn at or above the ground has a hole the
+                // rules paint as air or water instead of a floor.
+                return context.surface_depth <= 0;
             case Kind::Temperature:
                 return context.temperature >= node.f0 && context.temperature <= node.f1;
             default:
