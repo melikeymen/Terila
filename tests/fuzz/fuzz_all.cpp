@@ -3,6 +3,7 @@
 #include "nbt/nbt_codec.hpp"
 #include "tests/fuzz/chunk_probe.hpp"
 #include "tests/fuzz/fuzz_support.hpp"
+#include "tests/fuzz/plugin_probe.hpp"
 #include "tests/fuzz/protocol_probe.hpp"
 #include "tests/fuzz/trf_probe.hpp"
 
@@ -19,6 +20,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     terila::test::probe_protocol(data, size);
     terila::test::probe_chunk(data, size);
     terila::test::probe_trf_decoders(data, size);
+    terila::test::probe_plugin(data, size);
 
     // The byte reader runs in both layouts, like the nbt-only target does.
     for (auto layout : { terila::nbt::Layout::Unnamed, terila::nbt::Layout::Named }) {

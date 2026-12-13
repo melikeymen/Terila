@@ -49,7 +49,7 @@ on:
         required: false
         default: "all"
       targets:
-        description: "Fuzz targets: 'all' or comma list of fuzz_nbt,fuzz_trf_decode,fuzz_protocol,fuzz_chunk,all_fuzz"
+        description: "Fuzz targets: 'all' or comma list of fuzz_nbt,fuzz_trf_decode,fuzz_protocol,fuzz_chunk,fuzz_plugin,all_fuzz"
         required: false
         default: "all"
       target_groups:
@@ -89,7 +89,7 @@ jobs:
 
           ALL_SAN = ["none", "address", "undefined", "thread"]
           ALL_VER = ["26.3", "26.4"]
-          ALL_TGT = ["fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "all_fuzz"]
+          ALL_TGT = ["fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "fuzz_plugin", "all_fuzz"]
 
           def pick(raw, allowed, name):
               raw = (raw or "").strip()
@@ -309,7 +309,7 @@ jobs:
           echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
           for san in none address undefined thread; do
             case ",$LEG_SAN_LIST," in *",$san,"*) ;; *) continue;; esac
-            for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz; do
+            for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
               dir="corpus-$san/$t"
               [ -d "$dir" ] || continue
               count=$(find "$dir" -type f | wc -l)

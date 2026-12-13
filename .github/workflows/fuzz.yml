@@ -72,7 +72,7 @@ jobs:
       - name: Fuzz for 45 minutes
         run: |
           mkdir -p fuzz-artifacts corpus
-          targets=(fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz)
+          targets=(fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz)
           pids=()
 
           for t in "${targets[@]}"; do
@@ -114,7 +114,7 @@ jobs:
           echo "| Fuzzer Target | Corpus File Count | Total Corpus Size | Status / Last Stats |" >> "$GITHUB_STEP_SUMMARY"
           echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
 
-          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz; do
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
             if [ -d "corpus/$t" ]; then
               count=$(find "corpus/$t" -type f | wc -l)
               size=$(du -sh "corpus/$t" | cut -f1)

@@ -879,6 +879,9 @@ if(TERILA_BUILD_FUZZERS)
     target_link_libraries(fuzz_protocol PRIVATE simdjson::simdjson)
     terila_add_fuzzer(fuzz_chunk "tests/fuzz/fuzz_chunk.cpp")
 
+    terila_add_fuzzer(fuzz_plugin "tests/fuzz/fuzz_plugin.cpp")
+    target_link_libraries(fuzz_plugin PRIVATE simdjson::simdjson)
+
     # Every parser in one binary: the per-parser targets keep their corpora apart, and this
     # one runs all of them over the same input for a single watch over the whole surface.
     terila_add_fuzzer(all_fuzz
@@ -895,7 +898,7 @@ if(TERILA_BUILD_FUZZERS)
     # Build every fuzzer at once when the compile is the only thing being checked.
     add_custom_target(all_fuzz_targets
         COMMENT "Building every libFuzzer target"
-        DEPENDS fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz)
+        DEPENDS fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz)
 endif()
 
 # One binary over every suite: a single run covers the protocol, the world, NBT, the plugin
