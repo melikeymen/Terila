@@ -7,6 +7,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A region stops copying a chunk twice on the way to the disk and to the caller. A save
+  writes its eight byte prefix and the payload as two transfers instead of building one
+  record buffer, and it writes the index half once: the zero pass before it only doubled
+  the writes, because a slot is written whole and carries its own CRC. A load reuses one
+  buffer per thread instead of allocating the stored size on every read, and compaction
+  reads through the same buffer. `TERILA_BENCH=1 trf_tests --gtest_filter=TrfBench.*` on
+  this machine reports 25.0 us per 32 KiB save (26.2 before) and 11.7 us per sequential read
+  (17.6 before).
 - A region compresses its chunks with a match table it keeps instead of allocating and
   clearing one for every chunk, and it copies a long match eight bytes at a time. The
   encoder emits the same bytes as before; only the work it does to find them changes.

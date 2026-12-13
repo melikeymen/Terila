@@ -521,7 +521,11 @@ namespace terila::world::trf {
     std::expected<void, TrfError> TrfRegion::read_slot(const Slot& slot, std::uint32_t id,
         std::vector<std::byte>& out) const {
 
-        std::vector<std::byte> stored(slot.stored_size);
+        // One buffer per thread: a load allocates nothing once the largest column it has seen
+        // fits, and loads are serialized by the region lock anyway.
+        static thread_local std::vector<std::byte> staging;
+        auto& stored = staging;
+        stored.resize(slot.stored_size);
         if (auto read = file_.read_at(slot.record_offset, stored); !read) {
             return std::unexpected(read.error());
         }
@@ -705,13 +709,17 @@ namespace terila::world::trf {
             }
         }
 
-        std::vector<std::byte> record(stored_size);
-        store_u32(record.data(), static_cast<std::uint32_t>(payload.size()));
+        // The prefix and the payload go out as two writes instead of one copy of the whole
+        // record, which for a chunk is tens of kilobytes of memcpy per save.
+        std::array<std::byte, record_prefix_size> prefix{};
+        store_u32(prefix.data(), static_cast<std::uint32_t>(payload.size()));
         const std::uint32_t stored_crc = crc32c(stored);
-        store_u32(record.data() + 4, stored_crc);
-        std::memcpy(record.data() + record_prefix_size, stored.data(), stored.size());
+        store_u32(prefix.data() + 4, stored_crc);
 
-        if (auto written = file_.write_at(offset, record); !written) {
+        if (auto written = file_.write_at(offset, prefix); !written) {
+            return std::unexpected(written.error());
+        }
+        if (auto written = file_.write_at(offset + record_prefix_size, stored); !written) {
             return std::unexpected(written.error());
         }
 
@@ -729,17 +737,12 @@ namespace terila::world::trf {
         slot.raw_crc32c = codec == compression::stored ? stored_crc : crc32c(payload);
         slot.slot_generation = next_slot_generation(slots_[id][0], slots_[id][1]);
 
+        // The slot is written whole and carries its own CRC, so the zero pass that used to
+        // precede it only doubled the writes; a torn write fails its CRC either way.
         const int target = shadow_slot(id);
-        std::array<std::byte, slot_size> zero{};
-        if (auto written = file_.write_at(slot_offset_of(id, target), zero); !written) {
-            return std::unexpected(written.error());
-        }
-
         std::array<std::byte, slot_size> encoded{};
         slot.encode(encoded);
         if (auto written = file_.write_at(slot_offset_of(id, target), encoded); !written) {
-            // Clearing the slot is best effort; the caller keeps the original write error.
-            (void)file_.write_at(slot_offset_of(id, target), zero);
             return std::unexpected(written.error());
         }
 
@@ -827,16 +830,9 @@ namespace terila::world::trf {
         tombstone.slot_generation = next_slot_generation(slots_[id][0], slots_[id][1]);
 
         const int target = shadow_slot(id);
-        std::array<std::byte, slot_size> zero{};
-        if (auto written = file_.write_at(slot_offset_of(id, target), zero); !written) {
-            return std::unexpected(written.error());
-        }
-
         std::array<std::byte, slot_size> encoded{};
         tombstone.encode(encoded);
         if (auto written = file_.write_at(slot_offset_of(id, target), encoded); !written) {
-            // Clearing the slot is best effort; the caller keeps the original write error.
-            (void)file_.write_at(slot_offset_of(id, target), zero);
             return std::unexpected(written.error());
         }
 
@@ -952,7 +948,8 @@ namespace terila::world::trf {
                 continue;
             }
 
-            std::vector<std::byte> record(chosen->stored_size);
+            static thread_local std::vector<std::byte> record;
+            record.resize(chosen->stored_size);
             if (auto read = file_.read_at(chosen->record_offset, record); !read) {
                 return std::unexpected(read.error());
             }
