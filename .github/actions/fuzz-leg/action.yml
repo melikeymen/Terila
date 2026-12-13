@@ -97,12 +97,12 @@ runs:
             artifacts = f"fuzz-artifacts-{leg}-{tag}"
 
             if (san, ver) not in built:
-                print(f"--- configure+build {tag} ---", flush=True)
+                print(f"--- configure {tag} ---", flush=True)
                 cfg = subprocess.run([
                     "cmake", "-B", build, "-GNinja",
                     "-DCMAKE_C_COMPILER=clang",
                     "-DCMAKE_CXX_COMPILER=clang++",
-                    "-CMAKE_BUILD_TYPE=RelWithDebInfo",
+                    "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
                     "-DTERILA_BUILD_FUZZERS=ON",
                     f"-DTERILA_FUZZ_SANITIZER={san}",
                     f"-DTERILA_MC_TARGET={ver}",
@@ -111,16 +111,20 @@ runs:
                     print(cfg.stdout[-4000:] + cfg.stderr[-4000:])
                     rc = 1
                     continue
-                bld = subprocess.run(
-                    ["cmake", "--build", build, "--parallel", "2"],
-                    capture_output=True, text=True)
-                if bld.returncode != 0:
-                    print(bld.stdout[-4000:] + bld.stderr[-4000:])
-                    rc = 1
-                    continue
                 built[(san, ver)] = build
 
+            # Build only this item's fuzz targets — a bare `cmake --build`
+            # compiles the whole server for every leg.
             build_dir = built[(san, ver)]
+            print(f"--- build {tag}: {' '.join(targets)} ---", flush=True)
+            bld = subprocess.run(
+                ["cmake", "--build", build_dir, "--parallel", "4",
+                 "--target"] + targets,
+                capture_output=True, text=True)
+            if bld.returncode != 0:
+                print(bld.stdout[-4000:] + bld.stderr[-4000:])
+                rc = 1
+                continue
             os.makedirs(artifacts, exist_ok=True)
             pids = []
             logs = []
@@ -276,6 +280,32 @@ runs:
         path: fuzz-stats/
         if-no-files-found: ignore
         retention-days: 30
+
+    # The fuzz binaries this leg built, named <san>-<ver>_<target>, so a
+    # crash can be replayed locally without rebuilding.
+    - name: Collect built fuzz binaries
+      if: always()
+      shell: bash
+      run: |
+        mkdir -p fuzz-bins
+        for d in build-fuzz-*/; do
+          tag="${d%/}"
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
+            if [ -f "$d/$t" ]; then
+              cp "$d/$t" "fuzz-bins/${tag#build-fuzz-}_$t"
+            fi
+          done
+        done
+        ls -la fuzz-bins/ || true
+
+    - name: Upload fuzz binaries
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-bins-${{ inputs.leg_name }}-${{ github.run_id }}
+        path: fuzz-bins/
+        if-no-files-found: ignore
+        retention-days: 14
 
     - name: Save corpus (none)
       if: ${{ always() && contains(inputs.san_list, 'none') }}
