@@ -800,6 +800,8 @@ namespace terila::world::worldgen {
         static constexpr int kWayBelow = -1000000;
         // The nether's own fluid level: below it the rock holds lava, above it nothing.
         static constexpr int kNetherLavaLevel = 32;
+        // The height under which the overworld sea is lava instead of water.
+        static constexpr int kLavaLevel = -54;
         // How far below the preliminary surface the material chain still paints blocks.
         static constexpr int kSurfaceWindow = 8;
         // The stone to deepslate fade runs from y=1 to y=7; above it the deep filler is stone
@@ -952,8 +954,11 @@ namespace terila::world::worldgen {
             const FluidStatus bubble = kind_ == DimensionKind::Nether
                 ? FluidStatus{ kNetherLavaLevel, Substance::Lava }
                 : FluidStatus{ sea_level_, Substance::Water };
+            const int lava_level = kind_ == DimensionKind::Nether
+                ? std::numeric_limits<int>::min()
+                : kLavaLevel;
             slot.aquifer.init(&settings_.density(), settings_.aquifers(), seed_, cache_slots_,
-                min_y_, world_top_ - 1, bubble);
+                min_y_, world_top_ - 1, bubble, lava_level);
             slot.aquifer.begin_chunk(cx * 16, cz * 16);
             // Columns of this chunk computed before its field existed carry heights from the
             // bare noise, which can sit a block away from the interpolated field the fill
@@ -1582,6 +1587,9 @@ namespace terila::world::worldgen {
             }
             if (kind_ == DimensionKind::Nether) {
                 return y < kNetherLavaLevel ? Substance::Lava : Substance::Air;
+            }
+            if (y < kLavaLevel) {
+                return Substance::Lava;
             }
             return y < sea_level_ ? Substance::Water : Substance::Air;
         }

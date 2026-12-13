@@ -55,13 +55,19 @@ namespace terila::world::worldgen {
         // A level no block ever reaches, used for "this cell holds nothing".
         static constexpr int kWayBelow = -1000000;
 
+        // `bubble` is the fluid the open sky above the surface holds, and `lava_level` the
+        // height under which the dimension pours lava instead: the game chooses between two
+        // fluids by height, not one. A level far below the world turns the second one off,
+        // which is what a dimension whose sea already is lava needs.
         void init(const DensityGraph* graph, const AquiferFunctions& functions,
-            std::uint32_t seed, int cache_slots, int min_y, int max_y, FluidStatus bubble) {
+            std::uint32_t seed, int cache_slots, int min_y, int max_y, FluidStatus bubble,
+            int lava_level) {
             graph_ = graph;
             functions_ = functions;
             min_y_ = min_y;
             max_y_ = max_y;
             bubble_ = bubble;
+            lava_level_ = lava_level;
             factory_ = RandomSource::from_seed(seed).fork_positional();
             context_.reset(cache_slots);
             ready_ = graph_ != nullptr && functions_.ready();
@@ -111,12 +117,12 @@ namespace terila::world::worldgen {
             // A preset without an aquifer config (or a chunk that never began) keeps the plain
             // sea: everything under the dimension's fluid level is that fluid.
             if (!ready_) {
-                return bubble_.at(y);
+                return default_at(y);
             }
             if (y > skip_above_) {
-                return bubble_.at(y);
+                return default_at(y);
             }
-            if (bubble_.at(y) == Substance::Lava) {
+            if (default_at(y) == Substance::Lava) {
                 return Substance::Lava;
             }
 
@@ -162,7 +168,7 @@ namespace terila::world::worldgen {
                 return first_at;
             }
             // Water sitting on top of a lava sea stays water; the two never merge.
-            if (first_at == Substance::Water && bubble_.at(y - 1) == Substance::Lava) {
+            if (first_at == Substance::Water && default_at(y - 1) == Substance::Lava) {
                 return first_at;
             }
 
@@ -185,6 +191,15 @@ namespace terila::world::worldgen {
         }
 
     private:
+        // The fluid an open block of this height holds when no body reaches it.
+        Substance default_at(int y) const {
+            return y < lava_level_ ? Substance::Lava : bubble_.at(y);
+        }
+
+        FluidStatus default_body(int y) const {
+            return y < lava_level_ ? FluidStatus{ lava_level_, Substance::Lava } : bubble_;
+        }
+
         struct Point {
             int x = 0;
             int y = 0;
@@ -312,17 +327,17 @@ namespace terila::world::worldgen {
                 const int adjusted = surface + kSurfaceAdjust;
                 const bool centre = kSurfaceOffsets[index][0] == 0 && kSurfaceOffsets[index][1] == 0;
                 if (centre && bottom > adjusted) {
-                    return bubble_;
+                    return default_body(y);
                 }
                 const bool reaches = top > adjusted;
                 if (reaches || centre) {
-                    const Substance above_surface = bubble_.at(adjusted);
+                    const Substance above_surface = default_at(adjusted);
                     if (above_surface != Substance::Air) {
                         if (centre) {
                             centre_under_fluid = true;
                         }
                         if (reaches) {
-                            return bubble_;
+                            return default_body(y);
                         }
                     }
                 }
@@ -350,7 +365,7 @@ namespace terila::world::worldgen {
             const double full_edge = map(near_surface, 1.0, 0.0, -0.3, 0.8);
             const double part_edge = map(near_surface, 1.0, 0.0, -0.8, 0.4);
             if (wet - full_edge > 0.0) {
-                return bubble_.level;
+                return default_body(y).level;
             }
             if (wet - part_edge > 0.0) {
                 return spread_level(x, y, z, lowest_surface);
@@ -372,7 +387,7 @@ namespace terila::world::worldgen {
 
         // A body far below the sea is lava when the lava noise leans far enough either way.
         Substance body_type(int x, int y, int z, int level) {
-            Substance type = bubble_.type;
+            Substance type = default_body(y).type;
             if (level <= -10 && level != kWayBelow && type != Substance::Lava) {
                 const int band_x = x >= 0 ? x / 64 : -((-x + 63) / 64);
                 const int band_y = y >= 0 ? y / 40 : -((-y + 39) / 40);
@@ -397,6 +412,7 @@ namespace terila::world::worldgen {
         EvalContext context_;
         PositionalFactory factory_;
         FluidStatus bubble_;
+        int lava_level_ = std::numeric_limits<int>::min();
         int min_y_ = -64;
         int max_y_ = 320;
         bool ready_ = false;

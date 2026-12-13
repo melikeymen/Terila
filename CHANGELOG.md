@@ -7,6 +7,24 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The overworld has a lava sea under the water one. The game picks the default fluid by
+  height, lava under y = -54 and the dimension's own fluid above it, and a block the density
+  leaves open takes that fluid. The aquifer carried a single sea level, so every open block
+  deep in the world stayed rock or air where the game pours lava. `Aquifer::init()` takes the
+  lava height next to the sea status; the nether passes a height under the world, because its
+  sea already is lava. `matter_at()` answers the same way for a chunk it did not generate.
+- Ores come only from the placed features the data names. The deep filler also kept a
+  second, invented vein layer: a hash per 8x8x8 cell that painted coal, copper, iron, gold,
+  redstone, lapis and diamond on its own. The ore features already write those veins, and
+  the invented layer put roughly twice the game's ore into the same rock (copper 944 against
+  392 blocks over nine compared chunks, coal 689 against 360). Removing it leaves the counts
+  within a few percent (copper 404, coal 376, iron 474 against 392, 360 and 438) and also
+  fixes the deepslate iron ore the layer used to hide, which the placement pass now fills in.
+- Measured against a real 26.4 server on seed 12345, nine chunks: 32,702 mismatched blocks
+  before, 30,926 after. `all_tests` passes 666 tests; `PopulationTest.RealTerrainIsSpawned`
+  `InItsOwnLight` still fails on this branch for the input-directory reason fixed on
+  `feat/worldgen-parity`.
+
 - A powered observer now strongly powers the block behind it, as the game does:
   `ObserverBlock.getDirectSignal` hands the pulse to that block, so dust standing on
   it and a mechanism touching it both answer. The observer's output cell is also woken
