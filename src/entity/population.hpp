@@ -275,7 +275,9 @@ namespace terila::entity {
             if (biome < 0 || biome >= static_cast<int>(kBiomeCount)) {
                 return nullptr;
             }
-            if (!biome_lists_ready_) {
+            // The lists are fixed once the catalog is read; a lookup made before the game data
+            // was mounted answers nothing and must not be kept.
+            if (!biome_lists_ready_ && !data::biome_spawns().empty()) {
                 for (std::size_t i = 0; i < kBiomeCount; ++i) {
                     biome_lists_[i] =
                         data::find_biome_spawns(world::terrain::kBiomeNames[i]);
