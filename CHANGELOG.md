@@ -7,6 +7,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A region compresses its chunks with a match table it keeps instead of allocating and
+  clearing one for every chunk, and it copies a long match eight bytes at a time. The
+  encoder emits the same bytes as before; only the work it does to find them changes.
+- The persist writer answers its per-tick `pending()` check with one atomic read while the
+  sequence is already on disk, instead of taking the queue lock and scanning up to 512
+  entries, and `completed()` no longer locks at all.
+
 - The overworld has a lava sea under the water one. The game picks the default fluid by
   height, lava under y = -54 and the dimension's own fluid above it, and a block the density
   leaves open takes that fluid. The aquifer carried a single sea level, so every open block
@@ -76,6 +83,34 @@ All notable changes to Terila, newest first. Format follows
   that took a parsed document, and `BiomeParametersTest` passes the dumped table.
 
 ### Fixed
+
+- A region file whose header no longer decodes keeps its chunk index. The rebuild from a
+  valid footer returned before the index was read, so the counter rebuild saw an empty
+  region and wrote `chunk_count = 0` and `data_end = data_start` over a file that still held
+  every column: the next open answered "absent" for all of them and the bytes were orphaned.
+  The rebuilt header now falls through to the index with the sealed checks skipped. A test
+  tears the header magic of a saved region and reads its two columns back.
+- `load_chunk()` falls back to the older index half when the newer one points at bytes that
+  no longer match their CRC. A power cut between the record and its slot used to fail the
+  chunk as `CrcMismatch` even when the previous generation was intact; an I/O error or a
+  damaged codec still reports the failure, and a tombstone still wins over the old copy.
+- `compact()` sizes the copy with the eight-byte padding it writes. The old sum added the
+  record sizes alone, so a region close to a grow-quantum boundary could place the footer
+  over the tail of its last record; a region that cannot fit under the 4 GiB cap now reports
+  `TooLarge` instead of writing past the last record.
+- A torn index pair is rebuilt by dropping the younger generation of an overlap, the record
+  a crashed append left unfinished, instead of both. Equal generations still drop both,
+  because nothing in the file tells them apart.
+- The `read_only` header flag is honoured. `save_chunk()`, `delete_chunk()`, `compact()` and
+  `seal()` answer `ReadOnly`, and `flush()` writes nothing, instead of appending to a region
+  the file itself marks as finished.
+- Reading a chunk that was never written no longer creates its region. `load_chunk()` and
+  `delete_chunk()` opened the region with `create = true`, so probing an untouched area
+  built a four megabyte file and flushed its directory before answering "absent".
+- Two workers asking for the same new region open it once. The cache released its lock
+  before `TrfRegion::open()`, so both opened the same file and the second lost the exclusive
+  lock with `TrfErrorCode::Locked`; the store now lets one thread open a key and the others
+  wait for it.
 
 - The surface rules test the biome the game data names, not the entry of this build's
   smaller biome table. A column now carries the registry id of its climate biome, and a

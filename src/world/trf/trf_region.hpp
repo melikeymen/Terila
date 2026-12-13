@@ -99,7 +99,11 @@ namespace terila::world::trf {
         std::expected<void, TrfError> unseal();
 
         std::optional<Slot> winner(std::uint32_t id) const noexcept;
+        int winner_slot(std::uint32_t id) const noexcept;
         int shadow_slot(std::uint32_t id) const noexcept;
+
+        std::expected<void, TrfError> read_slot(const Slot& slot, std::uint32_t id,
+            std::vector<std::byte>& out) const;
 
         std::expected<void, TrfError> append_record(std::uint32_t id, std::span<const std::byte> payload,
             std::uint8_t flags);

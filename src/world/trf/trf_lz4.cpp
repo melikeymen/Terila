@@ -1,7 +1,9 @@
 #include "world/trf/trf_lz4.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
+#include <vector>
 
 namespace terila::world::trf {
 
@@ -37,7 +39,22 @@ namespace terila::world::trf {
         std::vector<std::byte> out;
         out.reserve(size);
 
-        std::vector<std::uint32_t> table(kHashSize, kEmpty);
+        // The match table is the largest allocation of a compress. It is kept per thread and
+        // reused across calls: every stored position is offset by a base that only grows, so
+        // an entry below the current base is from an earlier call and counts as empty.
+        struct MatchTable {
+            std::vector<std::uint32_t> slots = std::vector<std::uint32_t>(kHashSize, kEmpty);
+            std::uint32_t base = 0;
+        };
+        static thread_local MatchTable match_table;
+
+        if (match_table.base > 0xFFFFFFFFu - static_cast<std::uint32_t>(size)) {
+            std::fill(match_table.slots.begin(), match_table.slots.end(), kEmpty);
+            match_table.base = 0;
+        }
+        const std::uint32_t base = match_table.base;
+        match_table.base = base + static_cast<std::uint32_t>(size);
+        auto& table = match_table.slots;
 
         const auto emit_length = [&out](std::size_t length) {
             while (length >= 255) {
@@ -72,16 +89,34 @@ namespace terila::world::trf {
         while (pos + 4 <= match_limit) {
             const std::uint32_t value = load_u32(input, pos);
             const std::uint32_t slot = hash4(value);
-            const std::uint32_t candidate = table[slot];
-            table[slot] = static_cast<std::uint32_t>(pos);
+            const std::uint32_t stored = table[slot];
+            table[slot] = static_cast<std::uint32_t>(pos) + base;
 
-            if (candidate == kEmpty || pos - candidate > kMaxOffset ||
+            if (stored < base) {
+                ++pos;
+                continue;
+            }
+            const std::size_t candidate = stored - base;
+            if (candidate >= pos || pos - candidate > kMaxOffset ||
                 load_u32(input, candidate) != value) {
                 ++pos;
                 continue;
             }
 
             std::size_t match = 4;
+            // Eight bytes at a time: a long run of equal bytes is the common case here.
+            while (pos + match + 8 <= match_limit) {
+                std::uint64_t here = 0;
+                std::uint64_t there = 0;
+                std::memcpy(&here, input.data() + pos + match, sizeof here);
+                std::memcpy(&there, input.data() + candidate + match, sizeof there);
+                const std::uint64_t difference = here ^ there;
+                if (difference != 0) {
+                    match += static_cast<std::size_t>(std::countr_zero(difference)) / 8;
+                    break;
+                }
+                match += 8;
+            }
             while (pos + match < match_limit && input[candidate + match] == input[pos + match]) {
                 ++match;
             }
@@ -165,10 +200,17 @@ namespace terila::world::trf {
             if (match_len > output.size() - written) {
                 return std::unexpected(corrupt("match run leaves the block"));
             }
-            // Overlapping copies are how LZ4 encodes repeats, so this is byte by byte.
+            // A match that reaches further back than its own length never overlaps, so it
+            // copies whole words; a shorter offset repeats the bytes it just wrote.
             std::byte* destination = output.data() + written;
             const std::byte* source = destination - offset;
-            for (std::size_t i = 0; i < match_len; ++i) {
+            std::size_t i = 0;
+            if (offset >= 8) {
+                for (; i + 8 <= match_len; i += 8) {
+                    std::memcpy(destination + i, source + i, 8);
+                }
+            }
+            for (; i < match_len; ++i) {
                 destination[i] = source[i];
             }
             written += match_len;

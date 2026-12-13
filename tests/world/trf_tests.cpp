@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <thread>
 #include <string>
@@ -477,6 +478,98 @@ TEST(TrfRegionTest, CompactReclaimsDeadBytesAndKeepsTheLatestPayload) {
     ASSERT_TRUE(result.has_value());
     EXPECT_TRUE(result->present);
     EXPECT_EQ(loaded, payload_bytes(1024, 49));
+}
+
+// The index is not part of a torn header, so a file whose header no longer decodes must still
+// find its columns behind the valid footer; repairing the header must keep the count.
+TEST(TrfRegionTest, ARecoveredHeaderKeepsTheIndex) {
+    TempDir dir;
+    const auto path = dir.path() / "r.0.0.trf";
+    const auto first = payload_bytes(700, 4);
+    const auto second = payload_bytes(900, 5);
+
+    {
+        auto opened = trf::TrfRegion::open(path, region_options());
+        ASSERT_TRUE(opened.has_value());
+        auto& region = **opened;
+        ASSERT_TRUE(region.save_chunk(1, 1, as_span(first),
+            trf::chunk_flags(true, true, false)).has_value());
+        ASSERT_TRUE(region.save_chunk(2, 3, as_span(second),
+            trf::chunk_flags(false, true, false)).has_value());
+        region.close();
+    }
+
+    {
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(file.is_open());
+        const std::array<char, 8> torn{};
+        file.seekp(0);
+        file.write(torn.data(), static_cast<std::streamsize>(torn.size()));
+        ASSERT_TRUE(file.good());
+    }
+
+    auto reopened = trf::TrfRegion::open(path, region_options());
+    ASSERT_TRUE(reopened.has_value()) << trf::to_string(reopened.error().code);
+    auto& region = **reopened;
+    EXPECT_EQ(region.header().chunk_count, 2u);
+
+    std::vector<std::byte> loaded;
+    ASSERT_TRUE(region.load_chunk(1, 1, loaded).has_value());
+    EXPECT_EQ(loaded, first);
+    ASSERT_TRUE(region.load_chunk(2, 3, loaded).has_value());
+    EXPECT_EQ(loaded, second);
+}
+
+// A power cut can leave the newer index half pointing at bytes that no longer match, while
+// the older generation in the other half still holds the column.
+TEST(TrfRegionTest, ADamagedNewerSlotFallsBackToTheOlderGeneration) {
+    TempDir dir;
+    const auto path = dir.path() / "r.0.0.trf";
+    const auto older = payload_bytes(600, 1);
+    const auto newer = payload_bytes(600, 2);
+
+    {
+        auto opened = trf::TrfRegion::open(path, region_options());
+        ASSERT_TRUE(opened.has_value());
+        auto& region = **opened;
+        ASSERT_TRUE(region.save_chunk(6, 7, as_span(older),
+            trf::chunk_flags(false, true, false)).has_value());
+        ASSERT_TRUE(region.save_chunk(6, 7, as_span(newer),
+            trf::chunk_flags(false, true, false)).has_value());
+        region.close();
+    }
+
+    const std::uint32_t id = trf::chunk_id(6, 7);
+    {
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(file.is_open());
+
+        std::array<std::byte, trf::index_entry_size> entry{};
+        file.seekg(static_cast<std::streamoff>(trf::header_size) +
+            static_cast<std::streamoff>(id) * static_cast<std::streamoff>(trf::index_entry_size));
+        file.read(reinterpret_cast<char*>(entry.data()),
+            static_cast<std::streamsize>(entry.size()));
+        ASSERT_TRUE(file.good());
+
+        const auto winner = trf::read_index_entry(entry);
+        ASSERT_TRUE(winner.has_value());
+        const auto damage_size = std::min<std::size_t>(64,
+            static_cast<std::size_t>(winner->stored_size) - trf::record_prefix_size);
+        const std::array<char, 64> damage{};
+        file.seekp(static_cast<std::streamoff>(winner->record_offset) +
+            static_cast<std::streamoff>(trf::record_prefix_size));
+        file.write(damage.data(), static_cast<std::streamsize>(damage_size));
+        ASSERT_TRUE(file.good());
+    }
+
+    auto reopened = trf::TrfRegion::open(path, region_options());
+    ASSERT_TRUE(reopened.has_value()) << trf::to_string(reopened.error().code);
+
+    std::vector<std::byte> loaded;
+    const auto result = (**reopened).load_chunk(6, 7, loaded);
+    ASSERT_TRUE(result.has_value()) << trf::to_string(result.error().code);
+    EXPECT_TRUE(result->present);
+    EXPECT_EQ(loaded, older);
 }
 
 TEST(TrfRegionTest, HoldsEveryChunkInItsIndex) {

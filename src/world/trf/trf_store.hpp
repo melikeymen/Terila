@@ -5,12 +5,15 @@
 #include "world/trf/trf_region.hpp"
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
-#include <optional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace terila::world::trf {
@@ -70,7 +73,11 @@ namespace terila::world::trf {
         std::filesystem::path directory_;
         WorldIdentity identity_;
         mutable std::mutex cache_mutex_;
+        std::condition_variable open_cv_;
         std::unordered_map<std::uint64_t, CachedRegion> regions_;
+        // Keys a thread is opening right now. A second viewer waits for the first instead of
+        // opening the same file, because two handles would fight over the exclusive lock.
+        std::unordered_set<std::uint64_t> opening_;
         std::uint64_t access_clock_ = 0;
     };
 

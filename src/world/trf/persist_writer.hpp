@@ -5,6 +5,7 @@
 // work in front of everybody else's packets. One writer thread keeps the order the io thread
 // produced, so the newest copy of a column is always the one that lands last.
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -75,7 +76,9 @@ namespace terila::world::trf {
         std::condition_variable done_;
         std::deque<Entry> queue_;
         std::uint64_t next_sequence_ = 1;
-        std::uint64_t completed_ = 0;
+        // Read without the lock on the io thread's per-tick pending() check, so the common
+        // case costs one atomic load instead of taking the queue lock every tick.
+        mutable std::atomic<std::uint64_t> completed_{ 0 };
         std::size_t dropped_ = 0;
         bool stopping_ = false;
         std::thread worker_;

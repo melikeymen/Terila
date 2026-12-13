@@ -46,11 +46,15 @@ namespace terila::world::trf {
     }
 
     std::uint64_t PersistWriter::completed() const noexcept {
-        std::lock_guard lock(mutex_);
-        return completed_;
+        return completed_.load(std::memory_order_acquire);
     }
 
     bool PersistWriter::pending(std::uint64_t sequence) const {
+        // The queue is FIFO and completed_ only grows, so anything at or below it already
+        // reached the disk and the scan cannot change that answer.
+        if (sequence <= completed_.load(std::memory_order_acquire)) {
+            return false;
+        }
         std::lock_guard lock(mutex_);
         return std::any_of(queue_.begin(), queue_.end(),
             [sequence](const Entry& entry) { return entry.sequence == sequence; });
@@ -72,7 +76,9 @@ namespace terila::world::trf {
         if (target == 0) {
             return;
         }
-        done_.wait(lock, [this, target] { return completed_ >= target || stopping_; });
+        done_.wait(lock, [this, target] {
+            return completed_.load(std::memory_order_acquire) >= target || stopping_;
+        });
     }
 
     void PersistWriter::stop() {
@@ -114,8 +120,8 @@ namespace terila::world::trf {
                 if (written != queue_.end()) {
                     queue_.erase(written);
                 }
-                if (entry.sequence > completed_) {
-                    completed_ = entry.sequence;
+                if (entry.sequence > completed_.load(std::memory_order_relaxed)) {
+                    completed_.store(entry.sequence, std::memory_order_release);
                 }
             }
             done_.notify_all();

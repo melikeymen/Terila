@@ -181,13 +181,20 @@ namespace terila::world::trf {
         const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(rx)) << 32) |
             static_cast<std::uint32_t>(rz);
 
-        
         {
-            std::lock_guard<std::mutex> lock(cache_mutex_);
-            const auto found = regions_.find(key);
-            if (found != regions_.end()) {
-                found->second.last_used = ++access_clock_;
-                return found->second.region;  // shared_ptr copy
+            std::unique_lock<std::mutex> lock(cache_mutex_);
+            for (;;) {
+                const auto found = regions_.find(key);
+                if (found != regions_.end()) {
+                    found->second.last_used = ++access_clock_;
+                    return found->second.region;
+                }
+                if (opening_.insert(key).second) {
+                    break;
+                }
+                // Another thread is opening this region; waiting here is what keeps the
+                // second open from losing the exclusive lock with TrfErrorCode::Locked.
+                open_cv_.wait(lock);
             }
         }
 
@@ -204,38 +211,47 @@ namespace terila::world::trf {
 
         auto opened = TrfRegion::open(region_path(rx, rz), options);
         if (!opened) {
+            {
+                std::lock_guard<std::mutex> lock(cache_mutex_);
+                opening_.erase(key);
+            }
+            open_cv_.notify_all();
             return std::unexpected(opened.error());
         }
         std::shared_ptr<TrfRegion> region = std::move(*opened);
 
-        std::lock_guard<std::mutex> lock(cache_mutex_);
-        const auto existing = regions_.find(key);
-        if (existing != regions_.end()) {
-            existing->second.last_used = ++access_clock_;
-            return existing->second.region;
-        }
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex_);
+            opening_.erase(key);
 
-        if (regions_.size() >= max_open_regions) {
-            auto oldest = regions_.end();
-            for (auto it = regions_.begin(); it != regions_.end(); ++it) {
-                if (oldest == regions_.end() || it->second.last_used < oldest->second.last_used) {
-                    oldest = it;
+            if (regions_.size() >= max_open_regions) {
+                auto oldest = regions_.end();
+                for (auto it = regions_.begin(); it != regions_.end(); ++it) {
+                    if (oldest == regions_.end() || it->second.last_used < oldest->second.last_used) {
+                        oldest = it;
+                    }
                 }
+                regions_.erase(oldest);
             }
-            regions_.erase(oldest);
-        }
 
-        auto& cached = regions_[key];
-        cached.region = region;
-        cached.last_used = ++access_clock_;
+            auto& cached = regions_[key];
+            cached.region = region;
+            cached.last_used = ++access_clock_;
+        }
+        open_cv_.notify_all();
         return region;
     }
 
     std::expected<LoadResult, TrfError> ChunkStore::load_chunk(std::int32_t cx, std::int32_t cz,
         std::vector<std::byte>& out) {
 
-        auto region = region_for(cx, cz);
+        // Reading a region that was never written must not create it: a four megabyte file
+        // and its directory flush for every absent chunk is most of an exploration tick.
+        auto region = region_for(cx, cz, false);
         if (!region) {
+            if (region.error().code == TrfErrorCode::NotFound) {
+                return LoadResult{};
+            }
             return std::unexpected(region.error());
         }
         return (*region)->load_chunk(cx, cz, out);
@@ -265,8 +281,11 @@ namespace terila::world::trf {
     }
 
     std::expected<bool, TrfError> ChunkStore::delete_chunk(std::int32_t cx, std::int32_t cz) {
-        auto region = region_for(cx, cz);
+        auto region = region_for(cx, cz, false);
         if (!region) {
+            if (region.error().code == TrfErrorCode::NotFound) {
+                return false;
+            }
             return std::unexpected(region.error());
         }
         return (*region)->delete_chunk(cx, cz);
