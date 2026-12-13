@@ -860,7 +860,21 @@ namespace terila::world::trf {
         }
 
         header_dirty_ = true;
-        return file_.flush_stream();
+        if (auto flushed = file_.flush_stream(); !flushed) {
+            return std::unexpected(flushed.error());
+        }
+        reclaim_dead_space();
+        return {};
+    }
+
+    void TrfRegion::reclaim_dead_space() {
+        if (file_size_ < compact_min_file_size ||
+            static_cast<std::uint64_t>(header_.dead_bytes) <= file_size_ / 2) {
+            return;
+        }
+        // The save that reached this point is already on disk, and a failed rewrite leaves the
+        // file as it was, so the caller is not told; the next save tries again.
+        (void)compact_locked();
     }
 
     std::expected<void, TrfError> TrfRegion::save_chunk(std::int32_t cx, std::int32_t cz,
@@ -950,6 +964,7 @@ namespace terila::world::trf {
         if (auto flushed = file_.flush_stream(); !flushed) {
             return std::unexpected(flushed.error());
         }
+        reclaim_dead_space();
         return true;
     }
 
