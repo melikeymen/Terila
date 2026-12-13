@@ -27,8 +27,6 @@
 name: fuzz-deep
 
 on:
-  schedule:
-    - cron: "0 5 * * 0"    # weekly, Sunday 05:00 UTC
   workflow_dispatch:
     inputs:
       runners:
