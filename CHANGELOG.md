@@ -99,6 +99,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A region reclaims its dead space before it reaches the 4 GiB cap. Compaction used to run
+  only when a record no longer fit, so a column rewritten many times carried every older
+  copy until the file hit the cap, which is when the rewrite is largest and the wait
+  longest. A save or a delete now rewrites the file once it is at least 32 MiB and more
+  than half of it is dead, and the rewrite keeps the region near its live size. The copy is
+  best effort: the record that triggered it is already on disk, so a failed rewrite leaves
+  the file untouched and the next save tries again. A test rewrites one column with random
+  payloads until the file passes the threshold and checks that the file shrank, that it
+  holds less than half dead bytes and that the newest payload still reads back.
 - `compact()` never leaves a region without a file handle. The swap closed the old handle
   and then reopened the renamed file, so a failed replace, a failed reopen or a file the
   swap did not actually write left every later save answering an I/O error. The reopen is

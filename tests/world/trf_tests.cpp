@@ -492,6 +492,43 @@ TEST(TrfRegionTest, CompactReclaimsDeadBytesAndKeepsTheLatestPayload) {
     EXPECT_EQ(loaded, next);
 }
 
+// A column rewritten many times used to keep every older copy until the 4 GiB cap forced one
+// large rewrite; a region now reclaims that space as soon as it is mostly dead.
+TEST(TrfRegionTest, RewritesAFileThatIsMostlyDead) {
+    TempDir dir;
+    const auto path = dir.path() / "r.0.0.trf";
+    auto opened = trf::TrfRegion::open(path, region_options());
+    ASSERT_TRUE(opened.has_value());
+    auto& region = **opened;
+
+    // Incompressible bytes, so every save really takes its size out of the file.
+    std::mt19937 random(42);
+    std::vector<std::byte> payload(2 * 1024 * 1024);
+    for (auto& byte : payload) {
+        byte = static_cast<std::byte>(random() & 0xFFu);
+    }
+
+    for (int i = 0; i < 24; ++i) {
+        payload[0] = static_cast<std::byte>(i);
+        ASSERT_TRUE(region.save_chunk(0, 0, as_span(payload),
+            trf::chunk_flags(false, true, false)).has_value());
+    }
+
+    // Twenty-four copies of two megabytes would leave a file of 64 MiB that only grew, and
+    // every rewrite of the region bumps its generation.
+    const auto final_size = fs::file_size(path);
+    ASSERT_GT(final_size, 0u);
+    EXPECT_LT(final_size, 64u * 1024 * 1024);
+    EXPECT_GT(region.header().generation, 0u);
+    EXPECT_LE(static_cast<std::uint64_t>(region.header().dead_bytes), final_size / 2);
+
+    std::vector<std::byte> loaded;
+    const auto result = region.load_chunk(0, 0, loaded);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_TRUE(result->present);
+    EXPECT_EQ(loaded, payload);
+}
+
 // The index is not part of a torn header, so a file whose header no longer decodes must still
 // find its columns behind the valid footer; repairing the header must keep the count.
 TEST(TrfRegionTest, ARecoveredHeaderKeepsTheIndex) {

@@ -37,6 +37,11 @@ namespace terila::world::trf {
     inline constexpr std::uint64_t region_grow_quantum = 1024 * 1024;
     inline constexpr std::size_t data_align = 8;
 
+    // A region grows until the 4 GiB cap, and a rewritten column leaves its older record
+    // behind as dead bytes. Rewriting the file once it is mostly dead keeps it near its live
+    // size instead of carrying the waste to the cap; small files are not worth the copy.
+    inline constexpr std::uint64_t compact_min_file_size = 32ull * 1024 * 1024;
+
     inline constexpr std::size_t slot_crc_offset = 0x1C;
     inline constexpr std::size_t slot_crc_coverage = slot_crc_offset;
     inline constexpr std::size_t slot_payload_offset = 0x20;

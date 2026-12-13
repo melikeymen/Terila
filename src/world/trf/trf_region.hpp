@@ -123,6 +123,10 @@ namespace terila::world::trf {
         // (§16 step 1 forbids re-locking the same mutex).
         std::expected<void, TrfError> compact_locked();
 
+        // Rewrites a region that is mostly dead space once it is large enough for the copy
+        // to pay off. Called after a save or a delete, best effort.
+        void reclaim_dead_space();
+
         std::vector<std::byte> build_index_bytes() const;
 
         std::filesystem::path path_;
