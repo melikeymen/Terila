@@ -1,6 +1,8 @@
-﻿# Runs the libFuzzer targets for an hour every night. The fuzzers are built with
-# ASan on clang, which is the only toolchain here that carries -fsanitize=fuzzer;
-# the release and debug presets stay untouched, so this job's cost is one extra
+﻿# Runs the libFuzzer targets for 45 minutes every night, once per sanitizer:
+# none, ASan, UBSan and TSan each get their own runner so a nightly wave costs
+# four parallel jobs instead of one serial pass. The fuzzers are built with
+# clang, which is the only toolchain here that carries -fsanitize=fuzzer; the
+# release and debug presets stay untouched, so this job's cost is one extra
 # configure on a runner that would otherwise sit idle.
 #
 # A crash lands in fuzz-artifacts/ and opens an issue; the reproducer is then
@@ -23,21 +25,33 @@ concurrency:
 
 jobs:
   fuzz:
+    name: ${{ matrix.sanitizer }}
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [none, address, undefined, thread]
+
+    env:
+      SANITIZER: ${{ matrix.sanitizer }}
 
     steps:
       - uses: actions/checkout@v4
 
       # The corpus is what makes night N+1 deeper than night N: each run saves
-      # what it learned and the next one starts from it. libFuzzer keeps the
-      # corpus small on its own, so the cache stays modest.
+      # what it learned and the next one starts from it. Each sanitizer keeps
+      # its own corpus — a UBSan run and an ASan run explore the same inputs
+      # differently, and sharing one cache would make them overwrite each
+      # other. libFuzzer keeps the corpus small on its own, so the cache
+      # stays modest.
       - name: Restore corpus
         uses: actions/cache@v4
         with:
           path: corpus
-          key: fuzz-corpus-${{ github.run_id }}
-          restore-keys: fuzz-corpus-
+          key: fuzz-corpus-${{ matrix.sanitizer }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.sanitizer }}-
 
       - name: Configure fuzz build
         run: >
@@ -46,7 +60,7 @@ jobs:
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DTERILA_BUILD_FUZZERS=ON
-          -DTERILA_FUZZ_SANITIZER=address
+          -DTERILA_FUZZ_SANITIZER=${{ matrix.sanitizer }}
           -S .
 
       # Same width as the build job: the headers are heavy enough that a
@@ -63,18 +77,18 @@ jobs:
 
           for t in "${targets[@]}"; do
             mkdir -p "corpus/$t" "fuzz-artifacts/$t"
-            
+
             stdbuf -oL ./build-fuzz/"$t" "corpus/$t" \
               -artifact_prefix="fuzz-artifacts/$t/" \
               -max_total_time=2700 -print_final_stats=1 \
               > "fuzz-artifacts/$t.log" 2>&1 &
-            
+
             pids+=($!)
             echo "Started fuzzer $t with PID ${pids[-1]}"
           done
 
           echo "All fuzzers started. Streaming logs or waiting for completion..."
-          
+
           rc=0
           for i in "${!targets[@]}"; do
             t="${targets[$i]}"
@@ -84,7 +98,7 @@ jobs:
               echo "::error::Fuzzer $t exited with non-zero status code."
               rc=1
             fi
-            
+
             echo "=== Final Log for $t ==="
             tail -n 20 "fuzz-artifacts/$t.log" || true
           done
@@ -95,11 +109,11 @@ jobs:
       - name: Generate Fuzz Summary Report
         if: always()
         run: |
-          echo "## Nightly Fuzzing Execution Report" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Nightly Fuzzing Execution Report (${SANITIZER})" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "| Fuzzer Target | Corpus File Count | Total Corpus Size | Status / Last Stats |" >> "$GITHUB_STEP_SUMMARY"
           echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
-          
+
           for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk all_fuzz; do
             if [ -d "corpus/$t" ]; then
               count=$(find "corpus/$t" -type f | wc -l)
@@ -108,17 +122,17 @@ jobs:
               count=0
               size="0B"
             fi
-            
+
             if [ -f "fuzz-artifacts/$t.log" ]; then
               exec_units=$(grep "stat::number_of_executed_units" "fuzz-artifacts/$t.log" | tail -n 1 || echo "Completed")
               [ -z "$exec_units" ] && exec_units="Finished"
             else
               exec_units="Log missing"
             fi
-            
+
             echo "| \`$t\` | $count | $size | $exec_units |" >> "$GITHUB_STEP_SUMMARY"
           done
-          
+
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "Artifacts Info: Check downloadable artifacts for full raw logs, crash dumps, and the updated test corpus." >> "$GITHUB_STEP_SUMMARY"
 
@@ -127,7 +141,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-artifacts-${{ github.run_id }}
+          name: fuzz-artifacts-${{ matrix.sanitizer }}-${{ github.run_id }}
           path: fuzz-artifacts/
           if-no-files-found: ignore
           retention-days: 30
@@ -137,7 +151,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-logs-${{ github.run_id }}
+          name: fuzz-logs-${{ matrix.sanitizer }}-${{ github.run_id }}
           path: fuzz-artifacts/*.log
           if-no-files-found: ignore
           retention-days: 30
@@ -147,13 +161,15 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-corpus-${{ github.run_id }}
+          name: fuzz-corpus-${{ matrix.sanitizer }}-${{ github.run_id }}
           path: corpus/
           if-no-files-found: ignore
           retention-days: 30
 
       # One open issue per crash wave is enough: a second night finding the
-      # same bug should comment on the first, not spawn a twin.
+      # same bug should comment on the first, not spawn a twin. The sanitizer
+      # goes into the title so an ASan crash and a UBSan crash are not merged
+      # into one report.
       - name: Report crashes
         if: always()
         env:
@@ -162,7 +178,7 @@ jobs:
           crashes=$(find fuzz-artifacts -type f \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) | head -20)
           if [ -z "$crashes" ]; then exit 0; fi
           {
-            echo "## Fuzz crash(es) in nightly run"
+            echo "## Fuzz crash(es) in nightly ${SANITIZER} run"
             echo '```'
             echo "$crashes"
             echo '```'
@@ -170,11 +186,11 @@ jobs:
             echo "Reproducer: download the artifact, then copy the crash input into"
             echo "\`tests/fuzz/regressions/\` so the suite replays it."
           } >> "$GITHUB_STEP_SUMMARY"
-          existing=$(gh issue list --state open --search "fuzz crash in:title" --json number --jq '.[0].number' || true)
-          body=$(printf 'Nightly fuzz found crash input(s):\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n\nDownload the `fuzz-artifacts` artifact from that run, copy the reproducer into `tests/fuzz/regressions/`, and the regression suite will replay it.' \
-            "$crashes" "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
+          existing=$(gh issue list --state open --search "fuzz-${SANITIZER} in:title" --json number --jq '.[0].number' || true)
+          body=$(printf 'Nightly fuzz (%s) found crash input(s):\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n\nDownload the `fuzz-artifacts` artifact from that run, copy the reproducer into `tests/fuzz/regressions/`, and the regression suite will replay it.' \
+            "$SANITIZER" "$crashes" "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
-            gh issue create --title "fuzz: crash found in nightly run" --body "$body"
+            gh issue create --title "fuzz-${SANITIZER}: crash found in nightly run" --body "$body"
           fi
