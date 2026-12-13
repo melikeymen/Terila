@@ -200,8 +200,8 @@ runs:
       run: |
         echo "## Deep Fuzz ${{ inputs.leg_name }} (round ${{ inputs.round }}, ${MINUTES}min/item)" >> "$GITHUB_STEP_SUMMARY"
         echo "" >> "$GITHUB_STEP_SUMMARY"
-        echo "| Target | Corpus Files | Corpus Size | Last Stats |" >> "$GITHUB_STEP_SUMMARY"
-        echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Target | Corpus Files | Corpus Size | Crashes | Last Stats |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| :--- | :---: | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
         for san in none address undefined thread; do
           case ",$SAN_LIST," in *",$san,"*) ;; *) continue;; esac
           for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
@@ -209,6 +209,8 @@ runs:
             [ -d "$dir" ] || continue
             count=$(find "$dir" -type f | wc -l)
             size=$(du -sh "$dir" | cut -f1)
+            crashes=$(find "fuzz-artifacts-${{ inputs.leg }}"-*/$t -type f \
+              \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null | wc -l)
             latest=$(ls -t fuzz-artifacts-${{ inputs.leg }}-*/$t.log 2>/dev/null | head -1)
             if [ -n "$latest" ]; then
               stats=$(grep "stat::number_of_executed_units" "$latest" | tail -n 1 || true)
@@ -216,7 +218,7 @@ runs:
             else
               stats="no log"
             fi
-            echo "| \`$san/$t\` | $count | $size | $stats |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| \`$san/$t\` | $count | $size | $crashes | $stats |" >> "$GITHUB_STEP_SUMMARY"
           done
         done
       env:

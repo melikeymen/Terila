@@ -357,8 +357,8 @@ jobs:
           lines.append("")
           lines.append("| Sanitizer / target | " + rlabel +
                        " execs | " + rlabel + " crashes | " +
-                       rlabel + " corpus (max files) | Total execs |")
-          lines.append("| :--- |" + " ---: |" * (3 * len(rounds) + 1))
+                       rlabel + " corpus (max files) | Total execs | Total crashes |")
+          lines.append("| :--- |" + " ---: |" * (3 * len(rounds) + 2))
 
           ordered = sorted(
               rows.items(),
@@ -375,8 +375,17 @@ jobs:
                   str(slot[r]["corpus"]) if r in slot else "-"
                   for r in rounds)
               total = sum(s["execs"] for s in slot.values())
+              total_crashes = sum(s["crashes"] for s in slot.values())
               lines.append(f"| {name} | {exec_cells} | {crash_cells} | "
-                           f"{corpus_cells} | {total} |")
+                           f"{corpus_cells} | {total} | {total_crashes} |")
+
+          grand_execs = sum(s["execs"] for slot in rows.values()
+                            for s in slot.values())
+          grand_crashes = sum(s["crashes"] for slot in rows.values()
+                               for s in slot.values())
+          lines.append("")
+          lines.append(f"**Totals across all waves/jobs:** "
+                       f"{grand_execs:,} execs, {grand_crashes} crashes")
 
           report = "\n".join(lines) + "\n"
           print(report)
