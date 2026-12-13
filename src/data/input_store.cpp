@@ -168,20 +168,28 @@ namespace terila::data::input {
         }
 
         std::error_code ec;
+        // A dump that keeps one directory per release is read through the directory of the
+        // target release, the same way a mounted root is, so a test that never mounts input
+        // reads the data of its own release instead of a stale flat copy next to the build.
         for (const char* prefix : { "input/", "", "../input/", "../../input/",
                  "../../../input/" }) {
-            const std::filesystem::path path = std::string(prefix) + std::string(relative);
-            if (!std::filesystem::is_regular_file(path, ec) || ec) {
-                ec.clear();
-                continue;
-            }
-            std::ifstream file(path, std::ios::binary);
-            if (!file) {
-                continue;
-            }
-            out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-            if (!out.empty()) {
-                return true;
+            for (const std::string& directory : { std::string(terila::version::name()) +
+                                                       std::string("/"),
+                     std::string() }) {
+                const std::filesystem::path path = std::string(prefix) + directory +
+                    std::string(relative);
+                if (!std::filesystem::is_regular_file(path, ec) || ec) {
+                    ec.clear();
+                    continue;
+                }
+                std::ifstream file(path, std::ios::binary);
+                if (!file) {
+                    continue;
+                }
+                out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+                if (!out.empty()) {
+                    return true;
+                }
             }
         }
 

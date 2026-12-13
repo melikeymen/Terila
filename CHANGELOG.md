@@ -77,6 +77,21 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The surface rules test the biome the game data names, not the entry of this build's
+  smaller biome table. A column now carries the registry id of its climate biome, and a
+  rule's biome condition is resolved through the same registry, so a warm ocean is no
+  longer read as the plain ocean entry. Ocean floors painted sand where the game paints
+  gravel; the known case at seed 12345, chunk 0,0 moves from 97.54% to 97.80% matching
+  blocks, and the nine chunk strip of the parity run from 96.30% to 96.52%.
+- The `minecraft:hole` surface condition answers the way the game does, from the surface
+  depth of the column, instead of always failing.
+- A reader that runs before anything mounts the game data finds the directory of its own
+  release. `input::read_text_anywhere()` tries `input/<version>/` next to every prefix it
+  already walked, so a test binary reads `input/26.4/entities/mob_traits.json` instead of a
+  stale flat copy beside the build. The mob catalog is read once per mounted root rather
+  than once per process, and a spawn list lookup made before the catalog was read is not
+  kept, so `PopulationTest.RealTerrainIsSpawnedInItsOwnLight` no longer walks an empty
+  spawn table.
 - `plugin_tests` links `simdjson::simdjson`. The plugin host reads manifests through
   `src/data/json_dom.hpp`, so the target needs the library as well as the header path;
   without it the link step reported undefined `simdjson::internal::error_codes` and
