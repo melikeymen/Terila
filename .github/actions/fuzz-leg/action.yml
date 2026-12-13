@@ -1,0 +1,336 @@
+name: fuzz-leg
+description: >-
+  One deep-fuzz leg: restores the per-sanitizer corpus, builds the fuzz
+  targets for its (sanitizer, version) pairs, runs every target in its
+  item list for `minutes`, then encrypts+uploads crashes, saves the
+  corpus back under the shared prefix, reports crashes and writes a
+  per-leg stats TSV for the final round-comparison report.
+
+inputs:
+  leg_items:
+    description: JSON array of {san, ver, targets[]} this leg runs
+    required: true
+  san_list:
+    description: Comma-separated sanitizers this leg uses (drives cache steps)
+    required: true
+  leg:
+    description: Globally unique leg id (cache keys + artifact names)
+    required: true
+  round:
+    description: Wave/round number this leg belongs to
+    required: true
+  leg_name:
+    description: Human name, e.g. r1-leg-0 (artifact + issue titles)
+    required: true
+  minutes:
+    description: Fuzz minutes per target group
+    required: true
+  encrypt_key:
+    description: AES-256 passphrase for crash artifacts (FUZZ_ENCRYPT_KEY)
+    required: true
+  github_token:
+    description: Token for crash issue reporting
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+
+    # Same corpus keys as the nightly workflow, one restore per sanitizer —
+    # legs only pay for the sanitizers they actually run. restore-keys make
+    # a later round pick up the corpus the previous round just saved.
+    - name: Restore corpus (none)
+      if: ${{ contains(inputs.san_list, 'none') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-none
+        key: fuzz-corpus-none-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-none-
+
+    - name: Restore corpus (address)
+      if: ${{ contains(inputs.san_list, 'address') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address
+        key: fuzz-corpus-address-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-address-
+
+    - name: Restore corpus (undefined)
+      if: ${{ contains(inputs.san_list, 'undefined') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined
+        key: fuzz-corpus-undefined-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-undefined-
+
+    - name: Restore corpus (thread)
+      if: ${{ contains(inputs.san_list, 'thread') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread
+        key: fuzz-corpus-thread-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-thread-
+
+    # The driver walks this leg's items once; each round is a separate
+    # matrix job. Builds are cached per (sanitizer, version) pair inside
+    # the leg so two groups on the same pair share one compile.
+    - name: Fuzz the assigned items
+      shell: bash
+      run: |
+        rc=0
+        echo "$LEG_ITEMS" | python3 -c '
+        import json, os, subprocess, sys
+
+        items = json.loads(sys.stdin.read())
+        minutes = int(os.environ["MINUTES"])
+        leg = os.environ.get("MATRIX_LEG", "0")
+        built = {}
+        rc = 0
+
+        for item in items:
+            san, ver = item["san"], item["ver"]
+            targets = item["targets"]
+            tag = f"{san}-{ver}"
+            build = f"build-fuzz-{tag}"
+            corpus = f"corpus-{san}"
+            artifacts = f"fuzz-artifacts-{leg}-{tag}"
+
+            if (san, ver) not in built:
+                print(f"--- configure+build {tag} ---", flush=True)
+                cfg = subprocess.run([
+                    "cmake", "-B", build, "-GNinja",
+                    "-DCMAKE_C_COMPILER=clang",
+                    "-DCMAKE_CXX_COMPILER=clang++",
+                    "-CMAKE_BUILD_TYPE=RelWithDebInfo",
+                    "-DTERILA_BUILD_FUZZERS=ON",
+                    f"-DTERILA_FUZZ_SANITIZER={san}",
+                    f"-DTERILA_MC_TARGET={ver}",
+                    "-S", "."], capture_output=True, text=True)
+                if cfg.returncode != 0:
+                    print(cfg.stdout[-4000:] + cfg.stderr[-4000:])
+                    rc = 1
+                    continue
+                bld = subprocess.run(
+                    ["cmake", "--build", build, "--parallel", "2"],
+                    capture_output=True, text=True)
+                if bld.returncode != 0:
+                    print(bld.stdout[-4000:] + bld.stderr[-4000:])
+                    rc = 1
+                    continue
+                built[(san, ver)] = build
+
+            build_dir = built[(san, ver)]
+            os.makedirs(artifacts, exist_ok=True)
+            pids = []
+            logs = []
+            for t in targets:
+                cdir = f"{corpus}/{t}"
+                adir = f"{artifacts}/{t}"
+                os.makedirs(cdir, exist_ok=True)
+                os.makedirs(adir, exist_ok=True)
+                log = open(f"{adir}.log", "w")
+                logs.append(log)
+                p = subprocess.Popen(
+                    [f"./{build_dir}/{t}", cdir,
+                     f"-artifact_prefix={adir}/",
+                     f"-max_total_time={minutes * 60}",
+                     "-print_final_stats=1"],
+                    stdout=log, stderr=subprocess.STDOUT,
+                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+                pids.append((t, p))
+                print(f"[{tag}] started {t} (pid {p.pid})", flush=True)
+
+            for t, p in pids:
+                code = p.wait()
+                if code != 0:
+                    print(f"::error::[{tag}] {t} exited with {code}")
+                    rc = 1
+            for log in logs:
+                log.close()
+            for t, _ in pids:
+                tail = f"{artifacts}/{t}.log"
+                if os.path.exists(tail):
+                    with open(tail, errors="replace") as f:
+                        lines = f.readlines()[-10:]
+                    print("".join(lines), end="")
+
+        sys.exit(rc)
+        ' || rc=1
+        exit $rc
+      env:
+        LEG_ITEMS: ${{ inputs.leg_items }}
+        MINUTES: ${{ inputs.minutes }}
+        MATRIX_LEG: ${{ inputs.leg }}
+
+    # Per-leg stats TSV for the end-of-run round comparison: one row per
+    # (sanitizer, target) with executed units, corpus size and crash count.
+    - name: Collect leg stats
+      if: always()
+      shell: bash
+      run: |
+        mkdir -p fuzz-stats
+        out="fuzz-stats/${{ inputs.leg_name }}.tsv"
+        echo -e "san\ttarget\texecs\tcorpus_files\tcorpus_bytes\tcrashes" > "$out"
+        for san in none address undefined thread; do
+          case ",$SAN_LIST," in *",$san,"*) ;; *) continue;; esac
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
+            log=$(ls -t "fuzz-artifacts-${{ inputs.leg }}"-*/$t.log 2>/dev/null | head -1)
+            [ -n "$log" ] || continue
+            execs=$(grep "stat::number_of_executed_units" "$log" | tail -n1 | grep -o '[0-9]*' | tail -n1)
+            cdir="corpus-$san/$t"
+            files=0; bytes=0
+            if [ -d "$cdir" ]; then
+              files=$(find "$cdir" -type f | wc -l)
+              bytes=$(du -sb "$cdir" | cut -f1)
+            fi
+            crashes=$(find "fuzz-artifacts-${{ inputs.leg }}"-*/$t -type f \
+              \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null | wc -l)
+            echo -e "$san\t$t\t${execs:-0}\t$files\t$bytes\t$crashes" >> "$out"
+          done
+        done
+        cat "$out"
+      env:
+        SAN_LIST: ${{ inputs.san_list }}
+
+    # Per-leg summary across every item this leg ran.
+    - name: Generate Fuzz Summary Report
+      if: always()
+      shell: bash
+      run: |
+        echo "## Deep Fuzz ${{ inputs.leg_name }} (round ${{ inputs.round }}, ${MINUTES}min/item)" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Target | Corpus Files | Corpus Size | Last Stats |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
+        for san in none address undefined thread; do
+          case ",$SAN_LIST," in *",$san,"*) ;; *) continue;; esac
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
+            dir="corpus-$san/$t"
+            [ -d "$dir" ] || continue
+            count=$(find "$dir" -type f | wc -l)
+            size=$(du -sh "$dir" | cut -f1)
+            latest=$(ls -t fuzz-artifacts-${{ inputs.leg }}-*/$t.log 2>/dev/null | head -1)
+            if [ -n "$latest" ]; then
+              stats=$(grep "stat::number_of_executed_units" "$latest" | tail -n 1 || true)
+              [ -z "$stats" ] && stats="Finished"
+            else
+              stats="no log"
+            fi
+            echo "| \`$san/$t\` | $count | $size | $stats |" >> "$GITHUB_STEP_SUMMARY"
+          done
+        done
+      env:
+        SAN_LIST: ${{ inputs.san_list }}
+        MINUTES: ${{ inputs.minutes }}
+
+    # Encrypt crash inputs with the repository secret before they leave the
+    # runner: AES-256-CBC, PBKDF2, salted. The key is used as the passphrase,
+    # so any encoding the secret holds works.
+    - name: Encrypt crash artifacts
+      if: always()
+      shell: bash
+      env:
+        FUZZ_ENCRYPT_KEY: ${{ inputs.encrypt_key }}
+      run: |
+        mkdir -p encrypted-artifacts
+        found=0
+        while IFS= read -r f; do
+          rel="${f#fuzz-artifacts-${{ inputs.leg }}-}"
+          out="encrypted-artifacts/${rel//\//_}.enc"
+          if openssl enc -aes-256-cbc -pbkdf2 -salt \
+               -in "$f" -out "$out" -pass "pass:${FUZZ_ENCRYPT_KEY}"; then
+            echo "encrypted: $f -> $out"
+            found=1
+          else
+            echo "::warning::encryption failed for $f"
+          fi
+        done < <(find "fuzz-artifacts-${{ inputs.leg }}-"* -type f \
+          \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null)
+        [ "$found" = "1" ] || rmdir encrypted-artifacts 2>/dev/null || true
+
+    - name: Upload encrypted crash artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-deep-crashes-${{ inputs.leg_name }}-${{ github.run_id }}
+        path: encrypted-artifacts/
+        if-no-files-found: ignore
+        retention-days: 90
+
+    - name: Upload fuzz logs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-deep-logs-${{ inputs.leg_name }}-${{ github.run_id }}
+        path: fuzz-artifacts-${{ inputs.leg }}-*/
+        if-no-files-found: ignore
+        retention-days: 30
+
+    - name: Upload leg stats
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-deep-stats-${{ inputs.leg_name }}-${{ github.run_id }}
+        path: fuzz-stats/
+        if-no-files-found: ignore
+        retention-days: 30
+
+    - name: Save corpus (none)
+      if: ${{ always() && contains(inputs.san_list, 'none') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-none
+        key: fuzz-corpus-none-${{ github.run_id }}-${{ inputs.leg }}
+
+    - name: Save corpus (address)
+      if: ${{ always() && contains(inputs.san_list, 'address') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-address
+        key: fuzz-corpus-address-${{ github.run_id }}-${{ inputs.leg }}
+
+    - name: Save corpus (undefined)
+      if: ${{ always() && contains(inputs.san_list, 'undefined') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-undefined
+        key: fuzz-corpus-undefined-${{ github.run_id }}-${{ inputs.leg }}
+
+    - name: Save corpus (thread)
+      if: ${{ always() && contains(inputs.san_list, 'thread') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-thread
+        key: fuzz-corpus-thread-${{ github.run_id }}-${{ inputs.leg }}
+
+    # Crash report uses the plaintext names (they still exist locally); the
+    # issue tells the reader the reproducer ships encrypted.
+    - name: Report crashes
+      if: always()
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+      run: |
+        crashes=$(find "fuzz-artifacts-${{ inputs.leg }}-"* -type f \
+          \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null | head -20)
+        if [ -z "$crashes" ]; then exit 0; fi
+        {
+          echo "## Deep fuzz crash(es) — leg ${{ inputs.leg_name }}"
+          echo '```'
+          echo "$crashes"
+          echo '```'
+          echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          echo "Reproducer: the crash input ships AES-256 encrypted in the"
+          echo "\`fuzz-deep-crashes-${{ inputs.leg_name }}\` artifact; decrypt with"
+          echo "the FUZZ_ENCRYPT_KEY secret, then copy it into"
+          echo "\`tests/fuzz/regressions/\` so the suite replays it."
+        } >> "$GITHUB_STEP_SUMMARY"
+        existing=$(gh issue list --state open --search "fuzz-deep in:title" --json number --jq '.[0].number' || true)
+        body=$(printf 'Deep fuzz leg `%s` found crash input(s):\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n\nThe reproducer is AES-256-CBC encrypted (PBKDF2, passphrase = FUZZ_ENCRYPT_KEY secret) in the `fuzz-deep-crashes-%s` artifact. Decrypt it, copy it into `tests/fuzz/regressions/`, and the regression suite will replay it.' \
+          "${{ inputs.leg_name }}" "$crashes" "${{ github.server_url }}" \
+          "${{ github.repository }}" "${{ github.run_id }}" "${{ inputs.leg_name }}")
+        if [ -n "$existing" ]; then
+          gh issue comment "$existing" --body "$body"
+        else
+          gh issue create --title "fuzz-deep: crash found in deep run" --body "$body"
+        fi

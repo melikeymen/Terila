@@ -1,25 +1,28 @@
 # Configurable deep-fuzz wave.
 #
-# A `plan` job turns the dispatch inputs into a matrix, then one runner per
-# matrix leg executes its share of the work: for every (sanitizer, Minecraft
-# version, target-group) item it configures a build, runs the group's fuzz
-# targets in parallel for `minutes`. `rounds` does not loop inside a job —
-# each round is a fresh wave of legs, so "8 runners, 2 rounds" means two
-# full fleets of jobs, every item fuzzed once per wave.
+# A `plan` job turns the dispatch inputs into one matrix per round, then
+# `wave_1`..`wave_N` jobs run those matrices strictly in sequence via
+# `needs` chaining: round 2 only starts after every round-1 leg has
+# finished (and saved its corpus), round 3 after round 2, and so on.
+# Each wave is a fresh set of runners — nothing loops inside a job, so a
+# leg only ever lives for its own items * minutes and the 360-minute job
+# cap is never shared across rounds.
 #
-# Sharding is automatic round-robin over the cartesian product of
-# sanitizers x versions x target-groups, so "chunk on one runner, trf on
-# another, 26.3-trf on a third" is just a matter of picking targets,
-# versions and a runner count — or narrowing `sanitizers`/`versions`/
-# `targets`/`target_groups` to hand-pick the split.
+# Corpus handoff is automatic: every leg saves its per-sanitizer corpus
+# under the shared `fuzz-corpus-<san>-` prefix (same keys as the nightly
+# fuzz workflow), and the next wave's restore-keys pick the newest match —
+# which is the corpus the previous wave just wrote.
 #
-# Corpus caches use the same keys as the nightly fuzz workflow
-# (fuzz-corpus-<sanitizer>-), so every run — nightly or deep — inherits and
-# feeds the same per-sanitizer corpus pool.
+# Every leg writes a stats TSV (`fuzz-deep-stats-*` artifact); the final
+# `report` job merges all of them into a per-(sanitizer, target) round
+# comparison table in the run summary and a `fuzz-deep-report` artifact.
 #
 # Crash inputs are encrypted with the repository secret FUZZ_ENCRYPT_KEY
 # (AES-256-CBC via openssl, PBKDF2) before upload; plaintext crash files are
 # never uploaded.
+#
+# `rounds` is capped at MAX_ROUNDS (5) because each wave is a statically
+# defined job — GitHub cannot generate job definitions dynamically.
 
 name: fuzz-deep
 
@@ -29,15 +32,15 @@ on:
   workflow_dispatch:
     inputs:
       runners:
-        description: "Parallel runner legs (work items are dealt round-robin)"
+        description: "Parallel runner legs per wave (work items are dealt round-robin)"
         required: false
         default: "4"
       rounds:
-        description: "How many fresh job waves; each wave deals its items across `runners` legs (all waves run in parallel)"
+        description: "Sequential waves; each wave is a fresh set of jobs that inherits the previous wave's corpus (max 5)"
         required: false
         default: "1"
       minutes:
-        description: "Fuzz minutes per target group per round"
+        description: "Fuzz minutes per target group"
         required: false
         default: "45"
       versions:
@@ -67,13 +70,13 @@ concurrency:
 
 jobs:
   plan:
-    name: plan the shards
+    name: plan the waves
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
+      waves: ${{ steps.plan.outputs.waves }}
       leg_count: ${{ steps.plan.outputs.leg_count }}
     steps:
-      - name: Build the matrix
+      - name: Build the wave matrices
         id: plan
         env:
           RUNNERS: ${{ inputs.runners || '4' }}
@@ -87,6 +90,7 @@ jobs:
           python3 - <<'PY'
           import json, os, sys
 
+          MAX_ROUNDS = 5
           ALL_SAN = ["none", "address", "undefined", "thread"]
           ALL_VER = ["26.3", "26.4"]
           ALL_TGT = ["fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "fuzz_plugin", "all_fuzz"]
@@ -108,6 +112,10 @@ jobs:
           rounds = max(1, int(os.environ["ROUNDS"]))
           minutes = int(os.environ["MINUTES"])
 
+          if rounds > MAX_ROUNDS:
+              sys.exit(f"rounds={rounds} exceeds the {MAX_ROUNDS}-wave job cap; "
+                       "run another dispatch for the remaining rounds")
+
           groups_raw = os.environ["TARGET_GROUPS"].strip()
           if groups_raw:
               groups = json.loads(groups_raw)
@@ -124,40 +132,55 @@ jobs:
           items = [{"san": s, "ver": v, "targets": list(g)}
                    for s in sans for v in vers for g in groups]
 
-          # One wave per round: the same items are dealt across `runners`
-          # legs again, but as brand-new matrix jobs — nothing loops inside
-          # a leg, so a leg only ever lives for its own items * minutes.
-          matrix = []
+          # One matrix per wave. Every wave deals the same items across
+          # `runners` legs; legs beyond MAX_ROUNDS get a no-op pad entry so
+          # their (skipped) job still has a parseable matrix.
+          waves = {}
           leg_id = 0
-          for rnd in range(1, rounds + 1):
-              slots = min(runners, len(items))
-              dealt = [[] for _ in range(slots)]
-              for i, item in enumerate(items):
-                  dealt[i % slots].append(item)
-              for slot, leg_items in enumerate(dealt):
-                  if not leg_items:
-                      continue
-                  san_list = sorted({it["san"] for it in leg_items})
-                  matrix.append({
+          real_legs = 0
+          for rnd in range(1, MAX_ROUNDS + 1):
+              include = []
+              if rnd <= rounds:
+                  slots = min(runners, len(items))
+                  dealt = [[] for _ in range(slots)]
+                  for i, item in enumerate(items):
+                      dealt[i % slots].append(item)
+                  for slot, leg_items in enumerate(dealt):
+                      if not leg_items:
+                          continue
+                      san_list = sorted({it["san"] for it in leg_items})
+                      include.append({
+                          "leg": leg_id,
+                          "name": f"r{rnd}-leg-{slot}",
+                          "round": rnd,
+                          "items": leg_items,
+                          "san_list": ",".join(san_list),
+                      })
+                      leg_id += 1
+                      real_legs += 1
+              else:
+                  include.append({
                       "leg": leg_id,
-                      "name": f"r{rnd}-leg-{slot}",
+                      "name": f"pad-r{rnd}",
                       "round": rnd,
-                      "items": leg_items,
-                      "san_list": ",".join(san_list),
+                      "items": [],
+                      "san_list": "",
                   })
                   leg_id += 1
+              waves[f"w{rnd}"] = {"include": include}
 
-          if not matrix:
-              sys.exit("empty matrix: nothing to fuzz")
+          if real_legs == 0:
+              sys.exit("empty plan: nothing to fuzz")
 
-          estimated = sum(len(it["targets"]) for leg in matrix for it in leg["items"]) \
+          estimated = sum(len(it["targets"]) for w in waves.values()
+                          for e in w["include"] for it in e["items"]) \
               * minutes // 60
           worst_leg = max(
-              len(entry["items"]) * minutes
-              + len({(it["san"], it["ver"]) for it in entry["items"]}) * 25
-              for entry in matrix)
-          print(f"plan: {len(items)} work items x {rounds} rounds -> "
-                f"{len(matrix)} legs, {minutes} min/target-group, "
+              (len(e["items"]) * minutes
+               + len({(it["san"], it["ver"]) for it in e["items"]}) * 25)
+              for w in waves.values() for e in w["include"])
+          print(f"plan: {len(items)} work items x {rounds} waves -> "
+                f"{real_legs} legs, {minutes} min/target-group, "
                 f"~{estimated} target-hours total, "
                 f"worst leg ~{worst_leg} min (360 cap)")
           if worst_leg > 335:
@@ -166,276 +189,207 @@ jobs:
                     "`minutes`/`target_groups`")
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write("matrix=" + json.dumps({"include": matrix}) + "\n")
-              f.write(f"leg_count={len(matrix)}\n")
+              f.write("waves=" + json.dumps(waves) + "\n")
+              f.write(f"leg_count={leg_id}\n")
           PY
 
-  fuzz:
+  # Each wave is its own matrix job; wave k+1 `needs` wave k, so rounds run
+  # strictly one after another and every round gets fresh runners.
+  wave_1:
     name: ${{ matrix.name }}
     needs: plan
+    if: ${{ fromJSON(inputs.rounds || '1') >= 1 }}
     runs-on: ubuntu-latest
-    # 360 is the GitHub cap. A leg only runs its own items once, so its
-    # runtime is roughly (items * minutes) plus one build per (san,ver)
-    # pair; the plan job warns when an estimate crosses ~335 min.
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-
-    env:
-      LEG_ITEMS: ${{ toJson(matrix.items) }}
-      LEG_SAN_LIST: ${{ matrix.san_list }}
-      ROUND: ${{ matrix.round }}
-      MINUTES: ${{ inputs.minutes || '45' }}
-
+      matrix: ${{ fromJSON(needs.plan.outputs.waves).w1 }}
     steps:
-      - uses: actions/checkout@v4
-
-      # Same corpus keys as the nightly workflow, one restore per sanitizer —
-      # legs only pay for the sanitizers they actually run.
-      - name: Restore corpus (none)
-        if: ${{ contains(matrix.san_list, 'none') }}
-        uses: actions/cache@v4
+      - uses: ./.github/actions/fuzz-leg
         with:
-          path: corpus-none
-          key: fuzz-corpus-none-${{ github.run_id }}-${{ matrix.leg }}
-          restore-keys: fuzz-corpus-none-
+          leg_items: ${{ toJson(matrix.items) }}
+          san_list: ${{ matrix.san_list }}
+          leg: ${{ matrix.leg }}
+          round: ${{ matrix.round }}
+          leg_name: ${{ matrix.name }}
+          minutes: ${{ inputs.minutes || '45' }}
+          encrypt_key: ${{ secrets.FUZZ_ENCRYPT_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Restore corpus (address)
-        if: ${{ contains(matrix.san_list, 'address') }}
-        uses: actions/cache@v4
+  wave_2:
+    name: ${{ matrix.name }}
+    needs: wave_1
+    if: ${{ fromJSON(inputs.rounds || '1') >= 2 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.waves).w2 }}
+    steps:
+      - uses: ./.github/actions/fuzz-leg
         with:
-          path: corpus-address
-          key: fuzz-corpus-address-${{ github.run_id }}-${{ matrix.leg }}
-          restore-keys: fuzz-corpus-address-
+          leg_items: ${{ toJson(matrix.items) }}
+          san_list: ${{ matrix.san_list }}
+          leg: ${{ matrix.leg }}
+          round: ${{ matrix.round }}
+          leg_name: ${{ matrix.name }}
+          minutes: ${{ inputs.minutes || '45' }}
+          encrypt_key: ${{ secrets.FUZZ_ENCRYPT_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Restore corpus (undefined)
-        if: ${{ contains(matrix.san_list, 'undefined') }}
-        uses: actions/cache@v4
+  wave_3:
+    name: ${{ matrix.name }}
+    needs: wave_2
+    if: ${{ fromJSON(inputs.rounds || '1') >= 3 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.waves).w3 }}
+    steps:
+      - uses: ./.github/actions/fuzz-leg
         with:
-          path: corpus-undefined
-          key: fuzz-corpus-undefined-${{ github.run_id }}-${{ matrix.leg }}
-          restore-keys: fuzz-corpus-undefined-
+          leg_items: ${{ toJson(matrix.items) }}
+          san_list: ${{ matrix.san_list }}
+          leg: ${{ matrix.leg }}
+          round: ${{ matrix.round }}
+          leg_name: ${{ matrix.name }}
+          minutes: ${{ inputs.minutes || '45' }}
+          encrypt_key: ${{ secrets.FUZZ_ENCRYPT_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Restore corpus (thread)
-        if: ${{ contains(matrix.san_list, 'thread') }}
-        uses: actions/cache@v4
+  wave_4:
+    name: ${{ matrix.name }}
+    needs: wave_3
+    if: ${{ fromJSON(inputs.rounds || '1') >= 4 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.waves).w4 }}
+    steps:
+      - uses: ./.github/actions/fuzz-leg
         with:
-          path: corpus-thread
-          key: fuzz-corpus-thread-${{ github.run_id }}-${{ matrix.leg }}
-          restore-keys: fuzz-corpus-thread-
+          leg_items: ${{ toJson(matrix.items) }}
+          san_list: ${{ matrix.san_list }}
+          leg: ${{ matrix.leg }}
+          round: ${{ matrix.round }}
+          leg_name: ${{ matrix.name }}
+          minutes: ${{ inputs.minutes || '45' }}
+          encrypt_key: ${{ secrets.FUZZ_ENCRYPT_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
-      # The driver walks this leg's items once; each round is a separate
-      # matrix job. Builds are cached per (sanitizer, version) pair inside
-      # the leg so two groups on the same pair share one compile.
-      - name: Fuzz the assigned items
+  wave_5:
+    name: ${{ matrix.name }}
+    needs: wave_4
+    if: ${{ fromJSON(inputs.rounds || '1') >= 5 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.waves).w5 }}
+    steps:
+      - uses: ./.github/actions/fuzz-leg
+        with:
+          leg_items: ${{ toJson(matrix.items) }}
+          san_list: ${{ matrix.san_list }}
+          leg: ${{ matrix.leg }}
+          round: ${{ matrix.round }}
+          leg_name: ${{ matrix.name }}
+          minutes: ${{ inputs.minutes || '45' }}
+          encrypt_key: ${{ secrets.FUZZ_ENCRYPT_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Merges every leg's stats TSV into a round-by-round comparison. Runs
+  # even when waves crashed or were skipped — the table shows what exists.
+  report:
+    name: round comparison
+    needs: [plan, wave_1, wave_2, wave_3, wave_4, wave_5]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fuzz-deep-stats-*
+          path: stats
+          merge-multiple: false
+
+      - name: Build the round comparison
         run: |
-          rc=0
-          echo "$LEG_ITEMS" | python3 -c '
-          import json, os, subprocess, sys, time
+          python3 - <<'PY'
+          import glob, os, re, sys
 
-          items = json.loads(sys.stdin.read())
-          minutes = int(os.environ["MINUTES"])
-          leg = os.environ.get("MATRIX_LEG", "0")
-          built = {}
-          rc = 0
+          # stats/<artifact>/r<round>-leg-<slot>.tsv — one file per leg.
+          rows = {}   # (san, target) -> {round: {execs, crashes, corpus}}
+          for path in glob.glob("stats/*/*.tsv"):
+              leg_file = os.path.basename(path)
+              m = re.match(r"r(\d+)-leg-\d+\.tsv$", leg_file)
+              if not m:
+                  continue
+              rnd = int(m.group(1))
+              with open(path, errors="replace") as f:
+                  header = f.readline()
+                  for line in f:
+                      parts = line.rstrip("\n").split("\t")
+                      if len(parts) < 6:
+                          continue
+                      san, target, execs, files, size, crashes = parts[:6]
+                      key = (san, target)
+                      slot = rows.setdefault(key, {}).setdefault(
+                          rnd, {"execs": 0, "crashes": 0, "corpus": 0})
+                      slot["execs"] += int(execs or 0)
+                      slot["crashes"] += int(crashes or 0)
+                      # Corpus is shared per sanitizer; keep the largest
+                      # view a leg saw rather than summing duplicates.
+                      slot["corpus"] = max(slot["corpus"], int(files or 0))
 
-          for item in items:
-              san, ver = item["san"], item["ver"]
-              targets = item["targets"]
-              tag = f"{san}-{ver}"
-              build = f"build-fuzz-{tag}"
-              corpus = f"corpus-{san}"
-              artifacts = f"fuzz-artifacts-{leg}-{tag}"
+          if not rows:
+              print("no leg stats found")
+              sys.exit(0)
 
-              if (san, ver) not in built:
-                  print(f"--- configure+build {tag} ---", flush=True)
-                  cfg = subprocess.run([
-                      "cmake", "-B", build, "-GNinja",
-                      "-DCMAKE_C_COMPILER=clang",
-                      "-DCMAKE_CXX_COMPILER=clang++",
-                      "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
-                      "-DTERILA_BUILD_FUZZERS=ON",
-                      f"-DTERILA_FUZZ_SANITIZER={san}",
-                      f"-DTERILA_MC_TARGET={ver}",
-                      "-S", "."], capture_output=True, text=True)
-                  if cfg.returncode != 0:
-                      print(cfg.stdout[-4000:] + cfg.stderr[-4000:])
-                      rc = 1
-                      continue
-                  bld = subprocess.run(
-                      ["cmake", "--build", build, "--parallel", "2"],
-                      capture_output=True, text=True)
-                  if bld.returncode != 0:
-                      print(bld.stdout[-4000:] + bld.stderr[-4000:])
-                      rc = 1
-                      continue
-                  built[(san, ver)] = build
+          rounds = sorted({r for v in rows.values() for r in v})
+          rlabel = ", ".join(f"R{r}" for r in rounds)
 
-              build_dir = built[(san, ver)]
-              os.makedirs(artifacts, exist_ok=True)
-              pids = []
-              logs = []
-              for t in targets:
-                  cdir = f"{corpus}/{t}"
-                  adir = f"{artifacts}/{t}"
-                  os.makedirs(cdir, exist_ok=True)
-                  os.makedirs(adir, exist_ok=True)
-                  log = open(f"{adir}.log", "w")
-                  logs.append(log)
-                  p = subprocess.Popen(
-                      [f"./{build_dir}/{t}", cdir,
-                       f"-artifact_prefix={adir}/",
-                       f"-max_total_time={minutes * 60}",
-                       "-print_final_stats=1"],
-                      stdout=log, stderr=subprocess.STDOUT,
-                      env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
-                  pids.append((t, p))
-                  print(f"[{tag}] started {t} (pid {p.pid})", flush=True)
+          lines = []
+          lines.append("# Deep fuzz — round comparison\n")
+          lines.append(f"Rounds compared: {rlabel}\n")
+          lines.append("")
+          lines.append("| Sanitizer / target | " + rlabel +
+                       " execs | " + rlabel + " crashes | " +
+                       rlabel + " corpus (max files) | Total execs |")
+          lines.append("| :--- |" + " ---: |" * (3 * len(rounds) + 1))
 
-              for t, p in pids:
-                  code = p.wait()
-                  if code != 0:
-                      print(f"::error::[{tag}] {t} exited with {code}")
-                      rc = 1
-              for log in logs:
-                  log.close()
-              for t, _ in pids:
-                  tail = f"{artifacts}/{t}.log"
-                  if os.path.exists(tail):
-                      with open(tail, errors="replace") as f:
-                          lines = f.readlines()[-10:]
-                      print("".join(lines), end="")
+          ordered = sorted(
+              rows.items(),
+              key=lambda kv: -sum(s["execs"] for s in kv[1].values()))
+          for (san, target), slot in ordered:
+              name = f"`{san}/{target}`"
+              exec_cells = " ".join(
+                  str(slot[r]["execs"]) if r in slot else "-"
+                  for r in rounds)
+              crash_cells = " ".join(
+                  str(slot[r]["crashes"]) if r in slot else "-"
+                  for r in rounds)
+              corpus_cells = " ".join(
+                  str(slot[r]["corpus"]) if r in slot else "-"
+                  for r in rounds)
+              total = sum(s["execs"] for s in slot.values())
+              lines.append(f"| {name} | {exec_cells} | {crash_cells} | "
+                           f"{corpus_cells} | {total} |")
 
-          sys.exit(rc)
-          ' || rc=1
-          exit $rc
-        env:
-          MATRIX_LEG: ${{ matrix.leg }}
+          report = "\n".join(lines) + "\n"
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(report + "\n")
+          with open("fuzz-report.md", "w") as f:
+              f.write(report)
+          PY
 
-      # Per-leg summary across every item this leg ran.
-      - name: Generate Fuzz Summary Report
-        if: always()
-        run: |
-          echo "## Deep Fuzz ${{ matrix.name }} (round ${{ matrix.round }}, ${MINUTES}min/item)" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Target | Corpus Files | Corpus Size | Last Stats |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
-          for san in none address undefined thread; do
-            case ",$LEG_SAN_LIST," in *",$san,"*) ;; *) continue;; esac
-            for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
-              dir="corpus-$san/$t"
-              [ -d "$dir" ] || continue
-              count=$(find "$dir" -type f | wc -l)
-              size=$(du -sh "$dir" | cut -f1)
-              latest=$(ls -t fuzz-artifacts-${{ matrix.leg }}-*/$t.log 2>/dev/null | head -1)
-              if [ -n "$latest" ]; then
-                stats=$(grep "stat::number_of_executed_units" "$latest" | tail -n 1 || true)
-                [ -z "$stats" ] && stats="Finished"
-              else
-                stats="no log"
-              fi
-              echo "| \`$san/$t\` | $count | $size | $stats |" >> "$GITHUB_STEP_SUMMARY"
-            done
-          done
-
-      # Encrypt crash inputs with the repository secret before they leave the
-      # runner: AES-256-CBC, PBKDF2, salted. The key is used as the passphrase,
-      # so any encoding the secret holds works.
-      - name: Encrypt crash artifacts
-        if: always()
-        env:
-          FUZZ_ENCRYPT_KEY: ${{ secrets.FUZZ_ENCRYPT_KEY }}
-        run: |
-          mkdir -p encrypted-artifacts
-          found=0
-          while IFS= read -r f; do
-            rel="${f#fuzz-artifacts-${{ matrix.leg }}-}"
-            out="encrypted-artifacts/${rel//\//_}.enc"
-            if openssl enc -aes-256-cbc -pbkdf2 -salt \
-                 -in "$f" -out "$out" -pass "pass:${FUZZ_ENCRYPT_KEY}"; then
-              echo "encrypted: $f -> $out"
-              found=1
-            else
-              echo "::warning::encryption failed for $f"
-            fi
-          done < <(find "fuzz-artifacts-${{ matrix.leg }}-"* -type f \
-            \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null)
-          [ "$found" = "1" ] || rmdir encrypted-artifacts 2>/dev/null || true
-
-      - name: Upload encrypted crash artifacts
-        if: always()
+      - name: Upload round comparison
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-deep-crashes-${{ matrix.name }}-${{ github.run_id }}
-          path: encrypted-artifacts/
+          name: fuzz-deep-report-${{ github.run_id }}
+          path: fuzz-report.md
           if-no-files-found: ignore
           retention-days: 90
-
-      - name: Upload fuzz logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fuzz-deep-logs-${{ matrix.name }}-${{ github.run_id }}
-          path: fuzz-artifacts-${{ matrix.leg }}-*/
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Save corpus (none)
-        if: ${{ always() && contains(matrix.san_list, 'none') }}
-        uses: actions/cache/save@v4
-        with:
-          path: corpus-none
-          key: fuzz-corpus-none-${{ github.run_id }}-${{ matrix.leg }}
-
-      - name: Save corpus (address)
-        if: ${{ always() && contains(matrix.san_list, 'address') }}
-        uses: actions/cache/save@v4
-        with:
-          path: corpus-address
-          key: fuzz-corpus-address-${{ github.run_id }}-${{ matrix.leg }}
-
-      - name: Save corpus (undefined)
-        if: ${{ always() && contains(matrix.san_list, 'undefined') }}
-        uses: actions/cache/save@v4
-        with:
-          path: corpus-undefined
-          key: fuzz-corpus-undefined-${{ github.run_id }}-${{ matrix.leg }}
-
-      - name: Save corpus (thread)
-        if: ${{ always() && contains(matrix.san_list, 'thread') }}
-        uses: actions/cache/save@v4
-        with:
-          path: corpus-thread
-          key: fuzz-corpus-thread-${{ github.run_id }}-${{ matrix.leg }}
-
-      # Crash report uses the plaintext names (they still exist locally); the
-      # issue tells the reader the reproducer ships encrypted.
-      - name: Report crashes
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          crashes=$(find "fuzz-artifacts-${{ matrix.leg }}-"* -type f \
-            \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null | head -20)
-          if [ -z "$crashes" ]; then exit 0; fi
-          {
-            echo "## Deep fuzz crash(es) — leg ${{ matrix.name }}"
-            echo '```'
-            echo "$crashes"
-            echo '```'
-            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            echo "Reproducer: the crash input ships AES-256 encrypted in the"
-            echo "\`fuzz-deep-crashes-${{ matrix.name }}\` artifact; decrypt with"
-            echo "the FUZZ_ENCRYPT_KEY secret, then copy it into"
-            echo "\`tests/fuzz/regressions/\` so the suite replays it."
-          } >> "$GITHUB_STEP_SUMMARY"
-          existing=$(gh issue list --state open --search "fuzz-deep in:title" --json number --jq '.[0].number' || true)
-          body=$(printf 'Deep fuzz leg `%s` found crash input(s):\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n\nThe reproducer is AES-256-CBC encrypted (PBKDF2, passphrase = FUZZ_ENCRYPT_KEY secret) in the `fuzz-deep-crashes-%s` artifact. Decrypt it, copy it into `tests/fuzz/regressions/`, and the regression suite will replay it.' \
-            "${{ matrix.name }}" "$crashes" "${{ github.server_url }}" \
-            "${{ github.repository }}" "${{ github.run_id }}" "${{ matrix.name }}")
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "$body"
-          else
-            gh issue create --title "fuzz-deep: crash found in deep run" --body "$body"
-          fi
