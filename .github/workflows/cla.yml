@@ -18,6 +18,11 @@ permissions:
 jobs:
   CLAAssistant:
     runs-on: ubuntu-latest
+    concurrency:
+      # Shares the queue with the CodeQL legs: the short checks run one at a
+      # time instead of piling onto the same runners as the builds.
+      group: repo-short-checks
+      cancel-in-progress: false
     steps:
       - name: "CLA Assistant"
         # contains, not equality: a contributor who writes the sentence with a greeting, a

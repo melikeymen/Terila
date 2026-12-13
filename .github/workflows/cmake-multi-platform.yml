@@ -10,6 +10,17 @@ jobs:
     name: ${{ matrix.minecraft_version }} / ${{ matrix.os }} / ${{ matrix.cpp_compiler }}
     runs-on: ${{ matrix.os }}
 
+    concurrency:
+      # The two Ubuntu legs of one release share a single runner slot, so the gcc
+      # and clang builds of 26.3 (and likewise of 26.4) never compile at the same
+      # time — at most one Ubuntu runner per release is busy. The Windows legs
+      # get a per-leg group instead: they are the long pole and must stay parallel.
+      group: >-
+        ${{ matrix.os == 'ubuntu-latest'
+            && format('build-ubuntu-{0}', matrix.minecraft_version)
+            || format('build-free-{0}-{1}-{2}-{3}', github.run_id, matrix.minecraft_version, matrix.os, matrix.cpp_compiler) }}
+      cancel-in-progress: false
+
     strategy:
       fail-fast: false
       matrix:
