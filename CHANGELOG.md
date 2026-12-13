@@ -57,6 +57,13 @@ All notable changes to Terila, newest first. Format follows
 - `BiomeParameters` reads its table from text: `load(text, preset)` replaces the overload
   that took a parsed document, and `BiomeParametersTest` passes the dumped table.
 
+### Fixed
+
+- `plugin_tests` links `simdjson::simdjson`. The plugin host reads manifests through
+  `src/data/json_dom.hpp`, so the target needs the library as well as the header path;
+  without it the link step reported undefined `simdjson::internal::error_codes` and
+  `simdjson::get_active_implementation`.
+
 ### Added
 
 - `worldgen_bench` times whole chunk generation on a fixed set of chunk positions and
