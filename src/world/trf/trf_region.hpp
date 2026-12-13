@@ -123,7 +123,11 @@ namespace terila::world::trf {
         // (§16 step 1 forbids re-locking the same mutex).
         std::expected<void, TrfError> compact_locked();
 
-        std::vector<std::byte> build_index_bytes() const;
+        // The index lives in memory for the whole open region. A save or a delete rewrites the
+        // one 64-byte slot that changed, so a footer write never walks the 1024 entries again.
+        void refresh_index();
+        void refresh_index_crc();
+        void store_index_slot(std::uint32_t id, int slot, const std::optional<Slot>& entry);
 
         std::filesystem::path path_;
         TrfFile file_;
@@ -133,6 +137,9 @@ namespace terila::world::trf {
         bool footer_dirty_ = false;
         bool read_only_ = false;
         std::array<std::array<std::optional<Slot>, 2>, index_capacity> slots_{};
+        std::vector<std::byte> index_bytes_;
+        std::uint32_t index_crc32c_ = 0;
+        bool index_dirty_ = true;
         mutable std::mutex mutex_;
     };
 

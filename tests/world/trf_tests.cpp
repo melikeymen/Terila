@@ -584,6 +584,48 @@ TEST(TrfRegionTest, ADamagedNewerSlotFallsBackToTheOlderGeneration) {
     EXPECT_EQ(loaded, older);
 }
 
+TEST(TrfRegionTest, KeepsTheFooterIndexChecksumInStepWithTheIndex) {
+    TempDir dir;
+    const auto path = dir.path() / "r.0.0.trf";
+
+    {
+        auto opened = trf::TrfRegion::open(path, region_options());
+        ASSERT_TRUE(opened.has_value()) << trf::to_string(opened.error().code);
+        auto& region = **opened;
+
+        for (std::int32_t i = 0; i < 40; ++i) {
+            ASSERT_TRUE(region.save_chunk(i, 0, as_span(payload_bytes(64, static_cast<std::uint8_t>(i))),
+                trf::chunk_flags(false, true, false)).has_value());
+        }
+        for (std::int32_t i = 0; i < 10; ++i) {
+            ASSERT_TRUE(region.save_chunk(i, 0, as_span(payload_bytes(64, 0xEE)),
+                trf::chunk_flags(false, true, false)).has_value());
+        }
+        for (std::int32_t i = 30; i < 35; ++i) {
+            ASSERT_TRUE(region.delete_chunk(i, 0).has_value());
+        }
+        ASSERT_TRUE(region.flush().has_value());
+    }
+
+    std::ifstream file(path, std::ios::binary);
+    ASSERT_TRUE(file.good());
+    std::vector<std::byte> index_bytes(trf::index_size);
+    file.seekg(static_cast<std::streamoff>(trf::header_size));
+    file.read(reinterpret_cast<char*>(index_bytes.data()),
+        static_cast<std::streamsize>(index_bytes.size()));
+    ASSERT_TRUE(file.good());
+
+    file.seekg(-static_cast<std::streamoff>(trf::footer_size), std::ios::end);
+    std::array<std::byte, trf::footer_size> footer_bytes{};
+    file.read(reinterpret_cast<char*>(footer_bytes.data()),
+        static_cast<std::streamsize>(footer_bytes.size()));
+    ASSERT_TRUE(file.good());
+
+    const auto footer = trf::Footer::decode(footer_bytes);
+    ASSERT_TRUE(footer.has_value());
+    EXPECT_EQ(footer->index_crc32c, trf::crc32c(as_span(index_bytes)));
+}
+
 TEST(TrfRegionTest, HoldsEveryChunkInItsIndex) {
     TempDir dir;
     auto opened = trf::TrfRegion::open(dir.path() / "r.0.0.trf", region_options());
