@@ -7,6 +7,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A region holds its lock only for the index lookup and the file read of a column. The
+  stored-byte CRC and the LZ4 expansion now run with the lock released, using the copy in
+  the thread's buffer, so workers loading from the same region no longer queue behind each
+  other's decompression. A damaged record still falls back to the older half of the index.
+- The persist writer takes the finished column off the front of its queue with a `pop_front`
+  instead of scanning up to 512 entries for its sequence, and the drop rule never removes the
+  entry the writer thread is writing.
 - A region stops copying a chunk twice on the way to the disk and to the caller. A save
   writes its eight byte prefix and the payload as two transfers instead of building one
   record buffer, and it writes the index half once: the zero pass before it only doubled
@@ -92,6 +99,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- `compact()` never leaves a region without a file handle. The swap closed the old handle
+  and then reopened the renamed file, so a failed replace, a failed reopen or a file the
+  swap did not actually write left every later save answering an I/O error. The reopen is
+  one helper now: it takes the exclusive lock again, refuses a file shorter than its
+  metadata, and reads the header back to check the generation it just wrote. A failed
+  replace reopens the untouched original, and a failed check opens the file without the
+  check so the region stays usable. The compaction test saves a column after the swap and
+  reads it back.
 - A region file whose header no longer decodes keeps its chunk index. The rebuild from a
   valid footer returned before the index was read, so the counter rebuild saw an empty
   region and wrote `chunk_count = 0` and `data_end = data_start` over a file that still held

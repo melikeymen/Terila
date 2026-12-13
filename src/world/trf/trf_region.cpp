@@ -20,6 +20,14 @@ namespace terila::world::trf {
             return entry_offset(id) + static_cast<std::uint64_t>(slot) * slot_size;
         }
 
+        // One staging buffer per thread: a load allocates nothing once the largest record it
+        // has seen fits, and the read that fills it copies the bytes out of the file so the
+        // decode can run without the region lock.
+        std::vector<std::byte>& record_buffer() {
+            static thread_local std::vector<std::byte> buffer;
+            return buffer;
+        }
+
         TrfError io_error(std::string detail) {
             return make_error(TrfErrorCode::Io, std::move(detail));
         }
@@ -518,17 +526,17 @@ namespace terila::world::trf {
         return {};
     }
 
-    std::expected<void, TrfError> TrfRegion::read_slot(const Slot& slot, std::uint32_t id,
+    std::expected<void, TrfError> TrfRegion::read_record(const Slot& slot) const {
+        auto& stored = record_buffer();
+        stored.resize(slot.stored_size);
+        return file_.read_at(slot.record_offset, stored);
+    }
+
+    std::expected<void, TrfError> TrfRegion::decode_record(const Slot& slot, std::uint32_t id,
         std::vector<std::byte>& out) const {
 
-        // One buffer per thread: a load allocates nothing once the largest column it has seen
-        // fits, and loads are serialized by the region lock anyway.
-        static thread_local std::vector<std::byte> staging;
-        auto& stored = staging;
-        stored.resize(slot.stored_size);
-        if (auto read = file_.read_at(slot.record_offset, stored); !read) {
-            return std::unexpected(read.error());
-        }
+        const auto& buffer = record_buffer();
+        const auto stored = std::span<const std::byte>(buffer.data(), slot.stored_size);
 
         const std::uint32_t prefix_size = load_u32(stored.data());
         const std::uint32_t prefix_crc = load_u32(stored.data() + 4);
@@ -537,7 +545,7 @@ namespace terila::world::trf {
                 "record prefix size disagrees with the index"));
         }
 
-        const auto payload = std::span<const std::byte>(stored).subspan(record_prefix_size);
+        const auto payload = stored.subspan(record_prefix_size);
         const std::uint32_t computed = crc32c(payload);
         if (computed != prefix_crc || computed != slot.stored_crc32c) {
             return std::unexpected(make_chunk_error(TrfErrorCode::CrcMismatch, id,
@@ -571,60 +579,93 @@ namespace terila::world::trf {
     std::expected<LoadResult, TrfError> TrfRegion::load_chunk(std::int32_t cx, std::int32_t cz,
         std::vector<std::byte>& out) {
 
-        std::lock_guard<std::mutex> lock(mutex_);
         const std::uint32_t id = chunk_id(cx, cz);
-        const auto chosen = winner(id);
+        std::optional<Slot> primary;
+        std::optional<Slot> fallback;
 
-        LoadResult result;
-        if (!chosen) {
-            return result;
-        }
+        // The index answers under the lock; the record bytes leave the file here too, because
+        // the handle carries one stream position. Only those two steps need the lock.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto chosen = winner(id);
 
-        result.generation = chosen->slot_generation;
-        if (chosen->deleted()) {
-            result.tombstone = true;
-            return result;
-        }
-        if (chosen->damaged() || !chosen->addresses_record()) {
-            return result;
-        }
-
-        // A power cut between the record and its index slot leaves the newer slot pointing
-        // at bytes that no longer match. The older generation in the other half still holds
-        // the column, so it is read instead of failing the chunk.
-        const int winning = winner_slot(id);
-        std::expected<void, TrfError> failure = std::unexpected(make_chunk_error(
-            TrfErrorCode::CrcMismatch, id, "no record matched its index"));
-
-        for (int pass = 0; pass < 2; ++pass) {
-            const auto& candidate = slots_[id][pass == 0 ? winning : 1 - winning];
-            if (!candidate || candidate->deleted() || candidate->damaged() ||
-                !candidate->addresses_record()) {
-                continue;
-            }
-
-            auto read = read_slot(*candidate, id, out);
-            if (read) {
-                result.present = true;
-                result.generation = candidate->slot_generation;
-                result.compression = candidate->compression;
-                result.edited = candidate->edited();
-                result.wire_ready = candidate->wire_ready();
-                result.light_full = candidate->light_full();
+            LoadResult result;
+            if (!chosen) {
                 return result;
             }
 
-            // Only damaged bytes fall back; an I/O error or a broken codec would fail the
-            // other half the same way.
-            failure = read;
-            if (read.error().code != TrfErrorCode::CrcMismatch) {
-                out.clear();
-                return std::unexpected(read.error());
+            result.generation = chosen->slot_generation;
+            if (chosen->deleted()) {
+                result.tombstone = true;
+                return result;
             }
-            out.clear();
+            if (chosen->damaged() || !chosen->addresses_record()) {
+                return result;
+            }
+
+            // A power cut between the record and its index slot leaves the newer slot pointing
+            // at bytes that no longer match. The older generation in the other half still
+            // holds the column, so it is kept as the fallback.
+            const int winning = winner_slot(id);
+            const auto& first = slots_[id][winning];
+            const auto& second = slots_[id][1 - winning];
+            if (first && !first->deleted() && !first->damaged() && first->addresses_record()) {
+                primary = *first;
+            }
+            if (second && !second->deleted() && !second->damaged() && second->addresses_record()) {
+                fallback = *second;
+            }
         }
 
-        return std::unexpected(failure.error());
+        const auto attempt = [&](const Slot& slot) -> std::expected<void, TrfError> {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (auto read = read_record(slot); !read) {
+                    return std::unexpected(read.error());
+                }
+            }
+            // The CRC and the decompression are the expensive half, so they run after the
+            // lock is released; the bytes they work on are already in this thread's buffer.
+            return decode_record(slot, id, out);
+        };
+
+        const auto loaded = [](const Slot& slot) {
+            LoadResult result;
+            result.present = true;
+            result.generation = slot.slot_generation;
+            result.compression = slot.compression;
+            result.edited = slot.edited();
+            result.wire_ready = slot.wire_ready();
+            result.light_full = slot.light_full();
+            return result;
+        };
+
+        if (!primary) {
+            return LoadResult{};
+        }
+
+        auto read = attempt(*primary);
+        if (read) {
+            return loaded(*primary);
+        }
+
+        // Only damaged bytes fall back; an I/O error or a broken codec would fail the other
+        // half the same way.
+        if (read.error().code != TrfErrorCode::CrcMismatch) {
+            out.clear();
+            return std::unexpected(read.error());
+        }
+        out.clear();
+
+        if (fallback) {
+            auto older = attempt(*fallback);
+            if (older) {
+                return loaded(*fallback);
+            }
+            return std::unexpected(older.error());
+        }
+
+        return std::unexpected(read.error());
     }
 
     std::expected<LoadResult, TrfError> TrfRegion::peek(std::int32_t cx, std::int32_t cz) const {
@@ -872,6 +913,44 @@ namespace terila::world::trf {
         return compact_locked();
     }
 
+    std::expected<void, TrfError> TrfRegion::reopen_handle(
+        std::optional<std::uint64_t> expected_generation) {
+
+        file_.close();
+        auto opened = TrfFile::open(path_);
+        if (!opened) {
+            return std::unexpected(opened.error());
+        }
+        if (auto locked = opened->lock_exclusive(); !locked) {
+            return std::unexpected(locked.error());
+        }
+
+        auto size = opened->size();
+        if (!size) {
+            return std::unexpected(size.error());
+        }
+        if (*size < data_start + footer_size) {
+            return std::unexpected(make_error(TrfErrorCode::CorruptHeader,
+                "region file shrank below its metadata after the swap"));
+        }
+
+        if (expected_generation) {
+            std::array<std::byte, header_size> bytes{};
+            if (auto read = opened->read_at(0, bytes); !read) {
+                return std::unexpected(read.error());
+            }
+            const auto decoded = Header::decode(bytes);
+            if (!decoded || decoded->generation != *expected_generation) {
+                return std::unexpected(make_error(TrfErrorCode::CorruptHeader,
+                    "region file after the swap is not the one that was written"));
+            }
+        }
+
+        file_ = std::move(*opened);
+        file_size_ = *size;
+        return {};
+    }
+
     std::expected<void, TrfError> TrfRegion::compact_locked() {
         auto temporary = path_;
         temporary += ".tmp";
@@ -948,7 +1027,7 @@ namespace terila::world::trf {
                 continue;
             }
 
-            static thread_local std::vector<std::byte> record;
+            auto& record = record_buffer();
             record.resize(chosen->stored_size);
             if (auto read = file_.read_at(chosen->record_offset, record); !read) {
                 return std::unexpected(read.error());
@@ -1013,27 +1092,26 @@ namespace terila::world::trf {
 #endif
 
         if (auto replaced = TrfFile::replace(temporary, path_); !replaced) {
+            // The old file is still in place, but this region closed its handle for the swap:
+            // without opening it again every later save would fail on a closed file.
+            (void)reopen_handle(std::nullopt);
             return std::unexpected(replaced.error());
         }
         // A directory flush is advisory: the rename already happened, so a failure here
         // leaves nothing to roll back.
         (void)TrfFile::sync_directory(path_.parent_path());
 
-        file_.close();
-        auto reopened = TrfFile::open(path_);
-        if (!reopened) {
-            return std::unexpected(reopened.error());
-        }
-        // The replacement is a new handle: without taking the lock again, another process
-        // could open the same file while this region keeps writing to it.
-        if (auto locked = reopened->lock_exclusive(); !locked) {
-            return std::unexpected(locked.error());
+        if (auto reopened = reopen_handle(next.generation); !reopened) {
+            // The bytes on disk may be the compacted file already, so the in-memory header is
+            // no longer trusted; a handle without the check keeps later calls from writing
+            // through a closed file.
+            const auto failure = reopened.error();
+            (void)reopen_handle(std::nullopt);
+            return std::unexpected(failure);
         }
 
-        file_ = std::move(*reopened);
         header_ = next;
         slots_ = rebuilt;
-        file_size_ = target_size;
         header_dirty_ = false;
         footer_dirty_ = false;
         return {};

@@ -76,6 +76,9 @@ namespace terila::world::trf {
         std::condition_variable done_;
         std::deque<Entry> queue_;
         std::uint64_t next_sequence_ = 1;
+        // The sequence the writer thread took off the front and is writing right now, so the
+        // drop rule can leave it alone and the writer can pop_front instead of scanning.
+        std::uint64_t in_flight_ = 0;
         // Read without the lock on the io thread's per-tick pending() check, so the common
         // case costs one atomic load instead of taking the queue lock every tick.
         mutable std::atomic<std::uint64_t> completed_{ 0 };
