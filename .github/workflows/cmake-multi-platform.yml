@@ -15,9 +15,14 @@ jobs:
       # and clang builds of 26.3 (and likewise of 26.4) never compile at the same
       # time — at most one Ubuntu runner per release is busy. The Windows legs
       # get a per-leg group instead: they are the long pole and must stay parallel.
+      # The run id is part of the group on purpose: concurrency groups keep only
+      # one running and one pending job, and a newer request cancels the pending
+      # one — without it, a second push could cancel this run's waiting clang
+      # leg and leave the check missing. Scoped per run, the two compilers of a
+      # release still queue while unrelated runs never interfere.
       group: >-
         ${{ matrix.os == 'ubuntu-latest'
-            && format('build-ubuntu-{0}', matrix.minecraft_version)
+            && format('build-ubuntu-{0}-{1}', matrix.minecraft_version, github.run_id)
             || format('build-free-{0}-{1}-{2}-{3}', github.run_id, matrix.minecraft_version, matrix.os, matrix.cpp_compiler) }}
       cancel-in-progress: false
 
