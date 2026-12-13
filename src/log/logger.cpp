@@ -82,7 +82,8 @@ namespace terila::log {
             case Level::Warn:     return "\033[33m";
             case Level::Error:    return "\033[31m";
             case Level::Critical: return "\033[1;35m";
-            case Level::Fatal:    return "\033[1;31m"; 
+            case Level::Fatal:    return "\033[1;31m";
+            case Level::Off:      break;
             }
             return "\033[0m";
         }

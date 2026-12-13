@@ -27,8 +27,10 @@ namespace terila::data::json {
         Document& operator=(Document&&) = default;
 
         bool load_text(std::string_view text, std::string& error) {
-            const simdjson::padded_string padded{ text };
-            const auto code = parser_.parse(padded).get(root_);
+            // simdjson reads keys and strings in place, so the padded copy must live as long
+            // as the document: a local copy leaves every value pointing at freed memory.
+            source_ = simdjson::padded_string{ text };
+            const auto code = parser_.parse(source_).get(root_);
             if (code != simdjson::SUCCESS) {
                 error = simdjson::error_message(code);
                 return false;
@@ -39,6 +41,7 @@ namespace terila::data::json {
         simdjson::dom::element root() const noexcept { return root_; }
 
     private:
+        simdjson::padded_string source_;
         simdjson::dom::parser parser_;
         simdjson::dom::element root_{};
     };
@@ -82,7 +85,8 @@ namespace terila::data::json {
         Value(simdjson::dom::element element, bool valid) noexcept
             : element_(element), valid_(valid) {
             if (valid_) {
-                element_.get_array().get(array_);
+                // A value that is not an array keeps the default empty array.
+                (void)element_.get_array().get(array_);
             }
         }
 
@@ -146,6 +150,13 @@ namespace terila::data::json {
         }
 
         bool contains(std::string_view key) const noexcept { return (*this)[key].valid(); }
+
+        // A string literal fallback reads the member. Without this overload the template
+        // below deduces `const char*`, which is not a string type, so it answered the
+        // fallback every time and the data file was never read.
+        std::string value(std::string_view key, const char* fallback) const {
+            return (*this)[key].text(fallback);
+        }
 
         // A typo in a data file reads as the fallback, never as an error the loader has to
         // handle, which is how the game's own readers behave.

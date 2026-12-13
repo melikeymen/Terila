@@ -812,8 +812,9 @@ target_include_directories(trf_tests PRIVATE
 # The saved fuzz inputs are replayed from tests/fuzz/regressions.
 target_compile_definitions(trf_tests PRIVATE
     TERILA_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
-# The portable smoke test also probes the protocol readers.
-target_link_libraries(trf_tests PRIVATE GTest::gtest_main OpenSSL::Crypto)
+# The portable smoke test also probes the protocol readers, which read their files
+# with simdjson.
+target_link_libraries(trf_tests PRIVATE GTest::gtest_main simdjson::simdjson OpenSSL::Crypto)
 terila_copy_runtime(trf_tests)
 
 # libFuzzer targets, one executable per byte-facing parser so their corpora stay
