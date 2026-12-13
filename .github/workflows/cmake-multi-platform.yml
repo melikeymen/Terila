@@ -118,8 +118,13 @@ jobs:
       shell: bash
       run: |
         mkdir -p dist
-        find "${{ steps.strings.outputs.build-output-dir }}" -maxdepth 1 -type f \
+        build_dir="${{ steps.strings.outputs.build-output-dir }}"
+        # Single-config generators (Ninja/Make) put binaries at the build root;
+        # the Visual Studio generator on Windows nests them under the config dir.
+        find "$build_dir" -maxdepth 1 -type f \
           \( -perm -111 -o -name '*.exe' -o -name '*.dll' \) -exec cp {} dist/ \;
+        find "$build_dir/${{ matrix.build_type }}" -maxdepth 1 -type f \
+          \( -perm -111 -o -name '*.exe' -o -name '*.dll' \) -exec cp {} dist/ \; 2>/dev/null || true
         ls -la dist
 
     - name: Upload build artifacts
