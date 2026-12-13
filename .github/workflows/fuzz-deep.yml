@@ -205,6 +205,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.waves).w1 }}
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/fuzz-leg
         with:
           leg_items: ${{ toJson(matrix.items) }}
@@ -226,6 +227,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.waves).w2 }}
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/fuzz-leg
         with:
           leg_items: ${{ toJson(matrix.items) }}
@@ -247,6 +249,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.waves).w3 }}
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/fuzz-leg
         with:
           leg_items: ${{ toJson(matrix.items) }}
@@ -268,6 +271,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.waves).w4 }}
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/fuzz-leg
         with:
           leg_items: ${{ toJson(matrix.items) }}
@@ -289,6 +293,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.waves).w5 }}
     steps:
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/fuzz-leg
         with:
           leg_items: ${{ toJson(matrix.items) }}

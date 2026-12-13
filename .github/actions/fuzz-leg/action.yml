@@ -35,7 +35,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@v4
+    # NOTE: the calling job must run actions/checkout first — a local
+    # composite action cannot be resolved before the repo is on disk.
 
     # Same corpus keys as the nightly workflow, one restore per sanitizer —
     # legs only pay for the sanitizers they actually run. restore-keys make
