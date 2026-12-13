@@ -469,15 +469,27 @@ TEST(TrfRegionTest, CompactReclaimsDeadBytesAndKeepsTheLatestPayload) {
     }
 
     const auto dead_before = region.header().dead_bytes;
+    const auto generation = region.header().generation;
     ASSERT_GT(dead_before, 0u);
     ASSERT_TRUE(region.compact().has_value());
     EXPECT_LT(region.header().dead_bytes, dead_before);
+    EXPECT_EQ(region.header().generation, generation + 1);
 
     std::vector<std::byte> loaded;
     const auto result = region.load_chunk(0, 0, loaded);
     ASSERT_TRUE(result.has_value());
     EXPECT_TRUE(result->present);
     EXPECT_EQ(loaded, payload_bytes(1024, 49));
+
+    // The swap replaces the handle, so a save that follows it must reach the new file.
+    const auto next = payload_bytes(640, 7);
+    ASSERT_TRUE(region.save_chunk(4, 5, as_span(next),
+        trf::chunk_flags(false, true, false)).has_value());
+    loaded.clear();
+    const auto reloaded = region.load_chunk(4, 5, loaded);
+    ASSERT_TRUE(reloaded.has_value());
+    EXPECT_TRUE(reloaded->present);
+    EXPECT_EQ(loaded, next);
 }
 
 // The index is not part of a torn header, so a file whose header no longer decodes must still

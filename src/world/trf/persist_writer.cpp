@@ -28,8 +28,11 @@ namespace terila::world::trf {
         // worth less than the one a player changed: the oldest untouched copy gives way, and
         // an edited one is waited for instead of dropped.
         while (queue_.size() >= kMaxQueued) {
-            const auto loose = std::find_if(queue_.begin(), queue_.end(),
-                [](const Entry& entry) { return !entry.edited; });
+            const auto loose = std::find_if(queue_.begin(), queue_.end(), [this](const Entry& entry) {
+                // The entry being written leaves the queue by pop_front, so it must stay
+                // where it is even while the queue is over its limit.
+                return !entry.edited && entry.sequence != in_flight_;
+            });
             if (loose == queue_.end()) {
                 done_.wait(lock, [this] { return queue_.size() < kMaxQueued || stopping_; });
                 continue;
@@ -109,17 +112,26 @@ namespace terila::world::trf {
                     continue;
                 }
                 entry = queue_.front();
+                in_flight_ = entry.sequence;
             }
 
             write(entry);
 
             {
                 std::lock_guard lock(mutex_);
-                const auto written = std::find_if(queue_.begin(), queue_.end(),
-                    [&entry](const Entry& queued) { return queued.sequence == entry.sequence; });
-                if (written != queue_.end()) {
-                    queue_.erase(written);
+                // The front is the entry just written unless an enqueue dropped it, which the
+                // in-flight guard above prevents; the scan stays as the fallback path.
+                if (!queue_.empty() && queue_.front().sequence == entry.sequence) {
+                    queue_.pop_front();
                 }
+                else {
+                    const auto written = std::find_if(queue_.begin(), queue_.end(),
+                        [&entry](const Entry& queued) { return queued.sequence == entry.sequence; });
+                    if (written != queue_.end()) {
+                        queue_.erase(written);
+                    }
+                }
+                in_flight_ = 0;
                 if (entry.sequence > completed_.load(std::memory_order_relaxed)) {
                     completed_.store(entry.sequence, std::memory_order_release);
                 }

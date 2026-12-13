@@ -93,6 +93,11 @@ namespace terila::world::trf {
             const TrfError& failure);
         std::expected<void, TrfError> rebuild_counters(std::uint64_t file_size);
 
+        // Opens the file again after a swap and takes its lock. The size and, when a
+        // generation is given, the header are read back, because a rename that kept the old
+        // bytes would leave every later append at an offset that no header describes.
+        std::expected<void, TrfError> reopen_handle(std::optional<std::uint64_t> expected_generation);
+
         std::expected<void, TrfError> write_header();
         std::expected<void, TrfError> write_footer(bool barrier);
         std::expected<void, TrfError> write_index();
@@ -102,7 +107,10 @@ namespace terila::world::trf {
         int winner_slot(std::uint32_t id) const noexcept;
         int shadow_slot(std::uint32_t id) const noexcept;
 
-        std::expected<void, TrfError> read_slot(const Slot& slot, std::uint32_t id,
+        // The file read copies the record into a per-thread buffer under the region lock;
+        // decode_record checks its CRC and expands it with the lock released.
+        std::expected<void, TrfError> read_record(const Slot& slot) const;
+        std::expected<void, TrfError> decode_record(const Slot& slot, std::uint32_t id,
             std::vector<std::byte>& out) const;
 
         std::expected<void, TrfError> append_record(std::uint32_t id, std::span<const std::byte> payload,
