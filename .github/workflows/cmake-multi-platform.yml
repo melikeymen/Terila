@@ -105,3 +105,22 @@ jobs:
     - name: Test
       working-directory: ${{ steps.strings.outputs.build-output-dir }}
       run: ctest --build-config ${{ matrix.build_type }} --output-on-failure
+
+    # The binaries a leg produced, gathered at the top of the build tree so the
+    # artifact holds executables and their runtime DLLs — not the object files
+    # and fetched dependencies that make up most of the build directory.
+    - name: Collect built binaries
+      shell: bash
+      run: |
+        mkdir -p dist
+        find "${{ steps.strings.outputs.build-output-dir }}" -maxdepth 1 -type f \
+          \( -perm -111 -o -name '*.exe' -o -name '*.dll' \) -exec cp {} dist/ \;
+        ls -la dist
+
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: terila-${{ matrix.minecraft_version }}-${{ matrix.os }}-${{ matrix.cpp_compiler }}
+        path: dist/
+        if-no-files-found: warn
+        retention-days: 14
