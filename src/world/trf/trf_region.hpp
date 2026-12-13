@@ -127,7 +127,15 @@ namespace terila::world::trf {
         // to pay off. Called after a save or a delete, best effort.
         void reclaim_dead_space();
 
-        std::vector<std::byte> build_index_bytes() const;
+        // Rebuilds index_bytes_ from slots_ and refreshes index_crc32c_.
+        void refresh_index();
+
+        // Recomputes index_crc32c_ when index_dirty_; refreshes the buffer first if it
+        // has not been sized yet (a freshly created region).
+        void refresh_index_crc();
+
+        // Writes one slot's encoding into index_bytes_ without touching the rest.
+        void store_index_slot(std::uint32_t id, int slot, const std::optional<Slot>& entry);
 
         std::filesystem::path path_;
         TrfFile file_;
