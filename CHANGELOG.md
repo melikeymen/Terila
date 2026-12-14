@@ -14,6 +14,31 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A generated chunk no longer clears the whole density cache before every column walk. The
+  reset refilled the slot array and then every sample of the chunk wrote into it again; each
+  slot now carries the pass that filled it and a reset only bumps the pass number, so the
+  array is written once per thread instead of once per walk. A wrapped pass number clears the
+  array, so a slot from an old pass can never be read as current.
+- A chunk asks each column of its grid once. Four places in `generate()` still called the
+  uncached `column()` - the fill's own loop, the tree pass, the ground cover and the timed
+  log line - so the same column was mixed from its four cells more than once even though the
+  thread cache already held it. They take `cached_column()` now.
+- The spawn search reads the density field only. `spawn_point()` scanned 1089 columns through
+  `surface_height()`, which also samples the climate, the biome and the surface rules for a
+  column whose height was the only thing the search kept. The new `density_height()` walks the
+  same field and returns the same height, so the chosen spawn does not move.
+- A structure piece is narrowed to the chunk it writes into. `write_plan()` walked every
+  column of a piece's footprint and tested each one's chunk, so a village that spans four
+  chunks paid for its whole footprint in each of them. The beard loop is bounded to the
+  chunk's own sixteen columns, and a piece whose turned bounds miss the chunk is skipped
+  before a single cell is rotated.
+- A section row is packed in registers. `pack_nibbles` and `count_nonzero` of the AVX2 and
+  AVX-512 sets had loops of 32 and 64 bytes only, and the light engine asks them for one 16
+  byte row, so every row went to the scalar tail below the loop. Both sets step through 16
+  bytes in one 128 bit register now. `WorldgenPackingBench.Backends` also times that row, one
+  sixteen byte pack and count per round; on this machine 1000 rows cost 14.5 to 14.6 ns per
+  row on AVX2 and 19.4 ns on AVX-512 before, against 8.5 ns and 7.7 ns after. The SSE2 set
+  already took the row in one register and stays at 11.9 ns.
 - A save no longer walks all 1024 index entries to keep the dead-space total. The region kept
   the sum of its live record sizes nowhere, so every save and every delete re-read the whole
   index to clamp `dead_bytes`; it now keeps that sum in memory and moves it by the one slot that
@@ -151,6 +176,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The server walks and streams one overworld. `main()` built a generator of its own for the
+  spawn point, the mob ground and the population, while every connection streamed the one in
+  `WorldContext`; both held the same seed, but the light properties of the blocks only reached
+  the copy nothing streamed. `main()` now takes the shared generator and initialises it in
+  place, so the light table built from the block data is the table the generated chunks use,
+  and a window, a slab or a torch no longer falls back to the generator's short table. The
+  connection path builds the same table from the registry, because the nether and the end are
+  initialised there on the first trip into them and had no table at all.
 - A region reclaims its dead space before it reaches the 4 GiB cap. Compaction used to run
   only when a record no longer fit, so a column rewritten many times carried every older
   copy until the file hit the cap, which is when the rewrite is largest and the wait

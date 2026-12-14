@@ -184,7 +184,9 @@ namespace terila::world::worldgen {
             double y = 0.0;
             double z = 0.0;
             double value = 0.0;
-            bool valid = false;
+            // The pass that wrote the slot. A new pass bumps the counter of the context, so
+            // the old contents stop matching without a write per slot.
+            std::uint32_t stamp = 0;
         };
 
         // A noise channel with y_scale 0 answers the same value for every height of a column,
@@ -218,14 +220,26 @@ namespace terila::world::worldgen {
         // field of the other.
         std::uint64_t lattice_world = 0;
         int recursion = 0;
+        // The pass number the slots of `owned` belong to.
+        std::uint32_t slot_stamp = 0;
 
         void reset(int slot_count) {
             column_tops = nullptr;
-            if (slots == nullptr) {
-                slots = &owned;
+            const auto wanted = static_cast<std::size_t>(slot_count);
+            if (owned.size() != wanted) {
+                owned.assign(wanted, CacheSlot{});
+                slot_stamp = 0;
             }
-            owned.assign(static_cast<std::size_t>(slot_count), CacheSlot{});
             slots = &owned;
+            // One increment retires every slot of the previous pass. A chunk asks for
+            // thousands of these, so the array is never written here.
+            ++slot_stamp;
+            if (slot_stamp == 0) {
+                for (CacheSlot& slot : owned) {
+                    slot.stamp = 0;
+                }
+                slot_stamp = 1;
+            }
             recursion = 0;
         }
 
@@ -711,11 +725,12 @@ namespace terila::world::worldgen {
                     return eval_of(node.a, x, y, z, context);
                 }
                 auto& slot = (*context.slots)[static_cast<std::size_t>(node.cache_index)];
-                if (slot.valid && slot.x == x && slot.y == y && slot.z == z) {
+                if (slot.stamp == context.slot_stamp && slot.x == x && slot.y == y &&
+                    slot.z == z) {
                     return slot.value;
                 }
                 const double value = eval_of(node.a, x, y, z, context);
-                slot = EvalContext::CacheSlot{ x, y, z, value, true };
+                slot = EvalContext::CacheSlot{ x, y, z, value, context.slot_stamp };
                 return value;
             }
             // Nothing is blended while a chunk is generated from scratch, so the weight is
