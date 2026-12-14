@@ -38,6 +38,41 @@ runs:
     # NOTE: the calling job must run actions/checkout first — a local
     # composite action cannot be resolved before the repo is on disk.
 
+    # Same corpus keys as the nightly workflow, one restore per sanitizer —
+    # legs only pay for the sanitizers they actually run. restore-keys make
+    # a later round pick up the corpus the previous round just saved.
+    - name: Restore corpus (none)
+      if: ${{ contains(inputs.san_list, 'none') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-none
+        key: fuzz-corpus-none-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-none-
+
+    - name: Restore corpus (address)
+      if: ${{ contains(inputs.san_list, 'address') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address
+        key: fuzz-corpus-address-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-address-
+
+    - name: Restore corpus (undefined)
+      if: ${{ contains(inputs.san_list, 'undefined') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined
+        key: fuzz-corpus-undefined-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-undefined-
+
+    - name: Restore corpus (thread)
+      if: ${{ contains(inputs.san_list, 'thread') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread
+        key: fuzz-corpus-thread-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: fuzz-corpus-thread-
+
     # The driver walks this leg's items once; each round is a separate
     # matrix job. Builds are cached per (sanitizer, version) pair inside
     # the leg so two groups on the same pair share one compile.
@@ -272,6 +307,34 @@ runs:
         path: fuzz-bins/
         if-no-files-found: ignore
         retention-days: 14
+
+    - name: Save corpus (none)
+      if: ${{ always() && contains(inputs.san_list, 'none') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-none
+        key: fuzz-corpus-none-${{ github.run_id }}-${{ inputs.leg }}
+
+    - name: Save corpus (address)
+      if: ${{ always() && contains(inputs.san_list, 'address') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-address
+        key: fuzz-corpus-address-${{ github.run_id }}-${{ inputs.leg }}
+
+    - name: Save corpus (undefined)
+      if: ${{ always() && contains(inputs.san_list, 'undefined') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-undefined
+        key: fuzz-corpus-undefined-${{ github.run_id }}-${{ inputs.leg }}
+
+    - name: Save corpus (thread)
+      if: ${{ always() && contains(inputs.san_list, 'thread') }}
+      uses: actions/cache/save@v4
+      with:
+        path: corpus-thread
+        key: fuzz-corpus-thread-${{ github.run_id }}-${{ inputs.leg }}
 
     # Crash report uses the plaintext names (they still exist locally); the
     # issue tells the reader the reproducer ships encrypted.
