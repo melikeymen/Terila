@@ -73,31 +73,11 @@ jobs:
         ${{ matrix.cpp_compiler }} --version | head -1
         (command -v ninja && ninja --version) || echo "ninja not present"
 
-    # ccache wraps the compiler: unchanged translation units are served from the cache
-    # instead of being recompiled. The key is per-os, per-compiler and per-release so the
-    # matrix jobs never share entries.
-    - name: Set up ccache
-      uses: hendrikmuhs/ccache-action@v1.2
-      with:
-        key: ${{ runner.os }}-${{ matrix.cpp_compiler }}-${{ matrix.minecraft_version }}-ccache
-        max-size: 500M
-        update-package-index: true
-
-    - name: Cache FetchContent
-      uses: actions/cache@v4
-      with:
-        path: ${{ steps.strings.outputs.build-output-dir }}/_deps
-        key: ${{ runner.os }}-${{ matrix.cpp_compiler }}-${{ matrix.minecraft_version }}-deps-${{ hashFiles('CMakeLists.txt') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ matrix.cpp_compiler }}-deps-
-
     - name: Configure CMake
       run: >-
         cmake -B ${{ steps.strings.outputs.build-output-dir }}
         -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
         -DCMAKE_C_COMPILER=${{ matrix.c_compiler }}
-        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-        -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
         -DTERILA_MC_TARGET="${{ matrix.minecraft_version }}"
         -S ${{ github.workspace }}
