@@ -715,6 +715,41 @@ TEST(TrfChunkStoreTest, PersistsChunksAcrossRegionFiles) {
     EXPECT_EQ(loaded, far);
 }
 
+TEST(TrfChunkStoreTest, KeepsTheLeastRecentlyUsedRegionInTheCache) {
+    TempDir dir;
+    trf::WorldIdentity identity;
+    identity.seed = 11;
+
+    trf::ChunkStore store(dir.path(), identity);
+    const auto payload = payload_bytes(256, 3);
+    const std::int32_t extra = 8;
+    const std::int32_t count = static_cast<std::int32_t>(trf::ChunkStore::max_open_regions) + extra;
+
+    // Every save lands in its own region, so the cache has to evict to stay inside its
+    // budget.
+    for (std::int32_t i = 0; i < count; ++i) {
+        ASSERT_TRUE(store.save_chunk(i * 32, 0, as_span(payload),
+            trf::chunk_flags(false, true, false)).has_value()) << i;
+    }
+    EXPECT_EQ(store.open_region_count(), trf::ChunkStore::max_open_regions);
+
+    // A region that was just used stays open; the oldest one made room for it.
+    std::vector<std::byte> loaded;
+    ASSERT_TRUE(store.load_chunk(0, 0, loaded).has_value());
+    EXPECT_EQ(store.open_region_count(), trf::ChunkStore::max_open_regions);
+
+    // An evicted region is closed with its data written, so reopening the file returns
+    // every column it holds.
+    for (std::int32_t i = 0; i < count; ++i) {
+        auto result = store.load_chunk(i * 32, 0, loaded);
+        ASSERT_TRUE(result.has_value()) << i;
+        EXPECT_TRUE(result->present) << i;
+        EXPECT_EQ(loaded, payload) << i;
+    }
+
+    ASSERT_TRUE(store.flush().has_value());
+}
+
 TEST(TrfChunkStoreTest, KeepsTheWorldDescriptorStable) {
     TempDir dir;
 

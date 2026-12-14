@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -58,6 +59,12 @@ namespace terila::world::trf {
 
         std::expected<void, TrfError> flush();
 
+        // How many region files the cache holds right now. Never more than
+        // max_open_regions; a test reads it to see that eviction runs.
+        std::size_t open_region_count() const;
+
+        static constexpr std::size_t max_open_regions = 64;
+
         const std::filesystem::path& region_directory() const noexcept { return directory_; }
 
     private:
@@ -65,9 +72,11 @@ namespace terila::world::trf {
             std::int32_t cz, bool create = true);
         std::filesystem::path region_path(std::int32_t rx, std::int32_t rz) const;
 
+        // The iterator points into lru_, so a hit moves the entry to the front with a
+        // splice instead of searching the cache for the oldest counter.
         struct CachedRegion {
             std::shared_ptr<TrfRegion> region;
-            std::uint64_t last_used = 0;
+            std::list<std::uint64_t>::iterator lru;
         };
 
         std::filesystem::path directory_;
@@ -78,7 +87,8 @@ namespace terila::world::trf {
         // Keys a thread is opening right now. A second viewer waits for the first instead of
         // opening the same file, because two handles would fight over the exclusive lock.
         std::unordered_set<std::uint64_t> opening_;
-        std::uint64_t access_clock_ = 0;
+        // Least recently used first. The back() entry is the one an insert evicts.
+        std::list<std::uint64_t> lru_;
     };
 
     std::uint8_t chunk_flags(bool edited, bool wire_ready, bool light_full);
