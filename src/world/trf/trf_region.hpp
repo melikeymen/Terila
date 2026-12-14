@@ -72,7 +72,11 @@ namespace terila::world::trf {
 
         std::expected<void, TrfError> flush();
 
-        void close() noexcept;
+        // Writes the metadata and closes the file. A caller that only drops the last
+        // reference passes sync = false: the bytes reach the OS cache and the store's own
+        // flush() pushes them to the disk, which keeps an eviction from waiting on a disk
+        // round trip that the next flush would do anyway.
+        void close(bool sync = true) noexcept;
 
         const Header& header() const noexcept { return header_; }
         const std::filesystem::path& path() const noexcept { return path_; }

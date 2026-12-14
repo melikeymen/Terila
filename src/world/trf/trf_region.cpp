@@ -54,7 +54,7 @@ namespace terila::world::trf {
         close();
     }
 
-    void TrfRegion::close() noexcept {
+    void TrfRegion::close(bool sync) noexcept {
         if (!file_.valid()) {
             return;
         }
@@ -63,7 +63,9 @@ namespace terila::world::trf {
             (void)write_footer(false);
             (void)write_header();
         }
-        (void)file_.barrier();
+        if (sync) {
+            (void)file_.barrier();
+        }
         file_.close();
     }
 

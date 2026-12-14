@@ -20,6 +20,9 @@ All notable changes to Terila, newest first. Format follows
   lowest counter on every insert; it now keeps a least-recently-used list and moves a hit to
   the front, so an insert costs one list splice. The evicted region is closed outside the
   cache lock and only when no worker still holds it, and it no longer forces a disk barrier:
+  the bytes reach the OS cache, a region that comes back is written again, and `flush()`
+  syncs what is still cached when the store shuts down. A new test saves into 72 regions,
+  checks that the cache stops at 64, and reads every column back after the evictions.
 - A region keeps its index in memory for as long as the file is open. A save or a delete
   rewrites the one 64-byte slot that changed, and the footer takes the checksum from that
   buffer, so writing the footer no longer encodes all 1024 entries and 128 KiB of index on
