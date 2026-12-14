@@ -1,5 +1,6 @@
 #include "world/trf/trf_file.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <limits>
@@ -8,7 +9,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winioctl.h>
-#include <io.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -25,6 +25,11 @@ namespace terila::world::trf {
         }
 
 #ifdef _WIN32
+
+        std::string windows_error_detail(const char* what) {
+            return std::string(what) + " (windows error " + std::to_string(GetLastError()) + ")";
+        }
+
         std::wstring wide_path(const std::filesystem::path& path) {
             std::wstring text = path.wstring();
             if (text.size() >= 240 && text.rfind(L"\\\\?\\", 0) != 0) {
@@ -32,49 +37,44 @@ namespace terila::world::trf {
             }
             return text;
         }
-#endif
 
-        // Sets the logical size of a region. On Windows _chsize_s grows a file by writing
-        // zeroes through it, which allocates every block of a sparse region; SetEndOfFile
-        // only moves the end of the file, so the unwritten tail stays unallocated and a
-        // region costs what it actually stores.
-        std::expected<void, TrfError> set_file_size(std::FILE* handle, std::uint64_t size) {
-#ifdef _WIN32
-            const intptr_t raw = _get_osfhandle(_fileno(handle));
-            if (raw == -1) {
-                return std::unexpected(make_error(TrfErrorCode::Io,
-                    "cannot size region: no file handle"));
-            }
-            HANDLE device = reinterpret_cast<HANDLE>(raw);
+        HANDLE raw_handle(void* handle) noexcept {
+            return reinterpret_cast<HANDLE>(handle);
+        }
+
+        OVERLAPPED offset_only(std::uint64_t offset) noexcept {
+            OVERLAPPED overlapped{};
+            overlapped.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFu);
+            overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
+            return overlapped;
+        }
+
+        // Sets the logical size of a region. _chsize_s grows a file by writing zeroes through
+        // it, which allocates every block of a sparse region; SetEndOfFile only moves the end
+        // of the file, so the unwritten tail stays unallocated and a region costs what it
+        // actually stores.
+        std::expected<void, TrfError> set_file_size(HANDLE handle, std::uint64_t size) {
             LARGE_INTEGER target;
             target.QuadPart = static_cast<LONGLONG>(size);
-            if (SetFilePointerEx(device, target, nullptr, FILE_BEGIN) == 0 ||
-                SetEndOfFile(device) == 0) {
+            if (SetFilePointerEx(handle, target, nullptr, FILE_BEGIN) == 0 ||
+                SetEndOfFile(handle) == 0) {
                 return std::unexpected(make_error(TrfErrorCode::Io,
-                    "cannot size region (windows error " +
-                    std::to_string(GetLastError()) + ")"));
+                    windows_error_detail("cannot size region")));
             }
             return {};
+        }
+
 #else
-            if (ftruncate(fileno(handle), static_cast<off_t>(size)) != 0) {
+
+        std::expected<void, TrfError> set_file_size(int fd, std::uint64_t size) {
+            if (ftruncate(fd, static_cast<off_t>(size)) != 0) {
                 return std::unexpected(make_error(TrfErrorCode::Io,
                     system_error_detail("cannot size region")));
             }
             return {};
-#endif
         }
 
-        std::FILE* open_handle(const std::filesystem::path& path, const char* mode) {
-#ifdef _WIN32
-            std::wstring wide_mode;
-            for (const char* c = mode; *c; ++c) {
-                wide_mode.push_back(static_cast<wchar_t>(*c));
-            }
-            return _wfopen(wide_path(path).c_str(), wide_mode.c_str());
-#else
-            return std::fopen(path.c_str(), mode);
 #endif
-        }
 
     }
 
@@ -82,33 +82,61 @@ namespace terila::world::trf {
         close();
     }
 
-    TrfFile::TrfFile(TrfFile&& other) noexcept : file_(other.file_) {
-        other.file_ = nullptr;
+    TrfFile::TrfFile(TrfFile&& other) noexcept : handle_(other.handle_) {
+#ifdef _WIN32
+        other.handle_ = nullptr;
+#else
+        other.handle_ = -1;
+#endif
     }
 
     TrfFile& TrfFile::operator=(TrfFile&& other) noexcept {
         if (this != &other) {
             close();
-            file_ = other.file_;
-            other.file_ = nullptr;
+            handle_ = other.handle_;
+#ifdef _WIN32
+            other.handle_ = nullptr;
+#else
+            other.handle_ = -1;
+#endif
         }
         return *this;
     }
 
     void TrfFile::close() noexcept {
-        if (file_ != nullptr) {
-            std::fclose(file_);
-            file_ = nullptr;
+        if (!valid()) {
+            return;
         }
+#ifdef _WIN32
+        CloseHandle(raw_handle(handle_));
+        handle_ = nullptr;
+#else
+        ::close(handle_);
+        handle_ = -1;
+#endif
     }
 
     std::expected<TrfFile, TrfError> TrfFile::open(const std::filesystem::path& path) {
         TrfFile file;
-        file.file_ = open_handle(path, "r+b");
-        if (file.file_ == nullptr) {
+#ifdef _WIN32
+        file.handle_ = CreateFileW(wide_path(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (file.handle_ == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            file.handle_ = nullptr;
+            const auto code = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                ? TrfErrorCode::NotFound
+                : TrfErrorCode::Io;
+            return std::unexpected(make_error(code, windows_error_detail("cannot open region")));
+        }
+#else
+        file.handle_ = ::open(path.c_str(), O_RDWR);
+        if (file.handle_ < 0) {
             const auto code = errno == ENOENT ? TrfErrorCode::NotFound : TrfErrorCode::Io;
             return std::unexpected(make_error(code, system_error_detail("cannot open region")));
         }
+#endif
         return file;
     }
 
@@ -120,30 +148,41 @@ namespace terila::world::trf {
             return {};
         }
 
-        std::FILE* handle = open_handle(path, "w+b");
-        if (handle == nullptr) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("cannot create region")));
+#ifdef _WIN32
+        HANDLE handle = CreateFileW(wide_path(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            return std::unexpected(make_error(TrfErrorCode::Io,
+                windows_error_detail("cannot create region")));
         }
 
-#ifdef _WIN32
-        const intptr_t raw = _get_osfhandle(_fileno(handle));
-        if (raw != -1) {
-            HANDLE device = reinterpret_cast<HANDLE>(raw);
-            DWORD returned = 0;
-            // Sparse before the extension; otherwise the file becomes dense.
-            DeviceIoControl(device, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr);
-        }
-#endif
+        DWORD returned = 0;
+        // Sparse before the extension; otherwise the file becomes dense.
+        DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr);
 
         if (auto sized = set_file_size(handle, size); !sized) {
-            std::fclose(handle);
+            CloseHandle(handle);
             std::filesystem::remove(path, ec);
             return sized;
         }
 
-        std::fflush(handle);
-        std::fclose(handle);
+        CloseHandle(handle);
         return {};
+#else
+        const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) {
+            return std::unexpected(make_error(TrfErrorCode::Io,
+                system_error_detail("cannot create region")));
+        }
+        if (auto sized = set_file_size(fd, size); !sized) {
+            ::close(fd);
+            std::filesystem::remove(path, ec);
+            return sized;
+        }
+        ::close(fd);
+        return {};
+#endif
     }
 
     std::expected<void, TrfError> TrfFile::replace(const std::filesystem::path& from,
@@ -195,23 +234,54 @@ namespace terila::world::trf {
     std::expected<void, TrfError> TrfFile::read_at(std::uint64_t offset,
         std::span<std::byte> out) const {
 
-        if (file_ == nullptr) {
+        if (!valid()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "read from a closed region"));
-        }
-#ifdef _WIN32
-        if (_fseeki64(file_, static_cast<__int64>(offset), SEEK_SET) != 0) {
-#else
-        if (fseeko(file_, static_cast<off_t>(offset), SEEK_SET) != 0) {
-#endif
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("seek failed")));
         }
         if (out.empty()) {
             return {};
         }
-        const std::size_t read = std::fread(out.data(), 1, out.size(), file_);
-        if (read != out.size()) {
+
+        std::size_t done = 0;
+#ifdef _WIN32
+        const HANDLE handle = raw_handle(handle_);
+        while (done < out.size()) {
+            const std::size_t left = out.size() - done;
+            const DWORD want = static_cast<DWORD>(std::min<std::size_t>(left, 0x7FFFFFFFu));
+            OVERLAPPED overlapped = offset_only(offset + done);
+            DWORD read = 0;
+            if (ReadFile(handle, out.data() + done, want, &read, &overlapped) == 0) {
+                if (GetLastError() == ERROR_HANDLE_EOF) {
+                    break;
+                }
+                return std::unexpected(make_error(TrfErrorCode::Io,
+                    windows_error_detail("read failed")));
+            }
+            if (read == 0) {
+                break;
+            }
+            done += read;
+        }
+#else
+        while (done < out.size()) {
+            const ssize_t read = pread(handle_, out.data() + done, out.size() - done,
+                static_cast<off_t>(offset + done));
+            if (read < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return std::unexpected(make_error(TrfErrorCode::Io,
+                    system_error_detail("read failed")));
+            }
+            if (read == 0) {
+                break;
+            }
+            done += static_cast<std::size_t>(read);
+        }
+#endif
+
+        if (done != out.size()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "short read: expected " +
-                std::to_string(out.size()) + " bytes, got " + std::to_string(read)));
+                std::to_string(out.size()) + " bytes, got " + std::to_string(done)));
         }
         return {};
     }
@@ -219,48 +289,73 @@ namespace terila::world::trf {
     std::expected<void, TrfError> TrfFile::write_at(std::uint64_t offset,
         std::span<const std::byte> data) {
 
-        if (file_ == nullptr) {
+        if (!valid()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "write to a closed region"));
-        }
-#ifdef _WIN32
-        if (_fseeki64(file_, static_cast<__int64>(offset), SEEK_SET) != 0) {
-#else
-        if (fseeko(file_, static_cast<off_t>(offset), SEEK_SET) != 0) {
-#endif
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("seek failed")));
         }
         if (data.empty()) {
             return {};
         }
-        const std::size_t written = std::fwrite(data.data(), 1, data.size(), file_);
-        if (written != data.size()) {
+
+        std::size_t done = 0;
+#ifdef _WIN32
+        const HANDLE handle = raw_handle(handle_);
+        while (done < data.size()) {
+            const std::size_t left = data.size() - done;
+            const DWORD want = static_cast<DWORD>(std::min<std::size_t>(left, 0x7FFFFFFFu));
+            OVERLAPPED overlapped = offset_only(offset + done);
+            DWORD written = 0;
+            if (WriteFile(handle, data.data() + done, want, &written, &overlapped) == 0) {
+                return std::unexpected(make_error(TrfErrorCode::Io,
+                    windows_error_detail("write failed")));
+            }
+            if (written == 0) {
+                break;
+            }
+            done += written;
+        }
+#else
+        while (done < data.size()) {
+            const ssize_t written = pwrite(handle_, data.data() + done, data.size() - done,
+                static_cast<off_t>(offset + done));
+            if (written < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return std::unexpected(make_error(TrfErrorCode::Io,
+                    system_error_detail("write failed")));
+            }
+            if (written == 0) {
+                break;
+            }
+            done += static_cast<std::size_t>(written);
+        }
+#endif
+
+        if (done != data.size()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "short write: expected " +
-                std::to_string(data.size()) + " bytes, got " + std::to_string(written)));
+                std::to_string(data.size()) + " bytes, got " + std::to_string(done)));
         }
         return {};
     }
 
     std::expected<void, TrfError> TrfFile::resize(std::uint64_t size) {
-        if (file_ == nullptr) {
+        if (!valid()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "resize on a closed region"));
         }
-        if (std::fflush(file_) != 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("flush failed")));
-        }
-        return set_file_size(file_, size);
+#ifdef _WIN32
+        return set_file_size(raw_handle(handle_), size);
+#else
+        return set_file_size(handle_, size);
+#endif
     }
 
     std::expected<void, TrfError> TrfFile::lock_exclusive() {
-        if (file_ == nullptr) {
+        if (!valid()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "lock on a closed region"));
         }
 #ifdef _WIN32
-        const intptr_t raw = _get_osfhandle(_fileno(file_));
-        if (raw == -1) {
-            return std::unexpected(make_error(TrfErrorCode::Io, "lock: no file handle"));
-        }
         OVERLAPPED overlapped{};
-        if (!LockFileEx(reinterpret_cast<HANDLE>(raw),
+        if (!LockFileEx(raw_handle(handle_),
                 LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)) {
             const DWORD error = GetLastError();
             if (error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING) {
@@ -272,7 +367,7 @@ namespace terila::world::trf {
         }
         return {};
 #else
-        if (flock(fileno(file_), LOCK_EX | LOCK_NB) != 0) {
+        if (flock(handle_, LOCK_EX | LOCK_NB) != 0) {
             return std::unexpected(make_error(
                 errno == EWOULDBLOCK ? TrfErrorCode::Locked : TrfErrorCode::Io,
                 system_error_detail("cannot lock region")));
@@ -281,29 +376,17 @@ namespace terila::world::trf {
 #endif
     }
 
-    std::expected<void, TrfError> TrfFile::flush_stream() {
-        if (file_ == nullptr) {
-            return std::unexpected(make_error(TrfErrorCode::Io, "flush on a closed region"));
-        }
-        if (std::fflush(file_) != 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("flush failed")));
-        }
-        return {};
-    }
-
     std::expected<void, TrfError> TrfFile::barrier() {
-        if (file_ == nullptr) {
+        if (!valid()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "barrier on a closed region"));
         }
-        if (std::fflush(file_) != 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("flush failed")));
-        }
 #ifdef _WIN32
-        if (_commit(_fileno(file_)) != 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("barrier failed")));
+        if (!FlushFileBuffers(raw_handle(handle_))) {
+            return std::unexpected(make_error(TrfErrorCode::Io,
+                windows_error_detail("barrier failed")));
         }
 #else
-        if (fdatasync(fileno(file_)) != 0) {
+        if (fdatasync(handle_) != 0) {
             return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("barrier failed")));
         }
 #endif
@@ -311,37 +394,23 @@ namespace terila::world::trf {
     }
 
     std::expected<std::uint64_t, TrfError> TrfFile::size() const {
-        if (file_ == nullptr) {
+        if (!valid()) {
             return std::unexpected(make_error(TrfErrorCode::Io, "size of a closed region"));
         }
 #ifdef _WIN32
-        const __int64 current = _ftelli64(file_);
-        if (current < 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("tell failed")));
+        LARGE_INTEGER length;
+        if (!GetFileSizeEx(raw_handle(handle_), &length)) {
+            return std::unexpected(make_error(TrfErrorCode::Io,
+                windows_error_detail("cannot read the region size")));
         }
-        if (_fseeki64(file_, 0, SEEK_END) != 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("seek failed")));
-        }
-        const __int64 end = _ftelli64(file_);
-        _fseeki64(file_, current, SEEK_SET);
-        if (end < 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("tell failed")));
-        }
-        return static_cast<std::uint64_t>(end);
+        return static_cast<std::uint64_t>(length.QuadPart);
 #else
-        const off_t current = ftello(file_);
-        if (current < 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("tell failed")));
+        struct stat info {};
+        if (fstat(handle_, &info) != 0) {
+            return std::unexpected(make_error(TrfErrorCode::Io,
+                system_error_detail("cannot read the region size")));
         }
-        if (fseeko(file_, 0, SEEK_END) != 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("seek failed")));
-        }
-        const off_t end = ftello(file_);
-        fseeko(file_, current, SEEK_SET);
-        if (end < 0) {
-            return std::unexpected(make_error(TrfErrorCode::Io, system_error_detail("tell failed")));
-        }
-        return static_cast<std::uint64_t>(end);
+        return static_cast<std::uint64_t>(info.st_size);
 #endif
     }
 

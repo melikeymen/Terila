@@ -862,9 +862,6 @@ namespace terila::world::trf {
         }
 
         header_dirty_ = true;
-        if (auto flushed = file_.flush_stream(); !flushed) {
-            return std::unexpected(flushed.error());
-        }
         reclaim_dead_space();
         return {};
     }
@@ -963,9 +960,6 @@ namespace terila::world::trf {
         }
 
         header_dirty_ = true;
-        if (auto flushed = file_.flush_stream(); !flushed) {
-            return std::unexpected(flushed.error());
-        }
         reclaim_dead_space();
         return true;
     }
