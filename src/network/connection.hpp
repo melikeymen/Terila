@@ -449,7 +449,8 @@ namespace terila::network {
         // Light belongs to a chunk, so an edited chunk has to be lit again before it is
         // encoded: a dug-out cell otherwise keeps the darkness it had while it was solid.
         void relight_chunk(terila::world::Chunk& chunk);
-        void queue_chunk_area(std::int32_t center_cx, std::int32_t center_cz);
+        void queue_chunk_area(std::int32_t center_cx, std::int32_t center_cz,
+            std::int32_t dir_x = 0, std::int32_t dir_z = 0);
         void forget_far_chunks(std::int32_t center_cx, std::int32_t center_cz);
         // The stream is a coroutine: one step per pump, so a full write queue only pauses
         // it instead of losing the batch it was in the middle of.
