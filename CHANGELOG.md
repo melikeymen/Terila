@@ -14,6 +14,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The chunk area a player is sent follows the game's own test instead of a full square.
+  `queue_chunk_area` kept every column with `max(|dx|, |dz|) <= view_distance`, so a view of
+  ten queued 441 columns where the game's `ChunkTrackingView` asks for the square with the
+  corners cut off - 385 at the same distance - and a generated corner column sat more than
+  twenty chunks from the player. The test now takes one chunk of slack on each axis and
+  compares the squared distance, which is what the game does, so no column the client needs
+  is left out. In one ring the half the player is moving into is queued first: the walk used
+  to start at the north-west corner of every ring, which put the ground ahead of him at the
+  back of the ring no matter where he flew.
 - A save no longer walks all 1024 index entries to keep the dead-space total. The region kept
   the sum of its live record sizes nowhere, so every save and every delete re-read the whole
   index to clamp `dead_bytes`; it now keeps that sum in memory and moves it by the one slot that
@@ -151,6 +160,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A column the player has left no longer keeps its place in the chunk queue. `forget_far_chunks`
+  dropped the column from `sent_chunks_` but left it in `pending_chunks_`, and the queue is
+  what the stream reads, so a column behind the player was still generated and sent, and a
+  column he came back to could be queued twice. Walking away for a few seconds filled the
+  queue with work nobody would see while the ground ahead waited behind it. The same walk now
+  removes those entries, with the distance test the stream itself uses, and the column is
+  queued again only when he returns.
 - A region reclaims its dead space before it reaches the 4 GiB cap. Compaction used to run
   only when a record no longer fit, so a column rewritten many times carried every older
   copy until the file hit the cap, which is when the rewrite is largest and the wait

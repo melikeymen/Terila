@@ -42,6 +42,16 @@ namespace terila::network {
                 std::chrono::steady_clock::now() - started);
         }
 
+        // The area a player is sent: the square of the view distance with the corners taken
+        // off, which is the shape the game itself tests. One chunk of slack on each axis is
+        // part of the test, so a column that sits a chunk off the diagonal still arrives.
+        bool in_view_distance(std::int32_t dx, std::int32_t dz, int view_distance) {
+            const std::int32_t radius = static_cast<std::int32_t>(std::max(1, view_distance));
+            const std::int32_t ax = std::max(0, std::abs(dx) - 1);
+            const std::int32_t az = std::max(0, std::abs(dz) - 1);
+            return ax * ax + az * az < radius * radius;
+        }
+
     } // namespace
 
     std::uint64_t Connection::chunk_key(std::int32_t cx, std::int32_t cz) noexcept {
@@ -598,18 +608,35 @@ namespace terila::network {
         return ok;
     }
 
-    void Connection::queue_chunk_area(std::int32_t center_cx, std::int32_t center_cz) {
-        // Rings go outwards, so the ground under the player arrives first.
-        for (int ring = 0; ring <= view_distance_; ++ring) {
+    void Connection::queue_chunk_area(std::int32_t center_cx, std::int32_t center_cz,
+        std::int32_t dir_x, std::int32_t dir_z) {
+        // Rings go outwards, so the ground under the player arrives first. Inside one ring the
+        // half the player is moving into goes first: the corner of a ring can wait, the column
+        // he is about to fly over cannot.
+        std::vector<ChunkPos> ring_cells;
+        for (int ring = 0; ring <= view_distance_ + 1; ++ring) {
+            ring_cells.clear();
             for (int dz = -ring; dz <= ring; ++dz) {
                 for (int dx = -ring; dx <= ring; ++dx) {
                     if (ring > 0 && std::max(std::abs(dx), std::abs(dz)) != ring) continue;
-
-                    const std::int32_t cx = center_cx + dx;
-                    const std::int32_t cz = center_cz + dz;
-                    if (!sent_chunks_.insert(chunk_key(cx, cz)).second) continue;
-                    pending_chunks_.push_back(ChunkPos{ cx, cz });
+                    if (!in_view_distance(dx, dz, view_distance_)) continue;
+                    ring_cells.push_back(ChunkPos{ center_cx + dx, center_cz + dz });
                 }
+            }
+            if (dir_x != 0 || dir_z != 0) {
+                // The dot product with the direction of travel: a chunk ahead scores high, one
+                // behind low, and the sides stay in the order the ring walked them.
+                std::stable_sort(ring_cells.begin(), ring_cells.end(),
+                    [dir_x, dir_z, center_cx, center_cz](const ChunkPos& a, const ChunkPos& b) {
+                        const auto ahead = [&](const ChunkPos& pos) {
+                            return (pos.x - center_cx) * dir_x + (pos.z - center_cz) * dir_z;
+                        };
+                        return ahead(a) > ahead(b);
+                    });
+            }
+            for (const ChunkPos& pos : ring_cells) {
+                if (!sent_chunks_.insert(chunk_key(pos.x, pos.z)).second) continue;
+                pending_chunks_.push_back(pos);
             }
         }
 
@@ -618,19 +645,24 @@ namespace terila::network {
         pump_chunks();
     }
 
-    // Chunks left far behind are forgotten so they are streamed again on the way back.
+    // Chunks left behind are forgotten so they are streamed again on the way back. A chunk
+    // still waiting for a worker is taken out of the queue in the same walk: the queue is how
+    // far the stream has got, not a list of everything the player once stood near.
     void Connection::forget_far_chunks(std::int32_t center_cx, std::int32_t center_cz) {
-        const int limit = view_distance_ + 2;
         for (auto it = sent_chunks_.begin(); it != sent_chunks_.end();) {
             const auto cx = static_cast<std::int32_t>(*it >> 32);
             const auto cz = static_cast<std::int32_t>(*it & 0xFFFFFFFFu);
-            if (std::abs(cx - center_cx) > limit || std::abs(cz - center_cz) > limit) {
+            if (!in_view_distance(cx - center_cx, cz - center_cz, view_distance_)) {
                 it = sent_chunks_.erase(it);
             }
             else {
                 ++it;
             }
         }
+        pending_chunks_.erase(std::remove_if(pending_chunks_.begin(), pending_chunks_.end(),
+            [center_cx, center_cz, view = view_distance_](const ChunkPos& pos) {
+                return !in_view_distance(pos.x - center_cx, pos.z - center_cz, view);
+            }), pending_chunks_.end());
     }
 
     // Streaming a chunk area is a coroutine. The batch it is in the middle of is its own
@@ -846,6 +878,9 @@ namespace terila::network {
             return;
         }
 
+        // The step the player just took is the direction the stream should lead him into.
+        const std::int32_t dir_x = std::clamp(cx - center_cx_, -1, 1);
+        const std::int32_t dir_z = std::clamp(cz - center_cz_, -1, 1);
         center_cx_ = cx;
         center_cz_ = cz;
         LOG_TRACE(Network, "chunk center moved to ({}, {})", cx, cz);
@@ -856,7 +891,7 @@ namespace terila::network {
         }
 
         forget_far_chunks(cx, cz);
-        queue_chunk_area(cx, cz);
+        queue_chunk_area(cx, cz, dir_x, dir_z);
     }
 
     // Stepping into another dimension replaces the whole world the client holds. The move
