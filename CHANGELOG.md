@@ -7,6 +7,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A checksum of a large buffer runs three independent lanes through the hardware
+  instruction instead of one. One lane waits about three cycles per eight bytes; three lanes
+  fill the pipe, and their checksums join in twelve table lookups, so a 32 KiB or 128 KiB
+  buffer is checksummed about 2.3 times faster: `TERILA_BENCH=1 trf_tests
+  --gtest_filter=TrfBench.CrcSpeed` reports 23.7 to 26.9 GB/s across three runs, against 10.1
+  to 11.3 GB/s with one lane. The bytes on disk do not change; only the order of the same
+  arithmetic does. A new test checks the wide path against the byte-wise checksum at lengths
+  around a lane block, with and without a seed.
 - A chunk store evicts in constant time. The cache used to scan all 64 open regions for the
   lowest counter on every insert; it now keeps a least-recently-used list and moves a hit to
   the front, so an insert costs one list splice. The evicted region is closed outside the
