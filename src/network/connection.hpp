@@ -30,6 +30,7 @@
 #include "world/world_generator.hpp"
 #include "world/trf/trf_store.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -398,10 +399,23 @@ namespace terila::network {
             return block >= 0 ? block / 16 : -((-block + 15) / 16);
         }
 
+        // The world border keeps positions inside int32 chunk coordinates; beyond it a
+        // move packet would mint region files at arbitrary offsets.
+        static constexpr double kWorldBorder = 29'999'984.0;
+
+        static double clamp_world_coord(double v) {
+            return std::clamp(v, -kWorldBorder, kWorldBorder);
+        }
+
         // A position falls into the column it stands in, so a fractional coordinate rounds
-        // down: -0.5 is in column -1, not in column 0.
+        // down: -0.5 is in column -1, not in column 0. Non-finite input clamps to the
+        // border edge rather than casting NaN into int32, which is undefined behaviour.
         static std::int32_t chunk_coordinate(double block) {
-            return chunk_coordinate(static_cast<std::int32_t>(std::floor(block)));
+            if (!std::isfinite(block)) {
+                return 0;
+            }
+            return chunk_coordinate(
+                static_cast<std::int32_t>(std::floor(clamp_world_coord(block))));
         }
 
         // Resolves the block and biome ids the terrain generator needs.

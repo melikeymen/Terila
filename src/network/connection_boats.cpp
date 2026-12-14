@@ -284,9 +284,9 @@ namespace terila::network {
             return;
         }
 
-        player_x_ = move->x;
+        player_x_ = clamp_world_coord(move->x);
         player_y_ = move->y;
-        player_z_ = move->z;
+        player_z_ = clamp_world_coord(move->z);
         update_player_chunk(player_x_, player_z_);
         if (hub_) {
             hub_->move(entity_id_,

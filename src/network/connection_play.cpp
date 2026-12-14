@@ -335,9 +335,13 @@ namespace terila::network {
             const auto y = terila::protocol::read_double(payload.data(), payload.size(), 8);
             const auto z = terila::protocol::read_double(payload.data(), payload.size(), 16);
             if (x.has_value() && y.has_value() && z.has_value()) {
-                player_x_ = *x;
+                if (!std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*z)) {
+                    LOG_WARN(Network, "non-finite move position ignored");
+                    return;
+                }
+                player_x_ = clamp_world_coord(*x);
                 player_y_ = *y;
-                player_z_ = *z;
+                player_z_ = clamp_world_coord(*z);
                 LOG_TRACE(Network, "player moved to ({:.2f}, {:.2f}, {:.2f})", *x, *y, *z);
                 update_player_chunk(*x, *z);
                 if (id == ids.play_move_player_pos_rot && payload.size() >= 32) {

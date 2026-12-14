@@ -8,6 +8,7 @@
 #include "protocol/player_state.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -456,9 +457,12 @@ namespace terila::network {
     }
 
     bool Connection::teleport_player(double x, double y, double z, float yaw, float pitch) {
-        if (state_ != State::Play || closed_) {
+        if (state_ != State::Play || closed_ ||
+            !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
             return false;
         }
+        x = clamp_world_coord(x);
+        z = clamp_world_coord(z);
 
         player_x_ = x;
         player_y_ = y;

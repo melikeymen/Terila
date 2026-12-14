@@ -836,8 +836,12 @@ namespace terila::network {
     }
 
     void Connection::update_player_chunk(double x, double z) {
-        const auto cx = static_cast<std::int32_t>(std::floor(x / 16.0));
-        const auto cz = static_cast<std::int32_t>(std::floor(z / 16.0));
+        if (!std::isfinite(x) || !std::isfinite(z)) {
+            LOG_WARN(Network, "non-finite chunk position ({}, {}) ignored", x, z);
+            return;
+        }
+        const auto cx = chunk_coordinate(x);
+        const auto cz = chunk_coordinate(z);
         if (cx == center_cx_ && cz == center_cz_) {
             return;
         }
@@ -863,9 +867,12 @@ namespace terila::network {
         double z, float yaw, float pitch) {
         using terila::world::dimension_index;
 
-        if (state_ != State::Play || closed_ || kind == dimension_) {
+        if (state_ != State::Play || closed_ || kind == dimension_ ||
+            !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
             return false;
         }
+        x = clamp_world_coord(x);
+        z = clamp_world_coord(z);
 
         const auto previous = dimension_;
         dimension_ = kind;
