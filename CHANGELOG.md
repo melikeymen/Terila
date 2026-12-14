@@ -7,6 +7,19 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A region file is read and written at the offset the call names, through the OS handle
+  itself (`ReadFile`/`WriteFile`, `pread`/`pwrite`) instead of a `std::FILE*` that had to
+  seek first and drop the four kilobyte CRT buffer after every flush. A read no longer moves
+  a cursor a write in flight would use, so the two paths no longer share anything but the
+  handle, and `flush_stream()` is gone because an unbuffered write is already at the OS.
+  `TERILA_BENCH=1 trf_tests --gtest_filter=TrfBench.*` stays inside its noise band on this
+  machine across three runs: 24.4 to 27.9 us per 32 KiB save and 8.6 to 12.9 us per
+  sequential read, against 25.0 and 11.7 before. The gain this enables is a read that runs
+  while another thread appends, not a faster single read.
+- A chunk store evicts in constant time. The cache used to scan all 64 open regions for the
+  lowest counter on every insert; it now keeps a least-recently-used list and moves a hit to
+  the front, so an insert costs one list splice. The evicted region is closed outside the
+  cache lock and only when no worker still holds it, and it no longer forces a disk barrier:
 - A region keeps its index in memory for as long as the file is open. A save or a delete
   rewrites the one 64-byte slot that changed, and the footer takes the checksum from that
   buffer, so writing the footer no longer encodes all 1024 entries and 128 KiB of index on
