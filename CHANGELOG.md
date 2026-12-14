@@ -5,6 +5,18 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A structure whose biomes the generator cannot name no longer sits in every biome. The list
+  of a structure is read from its data tag, which names the full biome registry - `deep_dark`
+  for an ancient city, `lush_caves` for a trial chamber - but the id resolver handed to the
+  structure pass only knew the thirty three surface biomes the terrain paints with. Every
+  name of an ancient city failed, the resolved list came out empty, and an empty list means
+  "anywhere" in `site_in_biomes`, so an ancient city was assembled in every overworld chunk.
+  The resolver now asks the biome registry first and keeps the folded table as its fallback,
+  and a structure whose data names biomes but none of them resolve is left out at load with
+  a warning instead of being placed everywhere.
+
 ### Added
 
 - Tests for two serverbound play readers that had none: `read_use_item` must carry the hand,
@@ -13,6 +25,18 @@ All notable changes to Terila, newest first. Format follows
   byte is rejected instead of read as a shift press.
 
 ### Changed
+
+- The light pass of a chunk that holds a source no longer covers the whole height. A chunk
+  with lava anywhere took the band from the bottom of the world to the top, which is 812k
+  cells of a 46 by 46 column, 714k of them in the halo. The palette of each section already
+  says whether it holds an emitter and light loses a level per block, so the band now stops
+  fifteen blocks past the outermost emitter section. In the overworld, where lava sits below
+  y -54, a band that used to reach y 319 stops near y -34. A chunk without an emitter section
+  also skips the terrain read above its own ground while the sky floods sideways.
+  `worldgen_bench --input input/26.3 --chunks 32 --rounds 5` on this machine reports 3.31 to
+  3.34 s for 32 chunks against 4.40 to 4.44 s before, two runs each, so a chunk goes from
+  about 138 ms to about 104 ms. `all_tests` keeps 629 passing, including the test that
+  compares the lit field with a plain flood fill over the whole height and halo.
 
 - The chunk area a player is sent follows the game's own test instead of a full square.
   `queue_chunk_area` kept every column with `max(|dx|, |dz|) <= view_distance`, so a view of

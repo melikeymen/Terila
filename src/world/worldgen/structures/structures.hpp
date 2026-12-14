@@ -7,6 +7,7 @@
 // how the terrain is made to meet the result all come from the data.
 
 #include "data/input_store.hpp"
+#include "log/logger.hpp"
 #include "world/terrain_biomes.hpp"
 #include "world/terrain_noise.hpp"
 #include "world/worldgen/structures/catalog.hpp"
@@ -116,12 +117,21 @@ namespace terila::world::worldgen {
                 if (shapes.empty()) {
                     continue;
                 }
+                const std::vector<std::string> biome_names = biome_names_of(kind.id);
                 std::vector<int> biomes;
-                for (const std::string& name : biome_names_of(kind.id)) {
+                for (const std::string& name : biome_names) {
                     const int id = biome_id(name);
                     if (id >= 0) {
                         biomes.push_back(id);
                     }
+                }
+                // A list nobody could name is not an empty list: the data asks for biomes and
+                // this build cannot say which, so the structure is left out instead of being
+                // placed in every biome of the world.
+                if (!biome_names.empty() && biomes.empty()) {
+                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is left "
+                        "out", kind.id);
+                    continue;
                 }
                 switch (kind.type) {
                     case StructureKindType::RuinedPortal:
@@ -149,6 +159,11 @@ namespace terila::world::worldgen {
                     if (id >= 0) {
                         biomes.push_back(id);
                     }
+                }
+                if (!spec.biome_names.empty() && biomes.empty()) {
+                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is left "
+                        "out", spec.id);
+                    continue;
                 }
                 jigsaws_.emplace_back(spec, spread, std::move(biomes), resolve, rotate_);
             }
