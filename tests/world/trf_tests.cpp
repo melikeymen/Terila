@@ -96,6 +96,20 @@ TEST(TrfCrc32cTest, HardwareAndSoftwareAgree) {
     EXPECT_EQ(trf::crc32c(as_span(bytes)), trf::crc32c_software(as_span(bytes)));
 }
 
+// The hardware path splits a large buffer into three lanes and joins their checksums, so the
+// lengths around a lane block are where a wrong join shows up.
+TEST(TrfCrc32cTest, WidePathAgreesWithTheByteWiseChecksum) {
+    const std::uint32_t seed = 0x9E3779B9u;
+    for (const std::size_t size : { std::size_t{ 1 }, std::size_t{ 3071 }, std::size_t{ 3072 },
+             std::size_t{ 3073 }, std::size_t{ 6144 }, std::size_t{ 6145 },
+             std::size_t{ 50000 } }) {
+        const auto bytes = payload_bytes(size, 0x21);
+        EXPECT_EQ(trf::crc32c(as_span(bytes)), trf::crc32c_software(as_span(bytes))) << size;
+        EXPECT_EQ(trf::crc32c(as_span(bytes), seed),
+            trf::crc32c_software(as_span(bytes), seed)) << size;
+    }
+}
+
 TEST(TrfCrc32cTest, ChainedSeedMatchesTheWholeBuffer) {
     const auto head = trf::crc32c(as_span(std::string_view("123")));
     EXPECT_EQ(trf::crc32c(as_span(std::string_view("456789")), head),
@@ -984,6 +998,40 @@ TEST(TrfBench, ReadSpeed) {
                 (1024.0 * 1024.0));
     }
 #endif
+}
+
+// A load checksums the same bytes twice and a footer refresh checksums 128 KiB, so the
+// checksum has a throughput worth its own number. Run it with TERILA_BENCH=1.
+TEST(TrfBench, CrcSpeed) {
+    if (std::getenv("TERILA_BENCH") == nullptr) {
+        GTEST_SKIP() << "set TERILA_BENCH=1 to run the checksum benchmark";
+    }
+
+    const auto report = [](const char* what, std::size_t bytes, int rounds, double ms) {
+        const double mb = static_cast<double>(bytes) * static_cast<double>(rounds) /
+            (1024.0 * 1024.0);
+        std::printf("TRFBENCH %-26s %8.3f ms  %7.1f MB/s  (%zu bytes x %d)\n", what, ms,
+            mb / (ms / 1000.0), bytes, rounds);
+    };
+
+    for (const std::size_t size : { std::size_t{ 32 } * 1024, std::size_t{ 128 } * 1024 }) {
+        const auto bytes = payload_bytes(size, 0x33);
+        const auto span = as_span(bytes);
+        for (int warm = 0; warm < 16; ++warm) {
+            (void)trf::crc32c(span);
+        }
+
+        const int rounds = size <= 32 * 1024 ? 8000 : 2000;
+        std::uint32_t sunk = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < rounds; ++i) {
+            sunk ^= trf::crc32c(span);
+        }
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        report(size <= 32 * 1024 ? "crc32c 32 KiB" : "crc32c 128 KiB", size, rounds, ms);
+        EXPECT_NE(sunk, 0u) << "the loop was optimised away";
+    }
 }
 
 // --- §15 codecs -----------------------------------------------------------

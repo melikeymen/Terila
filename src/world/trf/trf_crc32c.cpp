@@ -66,6 +66,52 @@ namespace terila::world::trf {
 
         const bool hardware_available = detect_hardware();
 
+        // One lane of the wide path, in bytes. It is a multiple of eight so the lane loops
+        // stay on whole words, and it is small enough that the tail after the last full
+        // triple stays short for a 32 KiB chunk.
+        constexpr std::size_t kLaneBlock = 1024;
+
+        // Advancing a checksum over a block of zero bytes is a linear map on its 32 bits, so
+        // it splits into four byte-indexed tables. Two tables are enough: joining three lanes
+        // of equal length means advancing the first by two blocks and the second by one.
+        using AdvanceTable = std::array<std::array<std::uint32_t, 256>, 4>;
+
+        // A table holds the linear part of the advance; joining also needs the constant the
+        // advance adds, which is the checksum of the block of zeroes on its own.
+        struct LaneTables {
+            AdvanceTable by_one{};
+            AdvanceTable by_two{};
+            std::uint32_t one_constant = 0;
+            std::uint32_t two_constant = 0;
+        };
+
+        const LaneTables& lane_tables() {
+            static const LaneTables tables = [] {
+                static const std::array<std::byte, 2 * kLaneBlock> zeros{};
+                const auto span_of = [](std::size_t length) {
+                    return std::span<const std::byte>(zeros.data(), length);
+                };
+
+                LaneTables built;
+                built.one_constant = crc32c(span_of(kLaneBlock), 0);
+                built.two_constant = crc32c(span_of(2 * kLaneBlock), 0);
+                for (std::size_t part = 0; part < 4; ++part) {
+                    for (std::uint32_t value = 0; value < 256; ++value) {
+                        const auto start = value << (part * 8);
+                        built.by_one[part][value] = crc32c(span_of(kLaneBlock), start);
+                        built.by_two[part][value] = crc32c(span_of(2 * kLaneBlock), start);
+                    }
+                }
+                return built;
+            }();
+            return tables;
+        }
+
+        std::uint32_t advance(const AdvanceTable& table, std::uint32_t crc) noexcept {
+            return table[0][crc & 0xFFu] ^ table[1][(crc >> 8) & 0xFFu] ^
+                table[2][(crc >> 16) & 0xFFu] ^ table[3][(crc >> 24) & 0xFFu];
+        }
+
     }
 
     std::uint32_t crc32c_software(std::span<const std::byte> data, std::uint32_t seed) noexcept {
@@ -85,6 +131,37 @@ namespace terila::world::trf {
         std::size_t remaining = data.size();
 
 #if defined(_M_X64) || defined(__x86_64__)
+        // The instruction has a three cycle latency but one cycle of throughput, so one lane
+        // runs at a third of the hardware speed. Three lanes that carry their own checksum and
+        // join at the end use the whole pipe; the join is four table lookups per lane.
+        if (remaining >= 3 * kLaneBlock) {
+            const auto& tables = lane_tables();
+            std::uint32_t running = ~crc;
+            while (remaining >= 3 * kLaneBlock) {
+                std::uint32_t lane0 = ~running;
+                std::uint32_t lane1 = 0;
+                std::uint32_t lane2 = 0;
+                const std::byte* lane1_at = p + kLaneBlock;
+                const std::byte* lane2_at = p + 2 * kLaneBlock;
+                for (std::size_t at = 0; at < kLaneBlock; at += 8) {
+                    std::uint64_t word0 = 0;
+                    std::uint64_t word1 = 0;
+                    std::uint64_t word2 = 0;
+                    std::memcpy(&word0, p + at, 8);
+                    std::memcpy(&word1, lane1_at + at, 8);
+                    std::memcpy(&word2, lane2_at + at, 8);
+                    lane0 = static_cast<std::uint32_t>(_mm_crc32_u64(lane0, word0));
+                    lane1 = static_cast<std::uint32_t>(_mm_crc32_u64(lane1, word1));
+                    lane2 = static_cast<std::uint32_t>(_mm_crc32_u64(lane2, word2));
+                }
+                running = advance(tables.by_two, ~lane0) ^ tables.two_constant ^
+                    advance(tables.by_one, ~lane1) ^ tables.one_constant ^ ~lane2;
+                p += 3 * kLaneBlock;
+                remaining -= 3 * kLaneBlock;
+            }
+            crc = ~running;
+        }
+
         while (remaining >= 8) {
             std::uint64_t word = 0;
             std::memcpy(&word, p, 8);

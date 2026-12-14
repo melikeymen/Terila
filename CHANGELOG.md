@@ -7,15 +7,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
-- A region file is read and written at the offset the call names, through the OS handle
-  itself (`ReadFile`/`WriteFile`, `pread`/`pwrite`) instead of a `std::FILE*` that had to
-  seek first and drop the four kilobyte CRT buffer after every flush. A read no longer moves
-  a cursor a write in flight would use, so the two paths no longer share anything but the
-  handle, and `flush_stream()` is gone because an unbuffered write is already at the OS.
-  `TERILA_BENCH=1 trf_tests --gtest_filter=TrfBench.*` stays inside its noise band on this
-  machine across three runs: 24.4 to 27.9 us per 32 KiB save and 8.6 to 12.9 us per
-  sequential read, against 25.0 and 11.7 before. The gain this enables is a read that runs
-  while another thread appends, not a faster single read.
+- A checksum of a large buffer runs three independent lanes through the hardware
+  instruction instead of one. One lane waits about three cycles per eight bytes; three lanes
+  fill the pipe, and their checksums join in twelve table lookups, so a 32 KiB or 128 KiB
+  buffer is checksummed about 2.3 times faster: `TERILA_BENCH=1 trf_tests
+  --gtest_filter=TrfBench.CrcSpeed` reports 23.7 to 26.9 GB/s across three runs, against 10.1
+  to 11.3 GB/s with one lane. The bytes on disk do not change; only the order of the same
+  arithmetic does. A new test checks the wide path against the byte-wise checksum at lengths
+  around a lane block, with and without a seed.
 - A chunk store evicts in constant time. The cache used to scan all 64 open regions for the
   lowest counter on every insert; it now keeps a least-recently-used list and moves a hit to
   the front, so an insert costs one list splice. The evicted region is closed outside the
