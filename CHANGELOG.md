@@ -5,6 +5,13 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- Tests for two serverbound play readers that had none: `read_use_item` must carry the hand,
+  the sequence and both angles, and a packet that stops inside the angles is rejected;
+  `read_player_command` must answer the action after the entity, and a packet with no action
+  byte is rejected instead of read as a shift press.
+
 ### Changed
 
 - A checksum of a large buffer runs three independent lanes through the hardware

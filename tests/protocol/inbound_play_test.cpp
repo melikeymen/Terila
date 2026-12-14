@@ -2,7 +2,9 @@
 
 #include "protocol/block.hpp"
 #include "protocol/play.hpp"
+#include "protocol/player_state.hpp"
 
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -101,4 +103,60 @@ TEST(ReadUseItemOn, AMissingSequenceStillLeavesAPlacement) {
     EXPECT_EQ(use->pos.z, 3);
     EXPECT_EQ(use->face, 4);
     EXPECT_EQ(use->sequence, 0);
+}
+
+static void put_float_be(std::vector<std::uint8_t>& out, float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    for (int i = 3; i >= 0; --i) {
+        out.push_back(static_cast<std::uint8_t>((bits >> (i * 8)) & 0xFF));
+    }
+}
+
+// use_item: a use in the air carries its own sequence number, and the two angles follow it.
+// Reading one field late leaves the sequence wrong and the reach in the wrong direction.
+TEST(ReadUseItem, ReadsHandSequenceAndTheTwoAngles) {
+    std::vector<std::uint8_t> payload;
+    put_varint(payload, 1);                     // off hand
+    put_varint(payload, 77);                    // sequence
+    put_float_be(payload, 90.5f);               // yaw
+    put_float_be(payload, -12.25f);             // pitch
+
+    const auto use = terila::protocol::read_use_item(payload.data(), payload.size());
+
+    ASSERT_TRUE(use.has_value());
+    EXPECT_EQ(use->hand, 1);
+    EXPECT_EQ(use->sequence, 77);
+    EXPECT_EQ(use->yaw, 90.5f);
+    EXPECT_EQ(use->pitch, -12.25f);
+}
+
+TEST(ReadUseItem, RejectsAPacketThatEndsInsideTheAngles) {
+    std::vector<std::uint8_t> payload;
+    put_varint(payload, 0);
+    put_varint(payload, 5);
+    put_float_be(payload, 1.0f);
+    payload.insert(payload.end(), { 0x00, 0x00 });   // the pitch never arrives
+
+    EXPECT_FALSE(terila::protocol::read_use_item(payload.data(), payload.size()).has_value());
+}
+
+// player_command: an action on the sender's own entity. A packet with no action byte must not
+// be read as a shift press.
+TEST(ReadPlayerCommand, ReadsTheActionAfterTheEntity) {
+    std::vector<std::uint8_t> payload;
+    put_varint(payload, 12);
+    put_varint(payload, 2);
+
+    const auto action = terila::protocol::read_player_command(payload);
+
+    ASSERT_TRUE(action.has_value());
+    EXPECT_EQ(*action, 2);
+}
+
+TEST(ReadPlayerCommand, RejectsAPacketWithoutAnAction) {
+    std::vector<std::uint8_t> payload;
+    put_varint(payload, 12);
+
+    EXPECT_FALSE(terila::protocol::read_player_command(payload).has_value());
 }
