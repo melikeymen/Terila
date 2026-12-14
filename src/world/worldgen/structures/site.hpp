@@ -63,8 +63,9 @@ namespace terila::world::worldgen {
         return site_seed(site.seed, site.chunk_x, site.chunk_z, salt);
     }
 
-    // A structure with an empty biome list goes anywhere; otherwise the site's biome has to
-    // be one of the ids its data names.
+    // A structure whose data names no biome at all goes anywhere; otherwise the site's biome
+    // has to be one of the ids its data names. A structure that names biomes none of which
+    // resolved is not the same thing and never reaches this point: it is left out at load.
     inline bool site_in_biomes(const SiteQuery& site, const std::vector<int>& biomes) {
         return biomes.empty() ||
             std::find(biomes.begin(), biomes.end(), site.biome) != biomes.end();

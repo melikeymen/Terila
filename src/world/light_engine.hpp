@@ -184,22 +184,30 @@ namespace terila::world {
                 }
             }
 
-            // Block light comes from sources the terrain does not tell us about (torches a
-            // player placed), so a world that has any keeps the whole height in the band.
-            // A chunk that holds no emitter needs no block light pass, and keeping its band
-            // as low as the sky allows is what keeps a generated chunk cheap: the terrain
-            // itself never places a light source, only the player does.
-            const bool sources = rules.has_emitters() && holds_emitter(chunk, rules);
+            // Block light of a generated chunk comes from what the terrain itself holds -
+            // lava above all - so the pass has to run where a source is. The palette of a
+            // section says whether it holds one, and light loses a level per block, so a
+            // cell more than a full level of light away from every emitter section is dark
+            // and outside the band.
+            int emitter_low = 0;
+            int emitter_high = 0;
+            const bool sources =
+                rules.has_emitters() && emitter_span(chunk, rules, emitter_low, emitter_high);
             // Everything above the highest source is plain daylight, everything below the
             // lowest one by more than the reach of light is dark: the band is all the engine
-            // has to look at. A lamp reaches above that line too, so a chunk that holds one
-            // keeps the whole column.
+            // has to look at. A chunk with a source adds the cells its light can reach, which
+            // is fifteen blocks past the outermost emitter section and no more.
+            const int sky_top_band = std::clamp(max_source, chunk.min_y, world_top);
+            const int sky_bottom_band =
+                std::clamp(min_source - kRadius - 2, chunk.min_y, world_top);
             const int top_band = sources
-                ? world_top
-                : std::clamp(max_source, chunk.min_y, world_top);
+                ? std::clamp(std::max(sky_top_band, emitter_high + kMaxLevel),
+                    chunk.min_y, world_top)
+                : sky_top_band;
             const int bottom_band = sources
-                ? chunk.min_y
-                : std::clamp(min_source - kRadius - 2, chunk.min_y, world_top);
+                ? std::clamp(std::min(sky_bottom_band, emitter_low - kMaxLevel),
+                    chunk.min_y, world_top)
+                : sky_bottom_band;
             if (bottom_band > top_band) {
                 return;
             }
@@ -257,6 +265,13 @@ namespace terila::world {
                 }
                 if (!inside(x, y, z)) {
                     return kSolid;     // below the band, and outside the halo
+                }
+                // Nothing stands above the top block of a column, so those cells hold no
+                // light source of their own. A chunk without an emitter section has no block
+                // light pass at all, so above its ground the fill only asks about the cost of
+                // air and the terrain below never has to be read.
+                if (!sources && y >= source_at(x, z)) {
+                    return kOpenSky;
                 }
                 std::uint16_t& slot = props[index_of(x, y, z)];
                 if (slot != 0) {
@@ -418,22 +433,35 @@ namespace terila::world {
             return buffers;
         }
 
-        // A chunk's palette names every block state it holds, so whether it can light
-        // anything is a handful of palette reads instead of a walk over its 98k blocks.
-        static bool holds_emitter(const Chunk& chunk, const LightRules& rules) {
-            for (const auto& section : chunk.sections) {
-                // A section written with direct states does not name what it holds, so the
-                // answer has to be the safe one and the pass runs.
-                if (section.block_palette.empty() && !section.block_states.empty()) {
-                    return true;
-                }
+        // A chunk's palette names every block state it holds, so which sections can light
+        // anything is a handful of palette reads instead of a walk over its 98k blocks. The
+        // span of the sections that hold one is written back, because the places a source
+        // can reach are the only ones the block light pass has to visit.
+        static bool emitter_span(const Chunk& chunk, const LightRules& rules, int& low,
+            int& high) {
+            bool found = false;
+            low = chunk.min_y + chunk.section_count * 16;
+            high = chunk.min_y - 1;
+            for (std::size_t index = 0; index < chunk.sections.size(); ++index) {
+                const ChunkSection& section = chunk.sections[index];
+                // A section written with direct states does not name what it holds, so it
+                // counts as a source section and the cells around it stay in the band.
+                bool emitter = section.block_palette.empty() && !section.block_states.empty();
                 for (const std::int32_t state : section.block_palette) {
-                    if (rules.of(state).emission > 0) {
-                        return true;
+                    if (emitter || rules.of(state).emission > 0) {
+                        emitter = true;
+                        break;
                     }
                 }
+                if (!emitter) {
+                    continue;
+                }
+                found = true;
+                const int base_y = chunk.min_y + static_cast<int>(index) * 16;
+                low = std::min(low, base_y);
+                high = std::max(high, base_y + 15);
             }
-            return false;
+            return found;
         }
 
         static std::int32_t state_in_section(const ChunkSection& section, int index) {
