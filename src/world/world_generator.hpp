@@ -101,6 +101,15 @@ namespace terila::world {
             return type_ == WorldType::Flat ? kSeaLevel : terrain_.sea_level();
         }
 
+        // The density walk alone, without climate, biome or surface rules. The spawn search
+        // reads nine hundred columns for a height only, so it takes this one.
+        int density_height(std::int32_t x, std::int32_t z) const {
+            if (type_ == WorldType::Flat) {
+                return min_y_ + spec_.dirt_layers + 1;
+            }
+            return terrain_.density_height(x, z);
+        }
+
         // Highest solid block of a column, water and plants excluded.
         int surface_height(std::int32_t x, std::int32_t z) const {
             if (type_ == WorldType::Flat) {
@@ -146,7 +155,10 @@ namespace terila::world {
             SpawnPoint best;
             best.x = center_x;
             best.z = center_z;
-            best.surface_y = surface_height(best.x, best.z);
+            const auto height = [this](std::int32_t x, std::int32_t z) {
+                return density_height(x, z);
+            };
+            best.surface_y = height(best.x, best.z);
             if (type_ == WorldType::Flat) {
                 return best;
             }
@@ -203,7 +215,7 @@ namespace terila::world {
                     const int dx = -radius + xi * step;
                     for (int zi = 0; zi < steps; ++zi) {
                         const int dz = -radius + zi * step;
-                        const int y = surface_height(center_x + dx, center_z + dz);
+                        const int y = height(center_x + dx, center_z + dz);
                         Candidate candidate;
                         candidate.empty = false;
                         candidate.land = y >= sea;

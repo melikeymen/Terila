@@ -79,16 +79,20 @@ namespace terila::world::worldgen {
                 }
                 const std::int32_t base_y = base_of(piece);
                 const std::int32_t top_y = base_y + tmpl.size_y - 1;
-                for (std::int32_t dz = 0; dz < span_z(piece); ++dz) {
+                // The footprint is narrowed to this chunk first: a piece that spans a whole
+                // village otherwise walks every column it owns once per chunk it reaches.
+                const std::int32_t first_z = std::max<std::int32_t>(0,
+                    (chunk_z << 4) - piece.origin_z);
+                const std::int32_t last_z = std::min<std::int32_t>(span_z(piece) - 1,
+                    (chunk_z << 4) + 15 - piece.origin_z);
+                const std::int32_t first_x = std::max<std::int32_t>(0,
+                    (chunk_x << 4) - piece.origin_x);
+                const std::int32_t last_x = std::min<std::int32_t>(span_x(piece) - 1,
+                    (chunk_x << 4) + 15 - piece.origin_x);
+                for (std::int32_t dz = first_z; dz <= last_z; ++dz) {
                     const std::int32_t wz = piece.origin_z + dz;
-                    if ((wz >> 4) != chunk_z) {
-                        continue;
-                    }
-                    for (std::int32_t dx = 0; dx < span_x(piece); ++dx) {
+                    for (std::int32_t dx = first_x; dx <= last_x; ++dx) {
                         const std::int32_t wx = piece.origin_x + dx;
-                        if ((wx >> 4) != chunk_x) {
-                            continue;
-                        }
                         const std::int32_t ground = surface(wx, wz);
                         if (adaptation == TerrainAdaptation::Encapsulate) {
                             // A sealed piece gets the rock above its own roof back, never
@@ -114,6 +118,16 @@ namespace terila::world::worldgen {
         for (const Piece& piece : pieces) {
             const StructureTemplate& tmpl = template_of(piece);
             if (tmpl.empty()) {
+                continue;
+            }
+            // A piece whose turned footprint misses this chunk writes nothing here, so its
+            // cells are never rotated and tested one by one.
+            const std::int32_t low_x = piece.origin_x;
+            const std::int32_t high_x = piece.origin_x + span_x(piece) - 1;
+            const std::int32_t low_z = piece.origin_z;
+            const std::int32_t high_z = piece.origin_z + span_z(piece) - 1;
+            if ((low_x >> 4) > chunk_x || (high_x >> 4) < chunk_x ||
+                (low_z >> 4) > chunk_z || (high_z >> 4) < chunk_z) {
                 continue;
             }
             const std::int32_t base_y = base_of(piece);

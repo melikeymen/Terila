@@ -225,6 +225,13 @@ namespace terila::world::worldgen {
         // of them can change this answer: a blended column already overwrites the height with
         // its own walk. So a caller that asks for heights only - the spawn search asks nine
         // hundred columns - pays one walk instead of five.
+        // The density walk alone: the spawn search asks nine hundred columns for a height
+        // and nothing else, so it skips the climate and the surface rules a full column
+        // carries.
+        int density_height(std::int32_t x, std::int32_t z) const {
+            return density_top(x, z);
+        }
+
         int surface_height(std::int32_t x, std::int32_t z) const {
             // The structure pass asks for the ground of every piece that reaches into this
             // chunk, and the pieces repeat those coordinates for each column they cover. The
@@ -432,7 +439,7 @@ namespace terila::world::worldgen {
                 for (int lx = 0; lx < 16; ++lx) {
                     const std::int32_t wx = wx0 + lx;
                     const std::int32_t wz = wz0 + lz;
-                    const Column col = column(wx, wz, cache);
+                    const Column col = cached_column(wx, wz, cache);
                     height_sum += col.height;
                     height_min = std::min(height_min, col.height);
                     height_max = std::max(height_max, col.height);
@@ -650,7 +657,7 @@ namespace terila::world::worldgen {
             int tree_columns = 0;
             for (std::int32_t tz = wz0 - 2; tz <= wz0 + 17; ++tz) {
                 for (std::int32_t tx = wx0 - 2; tx <= wx0 + 17; ++tx) {
-                    const Column plant = column(tx, tz, cache);
+                    const Column plant = cached_column(tx, tz, cache);
                     const auto& biome = biomes_[static_cast<std::size_t>(plant.biome)];
                     if (plant.height <= sea_level_ || plant.height > sea_level_ + 40) {
                         continue;
@@ -694,7 +701,7 @@ namespace terila::world::worldgen {
             // on the same cell.
             for (std::int32_t tz = wz0; tz <= wz0 + 15; ++tz) {
                 for (std::int32_t tx = wx0; tx <= wx0 + 15; ++tx) {
-                    const Column plant = column(tx, tz, cache);
+                    const Column plant = cached_column(tx, tz, cache);
                     // A bank sits at the water line, so the surface is allowed to be exactly
                     // sea level: sugar cane grows there.
                     if (plant.height < sea_level_ || plant.height > sea_level_ + 40) {
@@ -713,7 +720,7 @@ namespace terila::world::worldgen {
             }
 
             if (timed) {
-                const Column center = column(wx0 + 8, wz0 + 8, cache);
+                const Column center = cached_column(wx0 + 8, wz0 + 8, cache);
                 LOG_INFO(Chunk, "worldgen trees {} center biome {} chance {} height {} "
                     "avg {} min {} max {}", tree_columns, center.biome,
                     biomes_[static_cast<std::size_t>(center.biome)].tree_chance,
