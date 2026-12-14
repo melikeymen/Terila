@@ -492,6 +492,48 @@ TEST(TrfRegionTest, CompactReclaimsDeadBytesAndKeepsTheLatestPayload) {
     EXPECT_EQ(loaded, next);
 }
 
+// The dead-byte total drives both the clamp and the rewrite rule, so it has to agree with what
+// a full walk of the index finds after saves, a rewrite and a delete.
+TEST(TrfRegionTest, KeepsTheDeadByteTotalInStepWithTheIndex) {
+    TempDir dir;
+    const auto path = dir.path() / "r.0.0.trf";
+    std::uint32_t dead = 0;
+    std::uint32_t chunks = 0;
+
+    {
+        auto opened = trf::TrfRegion::open(path, region_options());
+        ASSERT_TRUE(opened.has_value());
+        auto& region = **opened;
+
+        ASSERT_TRUE(region.save_chunk(0, 0, as_span(payload_bytes(512, 1)),
+            trf::chunk_flags(false, true, false)).has_value());
+        ASSERT_TRUE(region.save_chunk(1, 0, as_span(payload_bytes(768, 2)),
+            trf::chunk_flags(false, true, false)).has_value());
+        ASSERT_TRUE(region.save_chunk(0, 0, as_span(payload_bytes(1024, 3)),
+            trf::chunk_flags(false, true, false)).has_value());
+
+        const auto removed = region.delete_chunk(1, 0);
+        ASSERT_TRUE(removed.has_value());
+        EXPECT_TRUE(*removed);
+
+        ASSERT_TRUE(region.save_chunk(2, 1, as_span(payload_bytes(640, 4)),
+            trf::chunk_flags(false, true, false)).has_value());
+
+        dead = region.header().dead_bytes;
+        chunks = region.header().chunk_count;
+        EXPECT_EQ(chunks, 2u);
+        EXPECT_GT(dead, 0u);
+        region.close();
+    }
+
+    // The open walks the slots again, so a running total that drifted shows up as a
+    // difference between the two numbers.
+    auto reopened = trf::TrfRegion::open(path, region_options());
+    ASSERT_TRUE(reopened.has_value());
+    EXPECT_EQ((*reopened)->header().chunk_count, chunks);
+    EXPECT_EQ((*reopened)->header().dead_bytes, dead);
+}
+
 // A column rewritten many times used to keep every older copy until the 4 GiB cap forced one
 // large rewrite; a region now reclaims that space as soon as it is mostly dead.
 TEST(TrfRegionTest, RewritesAFileThatIsMostlyDead) {
@@ -685,6 +727,69 @@ TEST(TrfRegionTest, HoldsEveryChunkInItsIndex) {
             EXPECT_TRUE(result->present) << cx << "," << cz;
         }
     }
+}
+
+// A load holds the region only for reading, so several loads of one region run at the same
+// time and only a save takes the region for itself. This test watches that sharing: three
+// readers keep loading while one writer keeps saving, and every column a reader reports has
+// to be the column that was saved.
+TEST(TrfRegionTest, ReadingsStayIntactWhileAnotherThreadSaves) {
+    TempDir dir;
+    auto opened = trf::TrfRegion::open(dir.path() / "r.0.0.trf", region_options());
+    ASSERT_TRUE(opened.has_value()) << trf::to_string(opened.error().code);
+    auto& region = **opened;
+
+    constexpr int kChunks = 64;
+    constexpr int kSide = 8;
+    std::vector<std::vector<std::byte>> payloads(kChunks);
+    for (int i = 0; i < kChunks; ++i) {
+        payloads[static_cast<std::size_t>(i)] = payload_bytes(4096, static_cast<std::uint8_t>(i + 1));
+    }
+    const auto save = [&](int i) {
+        return region.save_chunk(i % kSide, i / kSide,
+            as_span(payloads[static_cast<std::size_t>(i)]), trf::chunk_flags(true, true, false));
+    };
+    for (int i = 0; i < kChunks; ++i) {
+        ASSERT_TRUE(save(i).has_value());
+    }
+
+    std::atomic<bool> done{ false };
+    std::atomic<int> failures{ 0 };
+
+    std::thread writer([&] {
+        for (int round = 0; round < 24; ++round) {
+            for (int i = 0; i < kChunks; ++i) {
+                if (!save(i)) {
+                    ++failures;
+                }
+            }
+        }
+        done = true;
+    });
+
+    std::vector<std::thread> readers;
+    readers.reserve(3);
+    for (int t = 0; t < 3; ++t) {
+        readers.emplace_back([&, t] {
+            std::vector<std::byte> out;
+            while (!done) {
+                for (int i = 0; i < kChunks; ++i) {
+                    const auto loaded = region.load_chunk(i % kSide, i / kSide, out);
+                    if (!loaded || !loaded->present ||
+                        out != payloads[static_cast<std::size_t>(i)]) {
+                        ++failures;
+                    }
+                }
+            }
+        });
+    }
+
+    writer.join();
+    for (auto& reader : readers) {
+        reader.join();
+    }
+
+    EXPECT_EQ(failures.load(), 0) << "a concurrent load or save lost its payload";
 }
 
 // --- §18 ChunkStore -------------------------------------------------------
@@ -984,6 +1089,88 @@ TEST(TrfBench, ReadSpeed) {
                 (1024.0 * 1024.0));
     }
 #endif
+}
+
+// A streaming server reads one region from several workers at once, so the number to watch
+// is how far one region's read path scales with threads. Run it with TERILA_BENCH=1.
+TEST(TrfBench, ConcurrentReadSpeed) {
+    if (std::getenv("TERILA_BENCH") == nullptr) {
+        GTEST_SKIP() << "set TERILA_BENCH=1 to run the concurrent read benchmark";
+    }
+
+    TempDir dir;
+    const auto identity = trf::load_or_create_world(dir.path(), 42u);
+    ASSERT_TRUE(identity.has_value()) << trf::to_string(identity.error().code);
+    const auto region_dir = trf::default_region_directory(dir.path());
+
+    constexpr int kSide = 32;
+    constexpr int kChunks = kSide * kSide;
+    constexpr std::size_t kPayload = 32 * 1024;
+
+    {
+        trf::ChunkStore store(region_dir, *identity);
+        std::vector<std::byte> payload(kPayload);
+        for (int i = 0; i < kChunks; ++i) {
+            for (std::size_t b = 0; b < kPayload; ++b) {
+                payload[b] = static_cast<std::byte>((i * 31 + static_cast<int>(b)) & 0xFF);
+            }
+            ASSERT_TRUE(store.save_chunk(i % kSide, i / kSide, as_span(payload),
+                trf::chunk_flags(false, true, false)).has_value());
+        }
+        ASSERT_TRUE(store.flush().has_value());
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    // One pass over every chunk before the clock starts: a cold file would measure the disk
+    // waking up instead of the read path, and the first thread count would pay that alone.
+    trf::ChunkStore store(region_dir, *identity);
+    std::vector<std::byte> warm;
+    for (int i = 0; i < kChunks; ++i) {
+        ASSERT_TRUE(store.load_chunk(i % kSide, i / kSide, warm).has_value());
+    }
+
+    constexpr int kReadsPerThread = 1024;
+    constexpr int kRounds = 3;
+    for (const int threads : { 1, 2, 4, 8 }) {
+        std::atomic<int> failures{ 0 };
+        double best_ms = 0.0;
+
+        for (int round = 0; round < kRounds; ++round) {
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<std::size_t>(threads));
+
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int t = 0; t < threads; ++t) {
+                workers.emplace_back([&, t] {
+                    std::mt19937 rng(static_cast<std::uint32_t>(1234 + t));
+                    std::vector<std::byte> out;
+                    for (int i = 0; i < kReadsPerThread; ++i) {
+                        const auto chunk = static_cast<int>(rng() % kChunks);
+                        auto loaded = store.load_chunk(chunk % kSide, chunk / kSide, out);
+                        if (!loaded || !loaded->present) {
+                            ++failures;
+                        }
+                    }
+                });
+            }
+            for (auto& worker : workers) {
+                worker.join();
+            }
+
+            const double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            best_ms = best_ms == 0.0 ? ms : std::min(best_ms, ms);
+        }
+
+        const int reads = threads * kReadsPerThread;
+        const double mb = static_cast<double>(kPayload) * reads / (1024.0 * 1024.0);
+        char label[32]{};
+        std::snprintf(label, sizeof(label), "read %d thread(s)", threads);
+        std::printf("TRFBENCH %-26s %8.1f ms  %7.1f MB/s  %6.1f us/chunk  (%d chunks)\n",
+            label, best_ms, mb / (best_ms / 1000.0), best_ms * 1000.0 / reads, reads);
+        EXPECT_EQ(failures.load(), 0) << "a concurrent read lost its payload";
+    }
 }
 
 // --- §15 codecs -----------------------------------------------------------

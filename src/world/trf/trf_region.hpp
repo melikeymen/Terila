@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <vector>
 
@@ -111,8 +112,10 @@ namespace terila::world::trf {
         int winner_slot(std::uint32_t id) const noexcept;
         int shadow_slot(std::uint32_t id) const noexcept;
 
-        // The file read copies the record into a per-thread buffer under the region lock;
-        // decode_record checks its CRC and expands it with the lock released.
+        // The file read copies the record into a per-thread buffer while the region is held
+        // for reading; decode_record checks its CRC and expands it with the lock released.
+        // Readers share the lock and a writer takes it alone, so loading two columns of one
+        // region does not queue them behind each other.
         std::expected<void, TrfError> read_record(const Slot& slot) const;
         std::expected<void, TrfError> decode_record(const Slot& slot, std::uint32_t id,
             std::vector<std::byte>& out) const;
@@ -152,7 +155,10 @@ namespace terila::world::trf {
         std::vector<std::byte> index_bytes_;
         std::uint32_t index_crc32c_ = 0;
         bool index_dirty_ = true;
-        mutable std::mutex mutex_;
+        // Bytes the surviving records occupy, kept in step with slots_ as records come and
+        // go, so a save does not walk all 1024 entries to find the dead-space limit.
+        std::uint64_t live_bytes_ = 0;
+        mutable std::shared_mutex mutex_;
     };
 
 }

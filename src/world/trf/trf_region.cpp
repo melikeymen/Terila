@@ -388,6 +388,8 @@ namespace terila::world::trf {
             }
         }
 
+        live_bytes_ = live_bytes;
+
         // Bytes not covered by a live record are dead space; the clamp keeps a wrapped
         // subtraction from reporting a nearly full region as nearly empty.
         const std::uint64_t span = data_end - data_start;
@@ -631,10 +633,11 @@ namespace terila::world::trf {
         std::optional<Slot> primary;
         std::optional<Slot> fallback;
 
-        // The index answers under the lock; the record bytes leave the file here too, because
-        // the handle carries one stream position. Only those two steps need the lock.
+        // Readers share the region: a read names its own offset in the handle, so two threads
+        // copy records out of one region at the same time. A writer takes the region alone,
+        // which is what keeps a compaction from swapping the handle under a running read.
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::shared_lock<std::shared_mutex> lock(mutex_);
             const auto chosen = winner(id);
 
             LoadResult result;
@@ -663,19 +666,17 @@ namespace terila::world::trf {
             if (second && !second->deleted() && !second->damaged() && second->addresses_record()) {
                 fallback = *second;
             }
-        }
 
-        const auto attempt = [&](const Slot& slot) -> std::expected<void, TrfError> {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (auto read = read_record(slot); !read) {
-                    return std::unexpected(read.error());
-                }
+            if (!primary) {
+                return LoadResult{};
             }
-            // The CRC and the decompression are the expensive half, so they run after the
-            // lock is released; the bytes they work on are already in this thread's buffer.
-            return decode_record(slot, id, out);
-        };
+
+            // The record leaves the file while the region is held, because the handle itself
+            // belongs to the region; the checksum and the decompression below run without it.
+            if (auto read = read_record(*primary); !read) {
+                return std::unexpected(read.error());
+            }
+        }
 
         const auto loaded = [](const Slot& slot) {
             LoadResult result;
@@ -688,11 +689,7 @@ namespace terila::world::trf {
             return result;
         };
 
-        if (!primary) {
-            return LoadResult{};
-        }
-
-        auto read = attempt(*primary);
+        auto read = decode_record(*primary, id, out);
         if (read) {
             return loaded(*primary);
         }
@@ -706,7 +703,13 @@ namespace terila::world::trf {
         out.clear();
 
         if (fallback) {
-            auto older = attempt(*fallback);
+            {
+                std::shared_lock<std::shared_mutex> lock(mutex_);
+                if (auto again = read_record(*fallback); !again) {
+                    return std::unexpected(again.error());
+                }
+            }
+            auto older = decode_record(*fallback, id, out);
             if (older) {
                 return loaded(*fallback);
             }
@@ -717,7 +720,7 @@ namespace terila::world::trf {
     }
 
     std::expected<LoadResult, TrfError> TrfRegion::peek(std::int32_t cx, std::int32_t cz) const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::shared_lock<std::shared_mutex> lock(mutex_);
         const auto chosen = winner(chunk_id(cx, cz));
 
         LoadResult result;
@@ -838,25 +841,31 @@ namespace terila::world::trf {
         slots_[id][target] = slot;
         store_index_slot(id, target, slots_[id][target]);
 
+        // The padding between two records is dead space the same way a replaced record is, so
+        // the running total counts it here. Without it a reopen, which sizes the dead space
+        // from the gap between the first and the last record, would report a larger total.
+        if (offset > header_.data_end) {
+            header_.dead_bytes += static_cast<std::uint32_t>(offset - header_.data_end);
+        }
+
+        // The running total moves by the one slot that changed, so the save no longer scans
+        // the whole index to learn how much of the file the live records cover.
         if (!previous || previous->deleted() || previous->damaged()) {
             header_.chunk_count += 1;
+            live_bytes_ += stored_size;
         }
         else {
             header_.dead_bytes += previous->stored_size;
+            live_bytes_ = live_bytes_ >= previous->stored_size
+                ? live_bytes_ - previous->stored_size + stored_size
+                : stored_size;
         }
         header_.data_end = static_cast<std::uint32_t>(offset + stored_size);
 
         // Clamp the dead total so a uint32 wrap can never turn a full region into an
         // apparently empty one (§10.1 step 6).
         const std::uint64_t span = static_cast<std::uint64_t>(header_.data_end) - data_start;
-        std::uint64_t live_bytes = 0;
-        for (std::uint32_t other = 0; other < index_capacity; ++other) {
-            const auto chosen = winner(other);
-            if (chosen && chosen->addresses_record() && !chosen->deleted() && !chosen->damaged()) {
-                live_bytes += chosen->stored_size;
-            }
-        }
-        const std::uint64_t dead_limit = span > live_bytes ? span - live_bytes : 0;
+        const std::uint64_t dead_limit = span > live_bytes_ ? span - live_bytes_ : 0;
         if (header_.dead_bytes > dead_limit) {
             header_.dead_bytes = static_cast<std::uint32_t>(dead_limit);
         }
@@ -879,7 +888,7 @@ namespace terila::world::trf {
     std::expected<void, TrfError> TrfRegion::save_chunk(std::int32_t cx, std::int32_t cz,
         std::span<const std::byte> payload, std::uint8_t flags) {
 
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::shared_mutex> lock(mutex_);
         if (read_only_) {
             return std::unexpected(make_error(TrfErrorCode::ReadOnly, "region is open read-only"));
         }
@@ -898,7 +907,7 @@ namespace terila::world::trf {
     }
 
     std::expected<bool, TrfError> TrfRegion::delete_chunk(std::int32_t cx, std::int32_t cz) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::shared_mutex> lock(mutex_);
         if (read_only_) {
             return std::unexpected(make_error(TrfErrorCode::ReadOnly, "region is open read-only"));
         }
@@ -944,17 +953,13 @@ namespace terila::world::trf {
             header_.chunk_count -= 1;
         }
         header_.dead_bytes += previous->stored_size;
+        live_bytes_ = live_bytes_ >= previous->stored_size
+            ? live_bytes_ - previous->stored_size
+            : 0;
 
         // Same clamp as the save path: dead_bytes must never wrap around.
         const std::uint64_t span = static_cast<std::uint64_t>(header_.data_end) - data_start;
-        std::uint64_t live_bytes = 0;
-        for (std::uint32_t other = 0; other < index_capacity; ++other) {
-            const auto chosen = winner(other);
-            if (chosen && chosen->addresses_record() && !chosen->deleted() && !chosen->damaged()) {
-                live_bytes += chosen->stored_size;
-            }
-        }
-        const std::uint64_t dead_limit = span > live_bytes ? span - live_bytes : 0;
+        const std::uint64_t dead_limit = span > live_bytes_ ? span - live_bytes_ : 0;
         if (header_.dead_bytes > dead_limit) {
             header_.dead_bytes = static_cast<std::uint32_t>(dead_limit);
         }
@@ -965,7 +970,7 @@ namespace terila::world::trf {
     }
 
     std::expected<void, TrfError> TrfRegion::compact() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::shared_mutex> lock(mutex_);
         if (read_only_) {
             return std::unexpected(make_error(TrfErrorCode::ReadOnly, "region is open read-only"));
         }
@@ -1064,6 +1069,7 @@ namespace terila::world::trf {
 
         std::array<std::array<std::optional<Slot>, 2>, index_capacity> rebuilt{};
         std::uint64_t offset = data_start;
+        std::uint64_t live_bytes = 0;
 
         for (std::uint32_t id = 0; id < index_capacity; ++id) {
             const auto chosen = winner(id);
@@ -1102,9 +1108,15 @@ namespace terila::world::trf {
 
             offset = align_up(offset + chosen->stored_size, data_align);
             next.chunk_count += 1;
+            live_bytes += slot.stored_size;
         }
 
         next.data_end = static_cast<std::uint32_t>(offset);
+        // The last record ends on an alignment boundary, so what is left between it and the
+        // footer is padding; the header reports that instead of a zero a reopen would
+        // contradict.
+        live_bytes_ = live_bytes;
+        next.dead_bytes = static_cast<std::uint32_t>(offset - data_start - live_bytes);
 
         // The new table is built on the side: a failure before the swap must leave the region
         // describing the file it still has open.
@@ -1183,7 +1195,7 @@ namespace terila::world::trf {
     }
 
     std::expected<void, TrfError> TrfRegion::seal() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::shared_mutex> lock(mutex_);
         if (read_only_) {
             return std::unexpected(make_error(TrfErrorCode::ReadOnly, "region is open read-only"));
         }
@@ -1250,7 +1262,7 @@ namespace terila::world::trf {
     }
 
     std::expected<void, TrfError> TrfRegion::flush() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::shared_mutex> lock(mutex_);
         if (!file_.valid() || read_only_) {
             return {};
         }

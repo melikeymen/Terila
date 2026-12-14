@@ -7,6 +7,28 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A save no longer walks all 1024 index entries to keep the dead-space total. The region kept
+  the sum of its live record sizes nowhere, so every save and every delete re-read the whole
+  index to clamp `dead_bytes`; it now keeps that sum in memory and moves it by the one slot that
+  changed. The alignment padding between two records counts as dead space too, so a reopen,
+  which sizes the dead space from the gap between the first record and the last, no longer
+  reports a larger total than the file it just had open. A new test saves, rewrites and
+  deletes, then reopens, and checks that both counters match the rebuilt ones.
+  `TERILA_BENCH=1 trf_tests --gtest_filter=TrfBench.ReadSpeed` on this machine reports 24.1 to
+  25.2 us per 32 KiB save against 24.9 to 29.9 before, ranges that overlap, so the index walk
+  was not where the save time went; the change bounds the work per save instead of shortening
+  it.
+- Two threads load columns of one region at the same time. The region lock is a
+  reader/writer lock now: a load and a peek hold it for reading, and only a save, a delete,
+  a compaction, a seal or a flush takes it alone. The index lookup and the record read still
+  run under it, because the file handle belongs to the region and a compaction swaps that
+  handle, but a load no longer waits for the load in front of it. A new test keeps three
+  readers loading while one writer saves and checks that every column a reader gets back is
+  the column that was saved. `TERILA_BENCH=1 trf_tests --gtest_filter=TrfBench.ConcurrentReadSpeed`
+  on this machine reports 5.5 GB/s with eight threads, 5.6 to 5.7 us per 32 KiB column,
+  against 4.3 to 4.5 GB/s (6.9 to 7.3 us) before. One thread reads a column in 5.9 us
+  (7.1 to 7.9 before), two threads stay where they were at 4.2 to 4.4 us, and four threads
+  move between 5.2 and 6.0 us against 5.1 to 5.5, which is inside the noise of this machine.
 - A region file is read and written at the offset the call names, through the OS handle
   itself (`ReadFile`/`WriteFile`, `pread`/`pwrite`) instead of a `std::FILE*` that had to
   seek first and drop the four kilobyte CRT buffer after every flush. A read no longer moves
