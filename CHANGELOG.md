@@ -14,6 +14,21 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The density grid of a chunk is walked column by column, not height by height. `build_grid`
+  took the 49 heights as its outer loop, so every step asked the graph for a different
+  column and the column memories of the cache nodes never matched. The two horizontal cells
+  are the outer loops now. `TERILA_WORLDGEN_TIME=1 worldgen_bench --chunks 8 --rounds 1` on
+  this machine reports 46.3 ms of grid time against 48.3 ms over three runs each, about four
+  percent of that stage and a quarter of a millisecond per chunk; the whole-chunk times of
+  the same runs overlap, so the change is small and the rest of the field cost sits in the
+  evaluation itself.
+- A column with the interpolated field in hand no longer samples the router's surface
+  estimate. `density_top` paid one evaluation of `preliminary_surface_level` per call to get
+  a starting height, which is worth it only when the walk below it samples the graph; with
+  the grid the walk is a blend of eight numbers, so the whole column is cheaper than the
+  estimate. The `tops` stage measures 111.5 ms against 112.1 ms over three 8 chunk runs, so
+  the change cannot be separated from the noise of this machine here, and both paths keep
+  the same answer.
 - The chunk area a player is sent follows the game's own test instead of a full square.
   `queue_chunk_area` kept every column with `max(|dx|, |dz|) <= view_distance`, so a view of
   ten queued 441 columns where the game's `ChunkTrackingView` asks for the square with the
