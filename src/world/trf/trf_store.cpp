@@ -13,8 +13,6 @@ namespace terila::world::trf {
 
     namespace {
 
-        constexpr std::size_t max_open_regions = 64;
-
         // A world identity has to differ between worlds: two worlds sharing a UUID would
         // accept each other's region files instead of reporting a mismatch (§10). A digest of
         // a constant gives every world on every machine the same value, so the bytes are
@@ -186,7 +184,7 @@ namespace terila::world::trf {
             for (;;) {
                 const auto found = regions_.find(key);
                 if (found != regions_.end()) {
-                    found->second.last_used = ++access_clock_;
+                    lru_.splice(lru_.begin(), lru_, found->second.lru);
                     return found->second.region;
                 }
                 if (opening_.insert(key).second) {
@@ -220,26 +218,43 @@ namespace terila::world::trf {
         }
         std::shared_ptr<TrfRegion> region = std::move(*opened);
 
+        std::shared_ptr<TrfRegion> evicted;
         {
             std::lock_guard<std::mutex> lock(cache_mutex_);
             opening_.erase(key);
 
-            if (regions_.size() >= max_open_regions) {
-                auto oldest = regions_.end();
-                for (auto it = regions_.begin(); it != regions_.end(); ++it) {
-                    if (oldest == regions_.end() || it->second.last_used < oldest->second.last_used) {
-                        oldest = it;
-                    }
+            if (regions_.size() >= max_open_regions && !lru_.empty()) {
+                const std::uint64_t oldest = lru_.back();
+                const auto entry = regions_.find(oldest);
+                if (entry != regions_.end()) {
+                    evicted = entry->second.region;
+                    regions_.erase(entry);
                 }
-                regions_.erase(oldest);
+                lru_.pop_back();
             }
 
+            lru_.push_front(key);
             auto& cached = regions_[key];
             cached.region = region;
-            cached.last_used = ++access_clock_;
+            cached.lru = lru_.begin();
         }
+
+        // The file is closed outside the cache lock, and only when nothing else holds the
+        // region: a worker still saving through its own reference must keep the handle.
+        // The close skips the disk barrier, because a region that comes back is written
+        // again and ChunkStore::flush() syncs whatever is still cached.
+        if (evicted && evicted.use_count() == 1) {
+            evicted->close(false);
+        }
+        evicted.reset();
+
         open_cv_.notify_all();
         return region;
+    }
+
+    std::size_t ChunkStore::open_region_count() const {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        return regions_.size();
     }
 
     std::expected<LoadResult, TrfError> ChunkStore::load_chunk(std::int32_t cx, std::int32_t cz,
