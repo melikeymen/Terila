@@ -5,6 +5,18 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A structure whose biomes the generator cannot name no longer sits in every biome. The list
+  of a structure is read from its data tag, which names the full biome registry - `deep_dark`
+  for an ancient city, `lush_caves` for a trial chamber - but the id resolver handed to the
+  structure pass only knew the thirty three surface biomes the terrain paints with. Every
+  name of an ancient city failed, the resolved list came out empty, and an empty list means
+  "anywhere" in `site_in_biomes`, so an ancient city was assembled in every overworld chunk.
+  The resolver now asks the biome registry first and keeps the folded table as its fallback,
+  and a structure whose data names biomes but none of them resolve is left out at load with
+  a warning instead of being placed everywhere.
+
 ### Added
 
 - Tests for two serverbound play readers that had none: `read_use_item` must carry the hand,

@@ -198,11 +198,18 @@ namespace terila::world::worldgen {
                     block);
                 structures_.init(static_cast<std::uint64_t>(seed_), block,
                     [this](std::string_view name) -> int {
-                        const auto found = biome_index_.find(std::string(name));
-                        if (found == biome_index_.end()) {
-                            return -1;
+                        // The data names the full registry, not the smaller table this build
+                        // folds the climate into: a cave, a grove or a deep dark biome has no
+                        // entry there, and a structure whose biomes do not resolve would sit
+                        // everywhere. The caller's registry answers those names.
+                        if (biome_registry_) {
+                            if (const auto id = biome_registry_(name)) {
+                                return *id;
+                            }
                         }
-                        return biomes_[static_cast<std::size_t>(found->second)].id;
+                        const int index = biome_index_for(name);
+                        return index < 0 ? -1
+                            : biomes_[static_cast<std::size_t>(index)].id;
                     },
                     built_structures(), state, rotate);
             }
