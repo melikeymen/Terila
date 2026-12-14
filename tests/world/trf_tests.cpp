@@ -96,6 +96,20 @@ TEST(TrfCrc32cTest, HardwareAndSoftwareAgree) {
     EXPECT_EQ(trf::crc32c(as_span(bytes)), trf::crc32c_software(as_span(bytes)));
 }
 
+// The hardware path splits a large buffer into three lanes and joins their checksums, so the
+// lengths around a lane block are where a wrong join shows up.
+TEST(TrfCrc32cTest, WidePathAgreesWithTheByteWiseChecksum) {
+    const std::uint32_t seed = 0x9E3779B9u;
+    for (const std::size_t size : { std::size_t{ 1 }, std::size_t{ 3071 }, std::size_t{ 3072 },
+             std::size_t{ 3073 }, std::size_t{ 6144 }, std::size_t{ 6145 },
+             std::size_t{ 50000 } }) {
+        const auto bytes = payload_bytes(size, 0x21);
+        EXPECT_EQ(trf::crc32c(as_span(bytes)), trf::crc32c_software(as_span(bytes))) << size;
+        EXPECT_EQ(trf::crc32c(as_span(bytes), seed),
+            trf::crc32c_software(as_span(bytes), seed)) << size;
+    }
+}
+
 TEST(TrfCrc32cTest, ChainedSeedMatchesTheWholeBuffer) {
     const auto head = trf::crc32c(as_span(std::string_view("123")));
     EXPECT_EQ(trf::crc32c(as_span(std::string_view("456789")), head),
