@@ -143,6 +143,19 @@ namespace terila::world::simd::avx512 {
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i / 2),
                 _mm512_cvtepi16_epi8(merged));
         }
+        // A section row is sixteen levels, so the 64 byte loop never runs for the light
+        // engine's own call; the row is merged in one pair of registers instead.
+        const __m128i nibble128 = _mm_set1_epi8(0x0F);
+        const __m128i low_byte128 = _mm_set1_epi16(0x00FF);
+        for (; i + 16 <= count; i += 16) {
+            const __m128i loaded = _mm_and_si128(
+                _mm_loadu_si128(reinterpret_cast<const __m128i*>(levels + i)), nibble128);
+            const __m128i even = _mm_and_si128(loaded, low_byte128);
+            const __m128i odd = _mm_slli_epi16(_mm_srli_epi16(loaded, 8), 4);
+            const __m128i packed = _mm_packus_epi16(_mm_or_si128(even, odd),
+                _mm_setzero_si128());
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(out + i / 2), packed);
+        }
         for (; i + 1 < count; i += 2) {
             out[i / 2] = static_cast<std::uint8_t>((levels[i] & 0x0F) |
                 ((levels[i + 1] & 0x0F) << 4));
@@ -161,6 +174,13 @@ namespace terila::world::simd::avx512 {
                 reinterpret_cast<const void*>(values + i));
             const std::uint64_t empty = _mm512_cmpeq_epi8_mask(loaded, zero);
             total += popcount64(~empty);
+        }
+        const __m128i zero128 = _mm_setzero_si128();
+        for (; i + 16 <= count; i += 16) {
+            const __m128i loaded = _mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(values + i));
+            total += popcount((~static_cast<std::uint32_t>(
+                _mm_movemask_epi8(_mm_cmpeq_epi8(loaded, zero128)))) & 0xFFFFu);
         }
         for (; i < count; ++i) {
             if (values[i] != 0) ++total;

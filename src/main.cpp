@@ -450,7 +450,10 @@ int main() {
 
     // One terrain generator decides where the ground is, so mobs stand on the surface
     // instead of the old flat layer.
-    terila::world::WorldGenerator world_terrain;
+    // The one generator of the overworld: the chunk workers and the connections read this
+    // same object, so the spawn search and the streamed chunks can never disagree.
+    terila::world::WorldGenerator& world_terrain =
+        terila::world::WorldContext::shared().generator(terila::world::DimensionKind::Overworld);
     const auto resolve_block_id = [&data](std::string_view name) -> std::optional<std::int32_t> {
         const auto it = data.block_state_ids.find(std::string(name));
         return it == data.block_state_ids.end() ? std::nullopt
@@ -511,7 +514,8 @@ int main() {
         light_table.emplace(state, terila::world::LightBlock{
             info.emission, info.dampening, info.sky_down });
     }
-    if (!world_terrain.init(world_type, data.overworld.min_y, data.overworld.height / 16,
+    if (!world_terrain.ready() &&
+        !world_terrain.init(world_type, data.overworld.min_y, data.overworld.height / 16,
             world_seed, resolve_block_id, resolve_biome_id, resolve_state_text,
             terila::world::worldgen::DimensionKind::Overworld, rotate_state, &light_table)) {
         LOG_FATAL(Data, "{} world generator failed to initialise",

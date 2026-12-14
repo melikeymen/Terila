@@ -107,6 +107,16 @@ namespace terila::network {
         };
         const auto rotate_state = world::worldgen::template_rotator(data_);
 
+        // Every state carries the light the game gives it, so a generator this path builds
+        // (the nether and the end are built on the first trip into them) does not fall back
+        // to the short table and lose the light of a window or a torch.
+        terila::world::LightTable light_table;
+        light_table.reserve(registry->block_light.size());
+        for (const auto& [state, info] : registry->block_light) {
+            light_table.emplace(state, terila::world::LightBlock{
+                info.emission, info.dampening, info.sky_down });
+        }
+
         // A flat world is a shape the overworld generator builds; the nether and the end
         // always come from their own noise settings, whatever level-type says.
         const auto world = dimension_ == terila::world::DimensionKind::Overworld
@@ -115,7 +125,7 @@ namespace terila::network {
 
         if (!generator.init(world, dimension_type.min_y, dimension_type.height / 16,
                 world_seed_, resolve_block, resolve_biome, resolve_state_text, dimension_,
-                rotate_state)) {
+                rotate_state, &light_table)) {
             LOG_CRITICAL(Chunk, "cannot initialise the {} world generator — no player can join "
                 "until the block and biome registries are fixed",
                 terila::world::worldgen::dimension_name(dimension_));

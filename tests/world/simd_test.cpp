@@ -169,6 +169,10 @@ TEST(WorldgenPackingBench, Backends) {
     std::vector<std::int32_t> other = values;
     other[4095] = -1;
     std::vector<std::uint8_t> packed(2048, 0);
+    // The light engine packs one sixteen byte section row per call, not a whole section, so
+    // the same kernels are timed at the size they are really asked for.
+    const std::uint8_t* row = levels.data();
+    std::vector<std::uint8_t> row_packed(8, 0);
 
     const auto time = [](auto&& body) {
         const auto start = std::chrono::steady_clock::now();
@@ -203,9 +207,18 @@ TEST(WorldgenPackingBench, Backends) {
                 pack_nibbles(levels.data(), 4096, packed.data());
             }
         });
+        const double rows = time([&] {
+            int total = 0;
+            for (int round = 0; round < kRounds; ++round) {
+                total += count_nonzero(row, 16);
+                pack_nibbles(row, 16, row_packed.data());
+            }
+            ASSERT_GE(total, 0);
+        });
         std::cout << "  " << backend_name(set) << " (" << lane_count(set) << " lanes): "
                   << "count " << counts << " ms, map " << maps << " ms, compare "
-                  << compares << " ms, nibbles " << nibbles << " ms" << std::endl;
+                  << compares << " ms, nibbles " << nibbles << " ms, rows " << rows
+                  << " ms" << std::endl;
     }
     unpin_backend();
 }
