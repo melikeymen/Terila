@@ -180,7 +180,7 @@ runs:
         for san in none address undefined thread; do
           case ",$SAN_LIST," in *",$san,"*) ;; *) continue;; esac
           for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
-            log=$(ls -t "fuzz-artifacts-${{ inputs.leg }}"-*/$t.log 2>/dev/null | head -1)
+            log=$(ls -t "fuzz-artifacts-${{ inputs.leg }}"-*/$t.log 2>/dev/null | head -1 || true)
             [ -n "$log" ] || continue
             execs=$(grep "stat::number_of_executed_units" "$log" 2>/dev/null | tail -n1 | grep -o '[0-9]*' 2>/dev/null | tail -n1 || true)
             cdir="corpus-$san/$t"
@@ -216,7 +216,7 @@ runs:
             size=$(du -sh "$dir" | cut -f1)
             crashes=$(find "fuzz-artifacts-${{ inputs.leg }}"-*/$t -type f \
               \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null | wc -l || true)
-            latest=$(ls -t fuzz-artifacts-${{ inputs.leg }}-*/$t.log 2>/dev/null | head -1)
+            latest=$(ls -t fuzz-artifacts-${{ inputs.leg }}-*/$t.log 2>/dev/null | head -1 || true)
             if [ -n "$latest" ]; then
               stats=$(grep "stat::number_of_executed_units" "$latest" | tail -n 1 || true)
               [ -z "$stats" ] && stats="Finished"
