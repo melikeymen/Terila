@@ -26,6 +26,19 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The chunk build got the first modules of the worldgen redesign plan: `ChunkBuilder` in
+  `worldgen/pipeline/chunk_builder.hpp` owns the flat block array and the bounds check every
+  writer uses, and the per-column fill walk moved out of the generator into
+  `worldgen/terrain/column_fill.hpp`. The builder keeps its storage on the worker thread, so
+  a chunk no longer allocates a fresh 393 KiB block array, and the fill writes every cell of
+  the column instead of clearing the array first and then patching only the non-air cells.
+  The light halo's column-top vector is reused the same way. The vegetation RNG streams were
+  checked against the plan's P11: every tree, species and cactus draw is a positional hash
+  of the column, so chunk borders do not depend on iteration order.
+- A chunk stream hands the workers eight chunks at a time instead of forty eight. A player
+  now queues less work ahead of the other players and wastes less when moving away, while
+  the batch order inside the ring stays the same. The protocol carries no batch size, so a
+  client needs no change.
 - The light pass works on a padded grid with one solid cell on every side of the halo, so
 the flood fill steps to its six neighbours by fixed index offsets without bounds checks and
 queues one index per cell instead of three coordinates. The packing walk reads sky and block
