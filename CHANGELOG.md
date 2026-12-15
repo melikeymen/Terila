@@ -26,6 +26,34 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A chunk's margin no longer walks the density field of all eight neighbours. The tree
+  margin and the light halo only read the surface band of the chunks around the one being
+  built, but every neighbour built a full five by five by forty nine grid - about 1 200
+  graph samples each, eight times over - before the surface walk even started. The generator
+  now keeps one lazy grid over the chunk and the five cells on every side it is read from,
+  and samples a lattice point the first time a column asks for it, starting from the
+  preliminary surface estimate the game already uses. A point above or below that band is
+  never evaluated. The chunk's own five by five grid is copied into the middle of the lazy
+  one, so the margin no longer resamples it. `worldgen_bench --chunks 8 --rounds 3 --seed
+  1337`, three runs on this machine: 109.7 ms per chunk before, 32 to 40 ms after, and
+  `--chunks 32 --rounds 3` reports 37.1 to 41.5 ms against 91.9 to 92.7 ms, about two and a
+  half times as fast. The square case the streaming client asks for moves less because its
+  neighbours already shared their grids: 55 ms per chunk before, about 33 to 35 ms after.
+- The column cache keeps four ways per bucket instead of one. The light pass reads the
+  sky and the blocks of a fifteen block halo, about 2 500 columns around the chunk, and a
+  direct-mapped table let two columns that hash to the same slot evict each other on every
+  read: a chunk with lava in it saw tens of thousands of column misses and up to 59 000 in
+  one light pass. Four ways over the same 8 192 slots cut the misses of a lava chunk to
+  under two thousand and its light stage from about 55 ms to about 12 to 14 ms. The tree
+  column cache uses the same four way buckets.
+- The ore pass asks for a biome only when the feature can reach the chunk being built. It
+  runs the placed features of the nine chunks around its own, and every start asked the
+  generator for the biome of its cell before the body found that the vein or disk box
+  misses this chunk. The reach of the box is known from the feature size, so a start whose
+  box - after any offset still to come - cannot touch the chunk skips the biome query. Its
+  random draws still run, so the feature's stream and the blocks it writes do not change.
+  In a chunk of seed 1337 the pass asks for 1 260 to 1 280 biomes instead of 4 490, and the
+  ore stage falls from about 11 ms to about 5 ms.
 - A chunk takes over the density field the tree margin already built for it instead of
   walking the noise a second time. The margin pass keeps a small cache of neighbour grids,
   so when the stream reaches a chunk its grid is usually ready; the generator copies that

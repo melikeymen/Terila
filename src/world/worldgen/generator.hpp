@@ -852,12 +852,14 @@ namespace terila::world::worldgen {
             return state;
         }
 
-        // True for the chunk being generated and its eight neighbours, which is the ring the
-        // tree margin, the sky tops and the light halo read.
-        static bool generating_near(std::int32_t cx, std::int32_t cz) {
+        // The block range the lazy margin field covers: five cells past the chunk's own
+        // sixteen on every side, which holds the halo and the two block margin of the plants
+        // whose canopy reaches into it.
+        static bool inside_margin(std::int32_t x, std::int32_t z) {
             const GenerationState& state = generation_state();
-            return state.depth > 0 && std::abs(cx - state.cx) <= 1 &&
-                std::abs(cz - state.cz) <= 1;
+            return state.depth > 0 &&
+                x >= state.cx * 16 - 20 && x <= state.cx * 16 + 35 &&
+                z >= state.cz * 16 - 20 && z <= state.cz * 16 + 35;
         }
 
         struct GenerationScope {
@@ -955,21 +957,58 @@ namespace terila::world::worldgen {
             return cache;
         }
 
-        // The grid the margin passes built for a chunk that is now being generated: the tree
-        // margin asks for a chunk before the chunk itself is walked, so its field is usually
-        // ready. The margin slot keeps its copy, because the neighbours of this chunk read it
-        // as their own margin; the copy is a memory move, the build behind it is a noise walk.
-        bool adopt_prepared_grid(int cx, int cz, DensityGrid& out) const {
-            const FieldCache& cache = thread_fields();
-            for (const auto& slot : cache.slots) {
-                if (!slot.valid || slot.world != world_id_ || slot.cx != cx ||
-                    slot.cz != cz) {
-                    continue;
+        // The field around the chunk in flight: one lazy grid over the chunk and the cells
+        // on every side that its margin and light halo read. A point is sampled the first
+        // time a column asks for it, and the height walk only touches the surface band, so
+        // the margin no longer pays a full grid for every neighbour.
+        struct MarginField {
+            std::uint64_t world = 0;
+            int cx = 0;
+            int cz = 0;
+            bool valid = false;
+            DensityGrid grid;
+        };
+
+        static MarginField& thread_margin() {
+            static thread_local MarginField field;
+            return field;
+        }
+
+        static double margin_point(const void* self, int x, int y, int z) {
+            const Generator* generator = static_cast<const Generator*>(self);
+            EvalContext& context = generator->thread_context();
+            return generator->sample_density(x, y, z, context);
+        }
+
+        const DensityGrid* margin_grid() const {
+            const GenerationState& state = generation_state();
+            MarginField& field = thread_margin();
+            if (!field.valid || field.world != world_id_ || field.cx != state.cx ||
+                field.cz != state.cz) {
+                field.world = world_id_;
+                field.cx = state.cx;
+                field.cz = state.cz;
+                field.valid = true;
+                thread_context().reset(cache_slots_);
+                field.grid.init_lazy(state.cx * 16 - 20, state.cz * 16 - 20, min_y_,
+                    (world_top_ - min_y_) / 8 + 1, 15, 15, &Generator::margin_point, this);
+                // The chunk's own grid is already sampled: copy its five by five columns into
+                // the middle of the margin so the halo never asks the graph for them again.
+                if (const DensityGrid* own = cached_grid(state.cx * 16, state.cz * 16)) {
+                    if (!own->lazy() && own->y_count == field.grid.y_count) {
+                        for (int iy = 0; iy < own->y_count; ++iy) {
+                            for (int iz = 0; iz < 5; ++iz) {
+                                for (int ix = 0; ix < 5; ++ix) {
+                                    const std::size_t at = field.grid.index(5 + ix, iy, 5 + iz);
+                                    field.grid.values[at] = own->value(ix, iy, iz);
+                                    field.grid.computed[at] = 1;
+                                }
+                            }
+                        }
+                    }
                 }
-                out = slot.grid;
-                return true;
             }
-            return false;
+            return &field.grid;
         }
 
         // A grid reference dies with the next build, so callers finish with one before asking
@@ -987,9 +1026,7 @@ namespace terila::world::worldgen {
             slot.cx = cx;
             slot.cz = cz;
             slot.valid = true;
-            if (!adopt_prepared_grid(cx, cz, slot.grid)) {
-                build_grid(slot.grid, cx * 16, cz * 16);
-            }
+            build_grid(slot.grid, cx * 16, cz * 16);
             // The fluids of this chunk: the lattice is sized from the same volume the fill
             // walks, so the water a block read reports is the water the chunk holds.
             const FluidStatus bubble = kind_ == DimensionKind::Nether
@@ -1126,48 +1163,6 @@ namespace terila::world::worldgen {
             return nullptr;
         }
 
-        // The field of a chunk that is not the one in flight. The tree margin, the sky tops and
-        // the light halo all read a ring of neighbouring columns, and walking the density field
-        // again for each of them is what made the plant pass the most expensive stage of a
-        // chunk. A grid is the same interpolation the fill would have used, so a column read
-        // through it agrees with the block the neighbour chunk paints.
-        struct FieldCache {
-            static constexpr int kSlots = 16;
-
-            struct Slot {
-                std::uint64_t world = 0;
-                std::int32_t cx = 0;
-                std::int32_t cz = 0;
-                bool valid = false;
-                DensityGrid grid;
-            };
-
-            Slot slots[kSlots]{};
-            int next = 0;
-        };
-
-        static FieldCache& thread_fields() {
-            static thread_local FieldCache cache;
-            return cache;
-        }
-
-        const DensityGrid* neighbour_grid(std::int32_t cx, std::int32_t cz) const {
-            FieldCache& cache = thread_fields();
-            for (const auto& slot : cache.slots) {
-                if (slot.valid && slot.world == world_id_ && slot.cx == cx && slot.cz == cz) {
-                    return &slot.grid;
-                }
-            }
-            FieldCache::Slot& slot = cache.slots[cache.next];
-            cache.next = (cache.next + 1) % FieldCache::kSlots;
-            slot.world = world_id_;
-            slot.cx = cx;
-            slot.cz = cz;
-            slot.valid = true;
-            build_grid(slot.grid, cx * 16, cz * 16);
-            return &slot.grid;
-        }
-
         // The density of one block. A chunk that is being generated answers from its own grid,
         // the way the fill sees it; anywhere else the eight corners of this block's cell are
         // sampled and blended with the same arithmetic, so the two can never disagree.
@@ -1175,12 +1170,10 @@ namespace terila::world::worldgen {
             if (const DensityGrid* grid = cached_grid(x, z)) {
                 return grid->at(x, y, z);
             }
-            // A margin read of the chunk in flight - the light halo, the plant margin - has a
-            // neighbour grid of its own, and that grid blends the same eight corners this path
-            // would sample. Asking it keeps the halo from paying a graph evaluation for every
-            // corner of every block it walks.
-            if (generating_near(x >> 4, z >> 4)) {
-                return neighbour_grid(x >> 4, z >> 4)->at(x, y, z);
+            // A margin read of the chunk in flight shares the lazy field of the chunk around
+            // it: the surface band it walks is sampled once per lattice point.
+            if (inside_margin(x, z)) {
+                return margin_grid()->at(x, y, z);
             }
             const std::int32_t x0 = (x >> 2) << 2;
             const std::int32_t z0 = (z >> 2) << 2;
@@ -1282,18 +1275,20 @@ namespace terila::world::worldgen {
             // which is a single graph evaluation per step instead of the eight corners a cell
             // would cost.
             const DensityGrid* field = cached_grid(x, z);
-            if (field == nullptr && generating_near(x >> 4, z >> 4)) {
-                field = neighbour_grid(x >> 4, z >> 4);
+            if (field == nullptr && inside_margin(x, z)) {
+                field = margin_grid();
             }
             ++probe_tops();
             EvalContext& context = thread_context();
             context.reset(cache_slots_);
             int start = world_top_ - 1;
-            // The estimate only pays for itself when the walk has to sample the graph. With
-            // the interpolated field in hand every step is a blend of eight numbers, so the
-            // whole column is cheaper than one evaluation of the estimate.
-            DfPtr bounds = field != nullptr ? nullptr : settings_.root("preliminary_surface_level");
-            if (!bounds && field == nullptr) {
+            // The estimate only pays for itself when the walk has to sample the graph. A
+            // fully built grid blends eight numbers per step, so the whole column is cheaper
+            // than one evaluation of the estimate; a lazy grid has not sampled the high cells
+            // at all, so the estimate must come first.
+            const bool walk_samples = field == nullptr || field->lazy();
+            DfPtr bounds = walk_samples ? settings_.root("preliminary_surface_level") : nullptr;
+            if (!bounds && walk_samples) {
                 // 26.4 renamed the cheap top-surface estimate of the router.
                 bounds = settings_.root("chunk_surface_level");
             }

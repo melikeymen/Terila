@@ -164,7 +164,7 @@ namespace terila::world::worldgen {
                         const OreFeature& feature = features_[static_cast<std::size_t>(
                             entry.ore)];
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
-                            origin_z, [&](int x, int y, int z) {
+                            origin_z, ore_reach(feature), [&](int x, int y, int z) {
                                 vein(pass, feature, random, x, y, z);
                             });
                     }
@@ -172,7 +172,7 @@ namespace terila::world::worldgen {
                         const DiskFeature& feature = disks_[static_cast<std::size_t>(
                             entry.disk)];
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
-                            origin_z, [&](int x, int y, int z) {
+                            origin_z, feature.radius_max, [&](int x, int y, int z) {
                                 disk(pass, feature, random, x, y, z);
                             });
                     }
@@ -977,13 +977,23 @@ namespace terila::world::worldgen {
             return static_cast<std::int64_t>(mixed ^ seed_);
         }
 
+        // How far a vein body can reach horizontally from its origin, the box the body walk
+        // builds from the feature's size.
+        static int ore_reach(const OreFeature& feature) {
+            const float spread = static_cast<float>(feature.size) / 8.0f;
+            const int reach = static_cast<int>(std::ceil(spread));
+            const int max_radius = static_cast<int>(std::ceil(
+                (static_cast<float>(feature.size) / 16.0f * 2.0f + 1.0f) / 2.0f));
+            return reach + max_radius;
+        }
+
         // The modifier chain: a number of starts, each moved inside the chunk, dropped on a
         // height and filtered by its biome, then the vein body. Every start draws its square
         // and its height before the body runs, in the order the data lists the modifiers.
         template <typename Body>
         void place_feature(Pass& pass, const std::vector<Modifier>& modifiers,
             const std::vector<std::uint8_t>& biomes, RandomSource& random,
-            std::int32_t origin_x, std::int32_t origin_z, Body&& body) const {
+            std::int32_t origin_x, std::int32_t origin_z, int horizontal_reach, Body&& body) const {
             int count = 1;
             for (const Modifier& modifier : modifiers) {
                 if (modifier.kind == Modifier::Kind::Count) {
@@ -993,12 +1003,15 @@ namespace terila::world::worldgen {
                         : modifier.count_min;
                 }
             }
+            const int chunk_x0 = pass.view->cx * 16;
+            const int chunk_z0 = pass.view->cz * 16;
             for (int start = 0; start < count; ++start) {
                 std::int32_t x = origin_x;
                 std::int32_t z = origin_z;
                 std::int32_t y = pass.view->min_y;
                 bool drop = false;
-                for (const Modifier& modifier : modifiers) {
+                for (std::size_t index = 0; index < modifiers.size(); ++index) {
+                    const Modifier& modifier = modifiers[index];
                     switch (modifier.kind) {
                     case Modifier::Kind::Count:
                         break;
@@ -1035,12 +1048,28 @@ namespace terila::world::worldgen {
                         break;
                     }
                     case Modifier::Kind::Biome: {
-                        const int biome = pass.view->biome_at
-                            ? pass.view->biome_at(x, y, z) : -1;
-                        if (biome < 0 ||
-                            static_cast<std::size_t>(biome) >= biomes.size() ||
-                            biomes[static_cast<std::size_t>(biome)] == 0) {
-                            drop = true;
+                        // A start whose body box (after any offset still to come) misses this
+                        // chunk cannot write into it, so its biome is never named here. The
+                        // later modifiers and the body still run, because their random draws
+                        // belong to the feature's stream and the next start depends on them.
+                        int slack_x = horizontal_reach;
+                        int slack_z = horizontal_reach;
+                        for (std::size_t later = index + 1; later < modifiers.size(); ++later) {
+                            if (modifiers[later].kind == Modifier::Kind::Offset) {
+                                slack_x += std::abs(modifiers[later].dx);
+                                slack_z += std::abs(modifiers[later].dz);
+                            }
+                        }
+                        const bool reaches =
+                            x + slack_x >= chunk_x0 && x - slack_x <= chunk_x0 + 15 &&
+                            z + slack_z >= chunk_z0 && z - slack_z <= chunk_z0 + 15;
+                        if (reaches && pass.view->biome_at) {
+                            const int biome = pass.view->biome_at(x, y, z);
+                            if (biome < 0 ||
+                                static_cast<std::size_t>(biome) >= biomes.size() ||
+                                biomes[static_cast<std::size_t>(biome)] == 0) {
+                                drop = true;
+                            }
                         }
                         break;
                     }
