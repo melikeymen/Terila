@@ -23,7 +23,6 @@ namespace terila::world::worldgen {
         for (int sy = 0; sy < section_count; ++sy) {
             ChunkSection& section = chunk.sections[static_cast<std::size_t>(sy)];
             std::vector<std::int32_t> palette;
-            std::vector<std::int32_t> indices(4096, 0);
             const std::int32_t* source = blocks.data() + static_cast<std::size_t>(sy) * 4096;
 
             // The palette keeps the order the states first appear in, so the packed indices
@@ -53,9 +52,12 @@ namespace terila::world::worldgen {
 
             const int non_air = 4096 - simd::count_equal(source, 4096, air);
             const int fluids = simd::count_equal(source, 4096, water);
+            // The indices are written into the section itself: a chunk that reuses its section
+            // array keeps the buffer, and a section of one state needs no index array at all.
             if (palette.size() > 1) {
+                section.block_states.assign(4096, 0);
                 simd::map_palette(source, 4096, palette.data(),
-                    static_cast<int>(palette.size()), indices.data());
+                    static_cast<int>(palette.size()), section.block_states.data());
             }
 
             section.block_count = static_cast<std::uint16_t>(non_air);
@@ -70,10 +72,12 @@ namespace terila::world::worldgen {
                 // dropped and every index is resolved through it once, here.
                 section.block_bits = 9;
                 section.block_palette.clear();
-                section.block_states.resize(4096);
+                // The index of a cell is read before its own slot is overwritten, so the
+                // palette resolution can run over the array in place.
                 for (int i = 0; i < 4096; ++i) {
                     section.block_states[static_cast<std::size_t>(i)] =
-                        palette[static_cast<std::size_t>(indices[static_cast<std::size_t>(i)])];
+                        palette[static_cast<std::size_t>(
+                            section.block_states[static_cast<std::size_t>(i)])];
                 }
             }
             else {
@@ -82,8 +86,7 @@ namespace terila::world::worldgen {
                     ++bits;
                 }
                 section.block_bits = static_cast<std::uint8_t>(bits);
-                section.block_palette = palette;
-                section.block_states = indices;
+                section.block_palette = std::move(palette);
             }
 
             // 26.4 stores biomes at full block resolution: the section container is
@@ -111,28 +114,29 @@ namespace terila::world::worldgen {
                     }
                 }
             }
-            std::vector<std::int32_t> biome_indices(4096, 0);
-            for (int by = 0; by < 16; ++by) {
-                for (int bz = 0; bz < 16; ++bz) {
-                    for (int bx = 0; bx < 16; ++bx) {
-                        biome_indices[static_cast<std::size_t>((by * 16 + bz) * 16 + bx)] =
-                            biome_sample_index[static_cast<std::size_t>(
-                                (((by >> 2) * 4 + (bz >> 2)) * 4) + (bx >> 2))];
-                    }
-                }
-            }
             if (biome_palette.size() == 1) {
                 section.biome_bits = 0;
                 section.biome_palette = { biome_palette[0] };
             }
             else {
+                // One biome fills the whole section, so the four thousand index cells are only
+                // written when the section really carries more than one of them.
+                section.biome_states.assign(4096, 0);
+                for (int by = 0; by < 16; ++by) {
+                    for (int bz = 0; bz < 16; ++bz) {
+                        for (int bx = 0; bx < 16; ++bx) {
+                            section.biome_states[static_cast<std::size_t>((by * 16 + bz) * 16 + bx)] =
+                                biome_sample_index[static_cast<std::size_t>(
+                                    (((by >> 2) * 4 + (bz >> 2)) * 4) + (bx >> 2))];
+                        }
+                    }
+                }
                 int bits = 1;
                 while (bits < 8 && (1u << bits) < biome_palette.size()) {
                     ++bits;
                 }
                 section.biome_bits = static_cast<std::uint8_t>(bits);
-                section.biome_palette = biome_palette;
-                section.biome_states = biome_indices;
+                section.biome_palette = std::move(biome_palette);
             }
         }
     }

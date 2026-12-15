@@ -26,6 +26,45 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A chunk takes over the density field the tree margin already built for it instead of
+  walking the noise a second time. The margin pass keeps a small cache of neighbour grids,
+  so when the stream reaches a chunk its grid is usually ready; the generator copies that
+  grid into its own slot, because the neighbours still read it as their margin. Far apart
+  chunks share nothing and the time is unchanged. `worldgen_bench --square 6 --rounds 3`,
+  three runs: 2269, 2284 and 2310 ms before, 1950, 1950 and 1981 ms after, about 55 ms per
+  chunk instead of 63 ms. `--chunks 32 --rounds 3` stays at 91.9 to 92.7 ms per chunk. The
+  bench gains `--square N` for this: an N by N block of neighbouring chunks.
+- Packing a column into sections no longer allocates an index array for a section that
+  carries one state. Every section built a 4096 cell block index array before the palette was
+  known, dropped it when the palette held one state, and built a second 4096 cell array for
+  the biome indices the same way. The indices now go into the section they belong to, so a
+  chunk that reuses its section array keeps those buffers, and the global palette path
+  resolves the one state of each cell in place. `TERILA_WORLDGEN_TIME=1`, eight chunks, three
+  runs: the sections stage goes from 62.9, 63.2 and 66.9 ms to 62.5, 62.9 and 61.9 ms.
+- A `noise_threshold` condition of the surface rules remembers the value it sampled for the
+  column it is walking. The field is two dimensional and a chain names the condition a dozen
+  times over the height of one column, so every one of those blocks paid for the same Perlin
+  sample. `TERILA_WORLDGEN_TIME=1`, eight chunks, three runs: the fill stage goes from 208.1,
+  210.3 and 201.0 ms to 188.1, 200.1 and 195.1 ms, about six percent of the stage. The whole
+  chunk times of the same runs overlap, so the change is small next to the rest of a chunk.
+- The ore store gives an old layer's veins back outside its lock. Taking a layer over for a
+  new chunk destroyed the map of the chunk it replaced while the lock was held, which made a
+  block read of any other chunk wait for thousands of frees. The map is moved out inside the
+  lock and freed after it. No timing is claimed for this one: the pass it touches is a single
+  lock per chunk.
+- The ore pass walks only the cells of the chunk it decorates. A vein reaches across a chunk
+  border, so the pass runs its walk for the eight chunks around the one being built and
+  filters every cell against the border afterwards; a vein of a neighbour whose body misses
+  the chunk still rolled every sphere and every cell inside them. Its rolls are drawn before
+  the walk, so a vein whose box misses the chunk now leaves after the last roll, and the
+  spheres that do reach it are clipped to the sixteen blocks the pass may write.
+  `worldgen_bench` with `TERILA_WORLDGEN_TIME=1`, eight chunks, three runs: the ore stage goes
+  from 196.7, 204.5 and 216.1 ms to 159.7, 161.3 and 163.3 ms, about a fifth of the stage.
+  Thirty two chunks over five rounds go from 87.4 and 87.9 ms per chunk to 84.6 and 85.4 ms.
+- A block read of the ore pass no longer probes the overlay map first. Every write of the
+  pass lands in the chunk array too, so the two always agree and the hash lookup only
+  repeated a read that was already there.
+
 - The light pass of a chunk that holds a source no longer covers the whole height. A chunk
   with lava anywhere took the band from the bottom of the world to the top, which is 812k
   cells of a 46 by 46 column, 714k of them in the halo. The palette of each section already

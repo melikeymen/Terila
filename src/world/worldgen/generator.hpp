@@ -955,6 +955,23 @@ namespace terila::world::worldgen {
             return cache;
         }
 
+        // The grid the margin passes built for a chunk that is now being generated: the tree
+        // margin asks for a chunk before the chunk itself is walked, so its field is usually
+        // ready. The margin slot keeps its copy, because the neighbours of this chunk read it
+        // as their own margin; the copy is a memory move, the build behind it is a noise walk.
+        bool adopt_prepared_grid(int cx, int cz, DensityGrid& out) const {
+            const FieldCache& cache = thread_fields();
+            for (const auto& slot : cache.slots) {
+                if (!slot.valid || slot.world != world_id_ || slot.cx != cx ||
+                    slot.cz != cz) {
+                    continue;
+                }
+                out = slot.grid;
+                return true;
+            }
+            return false;
+        }
+
         // A grid reference dies with the next build, so callers finish with one before asking
         // for another chunk.
         GridCache::Slot& chunk_field(int cx, int cz) const {
@@ -970,7 +987,9 @@ namespace terila::world::worldgen {
             slot.cx = cx;
             slot.cz = cz;
             slot.valid = true;
-            build_grid(slot.grid, cx * 16, cz * 16);
+            if (!adopt_prepared_grid(cx, cz, slot.grid)) {
+                build_grid(slot.grid, cx * 16, cz * 16);
+            }
             // The fluids of this chunk: the lattice is sized from the same volume the fill
             // walks, so the water a block read reports is the water the chunk holds.
             const FluidStatus bubble = kind_ == DimensionKind::Nether
