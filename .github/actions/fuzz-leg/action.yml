@@ -326,6 +326,15 @@ runs:
         built = {}
         rc = 0
 
+        # Dictionaries are generated, not committed: one scratch dir per leg.
+        dicts = "fuzz-dicts"
+        gen = subprocess.run(["python3", "tools/fuzz_dict_gen.py", dicts],
+                             capture_output=True, text=True)
+        if gen.returncode != 0:
+            print("dict generation failed:", gen.stderr[-2000:])
+        else:
+            print(gen.stdout)
+
         for item in items:
             san, ver = item["san"], item["ver"]
             targets = item["targets"]
@@ -373,7 +382,7 @@ runs:
                 os.makedirs(adir, exist_ok=True)
                 log = open(f"{adir}.log", "w")
                 logs.append(log)
-                dict_path = f"tests/fuzz/dicts/{t}.dict"
+                dict_path = f"{dicts}/{t}.dict"
                 dict_flag = [f"-dict={dict_path}"] if os.path.exists(dict_path) else []
                 p = subprocess.Popen(
                     [f"./{build_dir}/{t}", cdir,

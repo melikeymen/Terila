@@ -9,8 +9,10 @@ Tokens come from three places:
      component names, biome names, ...) — the words a real client sends.
   3. A small hand-written list per format (SNBT type keywords, TRF magic).
 
-Output: tests/fuzz/dicts/<target>.dict in libFuzzer format, one "token"
-per line. Regenerate with:  python tools/fuzz_dict_gen.py
+Output: <out>/<target>.dict in libFuzzer format, one "token" per line.
+Regenerate with:  python tools/fuzz_dict_gen.py [outdir]
+The default outdir is tests/fuzz/dicts (gitignored — CI generates into a
+scratch dir instead of committing the files).
 """
 
 import json
@@ -19,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "tests" / "fuzz" / "dicts"
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "tests" / "fuzz" / "dicts"
 
 STRING_LITERAL = re.compile(r'"((?:[^"\\]|\\.){2,64})"')
 
@@ -173,7 +175,7 @@ def main() -> int:
         path = OUT / f"{target}.dict"
         lines = sorted(f'"{escape(t)}"' for t in toks if sane(t))
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print(f"{path.relative_to(ROOT)}: {len(lines)} tokens")
+        print(f"{path}: {len(lines)} tokens")
     return 0
 
 

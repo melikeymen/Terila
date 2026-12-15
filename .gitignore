@@ -144,3 +144,7 @@ eula.txt
 # replays are tracked.
 tests/fuzz/regressions/*
 !tests/fuzz/regressions/*.bin
+
+# libFuzzer dictionaries are generated per run by tools/fuzz_dict_gen.py;
+# they are not checked in.
+tests/fuzz/dicts/

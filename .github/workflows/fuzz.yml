@@ -71,7 +71,8 @@ jobs:
       # Fuzzing with live output streaming and background process tracking
       - name: Fuzz for 45 minutes
         run: |
-          mkdir -p fuzz-artifacts corpus
+          mkdir -p fuzz-artifacts corpus fuzz-dicts
+          python3 tools/fuzz_dict_gen.py fuzz-dicts
           # TSan only pays off where real threads run: the thread leg fuzzes
           # fuzz_threads alone, and the other legs take it too because the
           # chunk pool, the region writer and the store are worth an ASan or
@@ -87,7 +88,7 @@ jobs:
             mkdir -p "corpus/$t" "fuzz-artifacts/$t"
 
             dict_flag=()
-            [ -f "tests/fuzz/dicts/$t.dict" ] && dict_flag=("-dict=tests/fuzz/dicts/$t.dict")
+            [ -f "fuzz-dicts/$t.dict" ] && dict_flag=("-dict=fuzz-dicts/$t.dict")
             stdbuf -oL ./build-fuzz/"$t" "corpus/$t" \
               -artifact_prefix="fuzz-artifacts/$t/" \
               -max_total_time=2700 -print_final_stats=1 \
