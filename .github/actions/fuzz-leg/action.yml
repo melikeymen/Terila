@@ -373,12 +373,14 @@ runs:
                 os.makedirs(adir, exist_ok=True)
                 log = open(f"{adir}.log", "w")
                 logs.append(log)
+                dict_path = f"tests/fuzz/dicts/{t}.dict"
+                dict_flag = [f"-dict={dict_path}"] if os.path.exists(dict_path) else []
                 p = subprocess.Popen(
                     [f"./{build_dir}/{t}", cdir,
                      f"-artifact_prefix={adir}/",
                      f"-max_total_time={minutes * 60}",
                      "-workers=4",
-                     "-print_final_stats=1"],
+                     "-print_final_stats=1"] + dict_flag,
                     stdout=log, stderr=subprocess.STDOUT,
                     env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
                 pids.append((t, p))
@@ -502,12 +504,15 @@ runs:
         if-no-files-found: ignore
         retention-days: 90
 
+    # Only the *.log files: the artifact dirs also hold the plaintext crash
+    # inputs, which must never leave the runner unencrypted — they ship in
+    # the encrypted-artifacts upload instead.
     - name: Upload fuzz logs
       if: always()
       uses: actions/upload-artifact@v4
       with:
         name: fuzz-deep-logs-${{ inputs.leg_name }}-${{ github.run_id }}
-        path: fuzz-artifacts-${{ inputs.leg }}-*/
+        path: fuzz-artifacts-${{ inputs.leg }}-*/*.log
         if-no-files-found: ignore
         retention-days: 30
 
@@ -517,6 +522,21 @@ runs:
       with:
         name: fuzz-deep-stats-${{ inputs.leg_name }}-${{ github.run_id }}
         path: fuzz-stats/
+        if-no-files-found: ignore
+        retention-days: 30
+
+    # The cache is the handoff, but a per-leg snapshot also makes a wave's
+    # corpus inspectable and recoverable if a cache entry is evicted.
+    - name: Upload corpus snapshot
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-deep-corpus-${{ inputs.leg_name }}-${{ github.run_id }}
+        path: |
+          corpus-none/
+          corpus-address/
+          corpus-undefined/
+          corpus-thread/
         if-no-files-found: ignore
         retention-days: 30
 

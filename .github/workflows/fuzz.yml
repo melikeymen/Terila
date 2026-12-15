@@ -86,9 +86,12 @@ jobs:
           for t in "${targets[@]}"; do
             mkdir -p "corpus/$t" "fuzz-artifacts/$t"
 
+            dict_flag=()
+            [ -f "tests/fuzz/dicts/$t.dict" ] && dict_flag=("-dict=tests/fuzz/dicts/$t.dict")
             stdbuf -oL ./build-fuzz/"$t" "corpus/$t" \
               -artifact_prefix="fuzz-artifacts/$t/" \
               -max_total_time=2700 -print_final_stats=1 \
+              "${dict_flag[@]}" \
               > "fuzz-artifacts/$t.log" 2>&1 &
 
             pids+=($!)
