@@ -21,6 +21,8 @@
 #include "world/terrain_noise.hpp"
 #include "world/worldgen/chunk_sections.hpp"
 #include "world/worldgen/aquifer.hpp"
+#include "world/worldgen/pipeline/chunk_builder.hpp"
+#include "world/worldgen/terrain/column_fill.hpp"
 #include "world/worldgen/carver.hpp"
 #include "world/worldgen/column.hpp"
 #include "world/worldgen/density_grid.hpp"
@@ -377,40 +379,19 @@ namespace terila::world::worldgen {
             chunk.section_count = section_count_;
 
             const int world_height = section_count_ * 16;
-            std::vector<std::int32_t> blocks(
-                static_cast<std::size_t>(world_height) * 256, blocks_.air);
-
             const std::int32_t wx0 = cx * 16;
             const std::int32_t wz0 = cz * 16;
 
-            const auto put = [&](std::int32_t wx, std::int32_t y, std::int32_t wz,
-                std::int32_t state) {
-                if (y < min_y_ || y >= world_top_) {
-                    return;
-                }
-                const std::int32_t lx = wx - wx0;
-                const std::int32_t lz = wz - wz0;
-                if (lx < 0 || lx > 15 || lz < 0 || lz > 15) {
-                    return;
-                }
-                blocks[static_cast<std::size_t>(y - min_y_) * 256 +
-                    static_cast<std::size_t>(lz) * 16 + static_cast<std::size_t>(lx)] = state;
-            };
-            const auto put_if_air = [&](std::int32_t wx, std::int32_t y, std::int32_t wz,
-                std::int32_t state) {
-                if (y < min_y_ || y >= world_top_) {
-                    return;
-                }
-                const std::int32_t lx = wx - wx0;
-                const std::int32_t lz = wz - wz0;
-                if (lx < 0 || lx > 15 || lz < 0 || lz > 15) {
-                    return;
-                }
-                std::int32_t& target = blocks[static_cast<std::size_t>(y - min_y_) * 256 +
-                    static_cast<std::size_t>(lz) * 16 + static_cast<std::size_t>(lx)];
-                if (target == blocks_.air) {
-                    target = state;
-                }
+            // The builder keeps its storage across the chunks of this worker thread, so a
+            // chunk does not allocate a fresh block array.
+            static thread_local ChunkBuilder builder;
+            builder.begin(wx0, wz0, min_y_, section_count_);
+            std::vector<std::int32_t>& blocks = builder.blocks();
+            const auto put = [](std::int32_t wx, std::int32_t y, std::int32_t wz,
+                std::int32_t state) { builder.set(wx, y, wz, state); };
+            const auto put_if_air = [air = blocks_.air](std::int32_t wx,
+                std::int32_t y, std::int32_t wz, std::int32_t state) {
+                builder.set_if_air(wx, y, wz, state, air);
             };
 
             ColumnCache& cache = thread_cache();
@@ -441,10 +422,6 @@ namespace terila::world::worldgen {
             const DensityGrid& grid = field.grid;
             mark("grid");
 
-            const auto solid_of = [&](std::int32_t x, std::int32_t y, std::int32_t z) {
-                return grid.at(x, y, z) > 0.0;
-            };
-
             std::array<ClimateSample, 16> climate_columns{};
             for (int qz = 0; qz < 4; ++qz) {
                 for (int qx = 0; qx < 4; ++qx) {
@@ -453,9 +430,7 @@ namespace terila::world::worldgen {
                 }
             }
 
-            std::array<unsigned char, 512> solid{};
-            std::array<unsigned char, 512> matter{};
-            int height_sum = 0;
+                        int height_sum = 0;
             int height_min = world_top_;
             int height_max = min_y_;
             for (int lz = 0; lz < 16; ++lz) {
@@ -466,78 +441,21 @@ namespace terila::world::worldgen {
                     height_sum += col.height;
                     height_min = std::min(height_min, col.height);
                     height_max = std::max(height_max, col.height);
-                    const int height_count = world_height;
-
-                    // Rock, air or a fluid: the aquifer decides what the density leaves open,
-                    // so a cave deep under the sea can hold water and one inside a mountain
-                    // stays dry. A block the density fills never reaches the fluids. The
-                    // column reads the field down one line, so the cell indices and the two
-                    // horizontal fractions are paid once for all 384 blocks of it.
                     const DensityGrid::Column density_column = grid.column(wx, wz);
-                    for (int index = 0; index < height_count; ++index) {
-                        const int y = min_y_ + index;
-                        const Substance kind = field.aquifer.substance(wx, y, wz,
-                            density_column.at(y));
-                        matter[static_cast<std::size_t>(index)] =
-                            static_cast<unsigned char>(kind);
-                        solid[static_cast<std::size_t>(index)] =
-                            kind == Substance::Solid ? 1 : 0;
-                    }
-
-                    int stone_above = 0;
-                    int water_height = std::numeric_limits<int>::min();
-                    int next_ceiling = kWayBelow;
-
-                    for (int y = world_top_ - 1; y >= min_y_; --y) {
-                        const int index = y - min_y_;
-                        const Substance kind =
-                            static_cast<Substance>(matter[static_cast<std::size_t>(index)]);
-
-                        std::int32_t state = blocks_.air;
-                        if (kind == Substance::Solid) {
-                            if (next_ceiling >= y) {
-                                next_ceiling = kWayBelow;
-                                for (int below = y - 1; below >= min_y_; --below) {
-                                    if (solid[static_cast<std::size_t>(below - min_y_)] == 0) {
-                                        next_ceiling = below + 1;
-                                        break;
-                                    }
-                                }
-                            }
-                            ++stone_above;
-                            const int stone_below = y - next_ceiling + 1;
-                            state = painted_at(wx, y, wz, col, stone_above, stone_below,
+                    fill_column(builder, lx, lz, wx, wz, col, min_y_, world_top_,
+                        sea_level_, fluid_, blocks_, density_column,
+                        [&](std::int32_t x, int y, std::int32_t z, double value) {
+                            return field.aquifer.substance(x, y, z, value);
+                        },
+                        [&](std::int32_t x, int y, std::int32_t z, const Column& column,
+                            int stone_above, int stone_below, int water_height) {
+                            return painted_at(x, y, z, column, stone_above, stone_below,
                                 water_height, false);
-                        }
-                        else if (kind == Substance::Water || kind == Substance::Lava) {
-                            if (water_height == std::numeric_limits<int>::min()) {
-                                water_height = y + 1;
-                            }
-                            // A frozen sea keeps its lid at the water line, on the first
-                            // open block of the column.
-                            state = kind == Substance::Water ? fluid_ : blocks_.lava;
-                            if (kind == Substance::Water && y == sea_level_ - 1 &&
-                                frozen_at(col, y)) {
-                                state = blocks_.ice;
-                            }
-                            if (state == fluid_) {
-                                const std::int32_t plant = underwater_plant(wx, y, wz, col);
-                                if (plant != blocks_.air) {
-                                    state = plant;
-                                }
-                            }
-                        }
-                        else {
-                            stone_above = 0;
-                            water_height = std::numeric_limits<int>::min();
-                        }
-
-                        if (state != blocks_.air) {
-                            blocks[static_cast<std::size_t>(index) * 256 +
-                                static_cast<std::size_t>(lz) * 16 +
-                                static_cast<std::size_t>(lx)] = state;
-                        }
-                    }
+                        },
+                        [&](std::int32_t x, int y, std::int32_t z, const Column& column) {
+                            return underwater_plant(x, y, z, column);
+                        },
+                        [&](const Column& column, int y) { return frozen_at(column, y); });
 
                     // The sky of a cold biome leaves a layer on whatever the rules painted,
                     // above the water line too, where the same cold has just frozen the sea.
@@ -812,7 +730,8 @@ namespace terila::world::worldgen {
                 constexpr int kSide = 16 + 2 * LightEngine::kRadius;
                 const std::int32_t hx0 = wx0 - LightEngine::kRadius;
                 const std::int32_t hz0 = wz0 - LightEngine::kRadius;
-                std::vector<int> tops;
+                // Kept on the worker thread: the halo asks for the same square every chunk.
+                static thread_local std::vector<int> tops;
                 plants_.sky_tops(hx0, hz0, kSide,
                     [this, &cache](std::int32_t x, std::int32_t z) {
                         return cached_column(x, z, cache);
@@ -822,7 +741,7 @@ namespace terila::world::worldgen {
                     std::fill(tops.begin(), tops.end(), min_y_ - 1);
                 }
                 mark("tops");
-                const auto top = [this, &cache, &tops, hx0, hz0](std::int32_t wx,
+                const auto top = [this, &cache, hx0, hz0](std::int32_t wx,
                     std::int32_t wz) {
                     const std::int32_t tx = wx - hx0;
                     const std::int32_t tz = wz - hz0;
