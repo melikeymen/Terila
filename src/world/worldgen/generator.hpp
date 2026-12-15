@@ -1208,9 +1208,13 @@ namespace terila::world::worldgen {
             }
             EvalContext& context = thread_context();
             context.reset(cache_slots_);
-            for (int iy = 0; iy < grid.y_count; ++iy) {
-                for (int iz = 0; iz < grid.cells_z; ++iz) {
-                    for (int ix = 0; ix < grid.cells_x; ++ix) {
+            // The two horizontal cells are the outer loops: a walk up the height keeps the
+            // cache nodes and the column memories of the graph on the same coordinate, where
+            // the height-first order asked for a different column on every step and lost
+            // them again.
+            for (int iz = 0; iz < grid.cells_z; ++iz) {
+                for (int ix = 0; ix < grid.cells_x; ++ix) {
+                    for (int iy = 0; iy < grid.y_count; ++iy) {
                         grid.values[grid.index(ix, iy, iz)] = sample_density(
                             wx0 + ix * 4, min_y_ + iy * 8, wz0 + iz * 4, context);
                     }
@@ -1266,8 +1270,11 @@ namespace terila::world::worldgen {
             EvalContext& context = thread_context();
             context.reset(cache_slots_);
             int start = world_top_ - 1;
-            DfPtr bounds = settings_.root("preliminary_surface_level");
-            if (!bounds) {
+            // The estimate only pays for itself when the walk has to sample the graph. With
+            // the interpolated field in hand every step is a blend of eight numbers, so the
+            // whole column is cheaper than one evaluation of the estimate.
+            DfPtr bounds = field != nullptr ? nullptr : settings_.root("preliminary_surface_level");
+            if (!bounds && field == nullptr) {
                 // 26.4 renamed the cheap top-surface estimate of the router.
                 bounds = settings_.root("chunk_surface_level");
             }
