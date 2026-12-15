@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 
 namespace terila::world::worldgen {
 
@@ -35,65 +36,142 @@ namespace terila::world::worldgen {
     };
 
     // Columns are looked up hundreds of times per chunk (the light pass asks for the sky
-    // above every cell of the halo), so the cache is a small direct-mapped table instead of a
-    // hash map: one probe, no allocation.
+    // above every cell of the halo), so the cache is a small fixed table instead of a hash
+    // map: one probe, no allocation. Four ways per bucket keep the halo of a chunk plus the
+    // columns next to it from evicting each other on the hash collision of two neighbours.
     class ColumnCache {
+        static constexpr std::size_t kWays = 8;
+        static constexpr std::size_t kSets = 2048;
+        static constexpr std::size_t kSlots = kWays * kSets;
+
     public:
-        ColumnCache() {
-            keys_.fill(kEmpty);
-            cell_keys_.fill(kEmpty);
+        ColumnCache() { clear(); }
+
+        // Clears in place: building a temporary cache to assign would put a megabyte
+        // sized object on the worker thread's stack.
+        void clear() {
+            for (auto& row : keys_) {
+                row.fill(kEmpty);
+            }
+            for (auto& row : cell_keys_) {
+                row.fill(kEmpty);
+            }
+            next_.fill(0);
+            cell_next_.fill(0);
         }
 
         const Column* find(std::int32_t x, std::int32_t z) const {
-            const std::size_t slot = slot_of(key(x, z));
-            return keys_[slot] == key(x, z) ? &columns_[slot] : nullptr;
+            const std::uint64_t want = key(x, z);
+            const std::size_t set = slot_of(want);
+            for (std::size_t way = 0; way < kWays; ++way) {
+                if (keys_[set][way] == want) {
+                    return &columns_[set][way];
+                }
+            }
+            return nullptr;
         }
 
         void insert(std::int32_t x, std::int32_t z, const Column& column) {
-            const std::size_t slot = slot_of(key(x, z));
-            keys_[slot] = key(x, z);
-            columns_[slot] = column;
+            const std::uint64_t want = key(x, z);
+            const std::size_t set = slot_of(want);
+            for (std::size_t way = 0; way < kWays; ++way) {
+                if (keys_[set][way] == want) {
+                    columns_[set][way] = column;
+                    return;
+                }
+            }
+            std::size_t way = choose(set, next_);
+            keys_[set][way] = want;
+            columns_[set][way] = column;
         }
 
         const Column* find_cell(std::int32_t cell_x, std::int32_t cell_z) const {
-            const std::size_t slot = slot_of(key(cell_x, cell_z));
-            return cell_keys_[slot] == key(cell_x, cell_z) ? &cells_[slot] : nullptr;
+            const std::uint64_t want = key(cell_x, cell_z);
+            const std::size_t set = slot_of(want);
+            for (std::size_t way = 0; way < kWays; ++way) {
+                if (cell_keys_[set][way] == want) {
+                    return &cells_[set][way];
+                }
+            }
+            return nullptr;
         }
 
         void set_sky(std::int32_t x, std::int32_t z, int value) {
-            const std::size_t slot = slot_of(key(x, z));
-            if (keys_[slot] == key(x, z)) {
-                columns_[slot].sky = value;
+            const std::uint64_t want = key(x, z);
+            const std::size_t set = slot_of(want);
+            for (std::size_t way = 0; way < kWays; ++way) {
+                if (keys_[set][way] == want) {
+                    columns_[set][way].sky = value;
+                    return;
+                }
             }
         }
 
         void insert_cell(std::int32_t cell_x, std::int32_t cell_z, const Column& column) {
-            const std::size_t slot = slot_of(key(cell_x, cell_z));
-            cell_keys_[slot] = key(cell_x, cell_z);
-            cells_[slot] = column;
+            const std::uint64_t want = key(cell_x, cell_z);
+            const std::size_t set = slot_of(want);
+            for (std::size_t way = 0; way < kWays; ++way) {
+                if (cell_keys_[set][way] == want) {
+                    cells_[set][way] = column;
+                    return;
+                }
+            }
+            std::size_t way = choose_cell(set);
+            cell_keys_[set][way] = want;
+            cells_[set][way] = column;
+        }
+
+        // Drops the entries of far chunks. A streaming client keeps a few chunks around,
+        // so their columns stay cached; chunks the worker will not ask for again cannot
+        // push live halo columns out of a full bucket.
+        void retain_near(std::int32_t center_x, std::int32_t center_z, std::int32_t margin) {
+            const auto keep = [&](std::uint64_t entry) {
+                if (entry == kEmpty) {
+                    return true;
+                }
+                const auto x = static_cast<std::int32_t>(static_cast<std::uint32_t>(entry >> 32));
+                const auto z = static_cast<std::int32_t>(static_cast<std::uint32_t>(entry));
+                return std::abs(x - center_x) <= margin &&
+                    std::abs(z - center_z) <= margin;
+            };
+            for (std::size_t set = 0; set < kSets; ++set) {
+                for (std::size_t way = 0; way < kWays; ++way) {
+                    if (!keep(keys_[set][way])) {
+                        keys_[set][way] = kEmpty;
+                    }
+                    if (!keep(cell_keys_[set][way])) {
+                        cell_keys_[set][way] = kEmpty;
+                    }
+                }
+            }
         }
 
         // A height asked before the chunk's field existed came from the bare noise and can sit
         // a block away from what was painted, so the entry has to go once the field arrives.
         void erase(std::int32_t x, std::int32_t z) {
-            const std::size_t slot = slot_of(key(x, z));
-            if (keys_[slot] == key(x, z)) {
-                keys_[slot] = kEmpty;
+            const std::uint64_t want = key(x, z);
+            const std::size_t set = slot_of(want);
+            for (std::size_t way = 0; way < kWays; ++way) {
+                if (keys_[set][way] == want) {
+                    keys_[set][way] = kEmpty;
+                    return;
+                }
             }
         }
 
         void erase_cell(std::int32_t cell_x, std::int32_t cell_z) {
-            const std::size_t slot = slot_of(key(cell_x, cell_z));
-            if (cell_keys_[slot] == key(cell_x, cell_z)) {
-                cell_keys_[slot] = kEmpty;
+            const std::uint64_t want = key(cell_x, cell_z);
+            const std::size_t set = slot_of(want);
+            for (std::size_t way = 0; way < kWays; ++way) {
+                if (cell_keys_[set][way] == want) {
+                    cell_keys_[set][way] = kEmpty;
+                    return;
+                }
             }
         }
 
     private:
         static constexpr std::uint64_t kEmpty = ~0ull;
-        // The light pass asks for the sky of a fifteen block halo, so the table holds a few
-        // thousand columns without evicting the coarser cells they are built from.
-        static constexpr std::size_t kSlots = 8192;
 
         static std::uint64_t key(std::int32_t x, std::int32_t z) {
             return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) |
@@ -101,13 +179,37 @@ namespace terila::world::worldgen {
         }
 
         static std::size_t slot_of(std::uint64_t key) {
-            return static_cast<std::size_t>(terrain::detail::hash64(key)) & (kSlots - 1);
+            return static_cast<std::size_t>(terrain::detail::hash64(key)) &
+                (kSets - 1);
         }
 
-        std::array<std::uint64_t, kSlots> keys_{};
-        std::array<Column, kSlots> columns_{};
-        std::array<std::uint64_t, kSlots> cell_keys_{};
-        std::array<Column, kSlots> cells_{};
+        template<std::size_t Ways>
+        static std::size_t choose_for(std::array<std::uint64_t, Ways>& keys,
+            std::array<std::uint8_t, kSets>& next, std::size_t set) {
+            for (std::size_t way = 0; way < Ways; ++way) {
+                if (keys[way] == kEmpty) {
+                    return way;
+                }
+            }
+            const std::size_t way = next[set];
+            next[set] = static_cast<std::uint8_t>((way + 1) % Ways);
+            return way;
+        }
+
+        std::size_t choose(std::size_t set, std::array<std::uint8_t, kSets>& next) {
+            return choose_for<kWays>(keys_[set], next, set);
+        }
+
+        std::size_t choose_cell(std::size_t set) {
+            return choose_for<kWays>(cell_keys_[set], cell_next_, set);
+        }
+
+        std::array<std::array<std::uint64_t, kWays>, kSets> keys_{};
+        std::array<std::array<Column, kWays>, kSets> columns_{};
+        std::array<std::array<std::uint64_t, kWays>, kSets> cell_keys_{};
+        std::array<std::array<Column, kWays>, kSets> cells_{};
+        std::array<std::uint8_t, kSets> next_{};
+        std::array<std::uint8_t, kSets> cell_next_{};
     };
 
 } // namespace terila::world::worldgen

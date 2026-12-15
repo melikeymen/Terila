@@ -52,6 +52,18 @@
 
 namespace terila::world::worldgen {
 
+    // Hashes a biome name straight from a view, so the section packing's thousands of
+    // lookups do not build a temporary string for every cell.
+    struct BiomeNameHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view name) const noexcept {
+            return std::hash<std::string_view>{}(name);
+        }
+        std::size_t operator()(const std::string& name) const noexcept {
+            return std::hash<std::string_view>{}(name);
+        }
+    };
+
     class Generator {
     public:
         bool init(int min_y, int section_count, std::uint32_t seed,
@@ -402,6 +414,10 @@ namespace terila::world::worldgen {
             };
 
             ColumnCache& cache = thread_cache();
+            // Columns of far away chunks are never asked again; dropping them keeps the
+            // table's ways free for this chunk and its neighbours instead of letting old
+            // chunks evict the halo columns the light pass is about to read.
+            cache.retain_near(wx0, wz0, 64);
             const bool timed = std::getenv("TERILA_WORLDGEN_TIME") != nullptr;
             auto stamp = std::chrono::steady_clock::now();
             const auto mark = [&](const char* stage) {
@@ -742,14 +758,37 @@ namespace terila::world::worldgen {
 
             // The packing itself lives in its own header: this stage only hands over the
             // block array and the biome of a position.
-            write_sections(chunk, blocks, wx0, wz0, min_y_, section_count_, blocks_.air,
-                blocks_.water,
-                [&](std::int32_t bx, std::int32_t by, std::int32_t bz) {
-                    const std::size_t column = static_cast<std::size_t>(
-                        ((bz - wz0) / 4) * 4 + ((bx - wx0) / 4));
+            // The section biome grid asks the same sixteen columns at every fourth height,
+            // so the climate boxes of each column are picked out once and each height only
+            // tests the depth range of the boxes that match the column's other five axes.
+            std::array<BiomeParameters::DepthCandidates, 16> column_candidates{};
+            if (kind_ == DimensionKind::Overworld) {
+                for (std::size_t index = 0; index < climate_columns.size(); ++index) {
+                    const ClimateSample& climate = climate_columns[index];
+                    const std::array<double, 6> point{ climate.temperature, climate.humidity,
+                        climate.continents, climate.erosion, 0.0, climate.weirdness };
+                    column_candidates[index].prepare(settings_.climate(), point);
+                }
+            }
+            const auto section_biome = [&](std::int32_t bx, std::int32_t by, std::int32_t bz) {
+                const std::size_t column = static_cast<std::size_t>(
+                    ((bz - wz0) / 4) * 4 + ((bx - wx0) / 4));
+                const ClimateSample& climate = climate_columns[column];
+                if (kind_ != DimensionKind::Overworld) {
                     return biomes_[static_cast<std::size_t>(biome_at(bx, by, bz,
-                        climate_columns[column]))].id;
-                });
+                        climate))].id;
+                }
+                const std::string* name =
+                    column_candidates[column].resolve(depth_at(bx, by, bz));
+                int index = name == nullptr ? -1 : biome_index_for(*name);
+                if (index < 0) {
+                    index = fallback_biome(climate.temperature, climate.humidity,
+                        climate.continents);
+                }
+                return biomes_[static_cast<std::size_t>(std::max(0, index))].id;
+            };
+            write_sections(chunk, blocks, wx0, wz0, min_y_, section_count_, blocks_.air,
+                blocks_.water, section_biome);
 
             mark("sections");
 
@@ -793,7 +832,26 @@ namespace terila::world::worldgen {
                     return tops[static_cast<std::size_t>(tz) * kSide +
                         static_cast<std::size_t>(tx)];
                 };
-                LightEngine::compute(chunk, light_rules_, top, sample);
+                // The generated world keeps emitters below the highest block that blocks the
+                // sky, so above a column's sky source every halo cell is plain open air.
+                const bool open_above = has_skylight_ && kind_ == DimensionKind::Overworld;
+                // The only emitter the halo model can paint is lava above a column that lies
+                // under the lava level. When no halo column goes that deep there is no halo
+                // source to find, so the block light seeds only walk this chunk.
+                bool halo_can_emit = kind_ != DimensionKind::Overworld;
+                if (!halo_can_emit) {
+                    for (int pz = 0; pz < kSide && !halo_can_emit; ++pz) {
+                        for (int px = 0; px < kSide; ++px) {
+                            const Column* col = cache.find(hx0 + px, hz0 + pz);
+                            if (col == nullptr || col->height < kLavaLevel) {
+                                halo_can_emit = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                LightEngine::compute(chunk, light_rules_, top, sample, open_above,
+                    halo_can_emit);
             }
             mark("light");
 
@@ -852,12 +910,14 @@ namespace terila::world::worldgen {
             return state;
         }
 
-        // True for the chunk being generated and its eight neighbours, which is the ring the
-        // tree margin, the sky tops and the light halo read.
-        static bool generating_near(std::int32_t cx, std::int32_t cz) {
+        // The block range the lazy margin field covers: five cells past the chunk's own
+        // sixteen on every side, which holds the halo and the two block margin of the plants
+        // whose canopy reaches into it.
+        static bool inside_margin(std::int32_t x, std::int32_t z) {
             const GenerationState& state = generation_state();
-            return state.depth > 0 && std::abs(cx - state.cx) <= 1 &&
-                std::abs(cz - state.cz) <= 1;
+            return state.depth > 0 &&
+                x >= state.cx * 16 - 20 && x <= state.cx * 16 + 35 &&
+                z >= state.cz * 16 - 20 && z <= state.cz * 16 + 35;
         }
 
         struct GenerationScope {
@@ -955,21 +1015,58 @@ namespace terila::world::worldgen {
             return cache;
         }
 
-        // The grid the margin passes built for a chunk that is now being generated: the tree
-        // margin asks for a chunk before the chunk itself is walked, so its field is usually
-        // ready. The margin slot keeps its copy, because the neighbours of this chunk read it
-        // as their own margin; the copy is a memory move, the build behind it is a noise walk.
-        bool adopt_prepared_grid(int cx, int cz, DensityGrid& out) const {
-            const FieldCache& cache = thread_fields();
-            for (const auto& slot : cache.slots) {
-                if (!slot.valid || slot.world != world_id_ || slot.cx != cx ||
-                    slot.cz != cz) {
-                    continue;
+        // The field around the chunk in flight: one lazy grid over the chunk and the cells
+        // on every side that its margin and light halo read. A point is sampled the first
+        // time a column asks for it, and the height walk only touches the surface band, so
+        // the margin no longer pays a full grid for every neighbour.
+        struct MarginField {
+            std::uint64_t world = 0;
+            int cx = 0;
+            int cz = 0;
+            bool valid = false;
+            DensityGrid grid;
+        };
+
+        static MarginField& thread_margin() {
+            static thread_local MarginField field;
+            return field;
+        }
+
+        static double margin_point(const void* self, int x, int y, int z) {
+            const Generator* generator = static_cast<const Generator*>(self);
+            EvalContext& context = generator->thread_context();
+            return generator->sample_density(x, y, z, context);
+        }
+
+        const DensityGrid* margin_grid() const {
+            const GenerationState& state = generation_state();
+            MarginField& field = thread_margin();
+            if (!field.valid || field.world != world_id_ || field.cx != state.cx ||
+                field.cz != state.cz) {
+                field.world = world_id_;
+                field.cx = state.cx;
+                field.cz = state.cz;
+                field.valid = true;
+                thread_context().reset(cache_slots_);
+                field.grid.init_lazy(state.cx * 16 - 20, state.cz * 16 - 20, min_y_,
+                    (world_top_ - min_y_) / 8 + 1, 15, 15, &Generator::margin_point, this);
+                // The chunk's own grid is already sampled: copy its five by five columns into
+                // the middle of the margin so the halo never asks the graph for them again.
+                if (const DensityGrid* own = cached_grid(state.cx * 16, state.cz * 16)) {
+                    if (!own->lazy() && own->y_count == field.grid.y_count) {
+                        for (int iy = 0; iy < own->y_count; ++iy) {
+                            for (int iz = 0; iz < 5; ++iz) {
+                                for (int ix = 0; ix < 5; ++ix) {
+                                    const std::size_t at = field.grid.index(5 + ix, iy, 5 + iz);
+                                    field.grid.values[at] = own->value(ix, iy, iz);
+                                    field.grid.computed[at] = 1;
+                                }
+                            }
+                        }
+                    }
                 }
-                out = slot.grid;
-                return true;
             }
-            return false;
+            return &field.grid;
         }
 
         // A grid reference dies with the next build, so callers finish with one before asking
@@ -987,9 +1084,7 @@ namespace terila::world::worldgen {
             slot.cx = cx;
             slot.cz = cz;
             slot.valid = true;
-            if (!adopt_prepared_grid(cx, cz, slot.grid)) {
-                build_grid(slot.grid, cx * 16, cz * 16);
-            }
+            build_grid(slot.grid, cx * 16, cz * 16);
             // The fluids of this chunk: the lattice is sized from the same volume the fill
             // walks, so the water a block read reports is the water the chunk holds.
             const FluidStatus bubble = kind_ == DimensionKind::Nether
@@ -1126,48 +1221,6 @@ namespace terila::world::worldgen {
             return nullptr;
         }
 
-        // The field of a chunk that is not the one in flight. The tree margin, the sky tops and
-        // the light halo all read a ring of neighbouring columns, and walking the density field
-        // again for each of them is what made the plant pass the most expensive stage of a
-        // chunk. A grid is the same interpolation the fill would have used, so a column read
-        // through it agrees with the block the neighbour chunk paints.
-        struct FieldCache {
-            static constexpr int kSlots = 16;
-
-            struct Slot {
-                std::uint64_t world = 0;
-                std::int32_t cx = 0;
-                std::int32_t cz = 0;
-                bool valid = false;
-                DensityGrid grid;
-            };
-
-            Slot slots[kSlots]{};
-            int next = 0;
-        };
-
-        static FieldCache& thread_fields() {
-            static thread_local FieldCache cache;
-            return cache;
-        }
-
-        const DensityGrid* neighbour_grid(std::int32_t cx, std::int32_t cz) const {
-            FieldCache& cache = thread_fields();
-            for (const auto& slot : cache.slots) {
-                if (slot.valid && slot.world == world_id_ && slot.cx == cx && slot.cz == cz) {
-                    return &slot.grid;
-                }
-            }
-            FieldCache::Slot& slot = cache.slots[cache.next];
-            cache.next = (cache.next + 1) % FieldCache::kSlots;
-            slot.world = world_id_;
-            slot.cx = cx;
-            slot.cz = cz;
-            slot.valid = true;
-            build_grid(slot.grid, cx * 16, cz * 16);
-            return &slot.grid;
-        }
-
         // The density of one block. A chunk that is being generated answers from its own grid,
         // the way the fill sees it; anywhere else the eight corners of this block's cell are
         // sampled and blended with the same arithmetic, so the two can never disagree.
@@ -1175,12 +1228,10 @@ namespace terila::world::worldgen {
             if (const DensityGrid* grid = cached_grid(x, z)) {
                 return grid->at(x, y, z);
             }
-            // A margin read of the chunk in flight - the light halo, the plant margin - has a
-            // neighbour grid of its own, and that grid blends the same eight corners this path
-            // would sample. Asking it keeps the halo from paying a graph evaluation for every
-            // corner of every block it walks.
-            if (generating_near(x >> 4, z >> 4)) {
-                return neighbour_grid(x >> 4, z >> 4)->at(x, y, z);
+            // A margin read of the chunk in flight shares the lazy field of the chunk around
+            // it: the surface band it walks is sampled once per lattice point.
+            if (inside_margin(x, z)) {
+                return margin_grid()->at(x, y, z);
             }
             const std::int32_t x0 = (x >> 2) << 2;
             const std::int32_t z0 = (z >> 2) << 2;
@@ -1282,18 +1333,20 @@ namespace terila::world::worldgen {
             // which is a single graph evaluation per step instead of the eight corners a cell
             // would cost.
             const DensityGrid* field = cached_grid(x, z);
-            if (field == nullptr && generating_near(x >> 4, z >> 4)) {
-                field = neighbour_grid(x >> 4, z >> 4);
+            if (field == nullptr && inside_margin(x, z)) {
+                field = margin_grid();
             }
             ++probe_tops();
             EvalContext& context = thread_context();
             context.reset(cache_slots_);
             int start = world_top_ - 1;
-            // The estimate only pays for itself when the walk has to sample the graph. With
-            // the interpolated field in hand every step is a blend of eight numbers, so the
-            // whole column is cheaper than one evaluation of the estimate.
-            DfPtr bounds = field != nullptr ? nullptr : settings_.root("preliminary_surface_level");
-            if (!bounds && field == nullptr) {
+            // The estimate only pays for itself when the walk has to sample the graph. A
+            // fully built grid blends eight numbers per step, so the whole column is cheaper
+            // than one evaluation of the estimate; a lazy grid has not sampled the high cells
+            // at all, so the estimate must come first.
+            const bool walk_samples = field == nullptr || field->lazy();
+            DfPtr bounds = walk_samples ? settings_.root("preliminary_surface_level") : nullptr;
+            if (!bounds && walk_samples) {
                 // 26.4 renamed the cheap top-surface estimate of the router.
                 bounds = settings_.root("chunk_surface_level");
             }
@@ -1802,17 +1855,20 @@ namespace terila::world::worldgen {
         // function reports at that height. The depth walk is the expensive half and every
         // coordinate pays its own, so nothing is kept here: the ore pass keeps the whole answer
         // of the 4x4x4 cell instead, and the climate of the column is the part that repeats.
-        std::array<double, 6> climate_point_at(std::int32_t x, int y, std::int32_t z,
-            const ClimateSample& climate) const {
-            double depth = 0.0;
+        double depth_at(std::int32_t x, int y, std::int32_t z) const {
             if (const DfPtr function = settings_.root("depth")) {
                 EvalContext& context = thread_context();
                 context.reset(cache_slots_);
-                depth = settings_.density().sample(function, x, static_cast<double>(y), z,
+                return settings_.density().sample(function, x, static_cast<double>(y), z,
                     context);
             }
+            return 0.0;
+        }
+
+        std::array<double, 6> climate_point_at(std::int32_t x, int y, std::int32_t z,
+            const ClimateSample& climate) const {
             return { climate.temperature, climate.humidity, climate.continents, climate.erosion,
-                depth, climate.weirdness };
+                depth_at(x, y, z), climate.weirdness };
         }
 
         // The end biome source: the central island is `the_end`, and the outer islands are
@@ -1901,7 +1957,7 @@ namespace terila::world::worldgen {
         // spawn lists and the moon phases know. A climate box that names another one falls
         // back to the closest family.
         int biome_index_for(std::string_view name) const {
-            const auto exact = biome_index_.find(std::string(name));
+            const auto exact = biome_index_.find(name);
             if (exact != biome_index_.end()) {
                 return exact->second;
             }
@@ -1991,7 +2047,7 @@ namespace terila::world::worldgen {
             // columns apart: a thread that filled a column for one of them would hand it to
             // another. The generator's own id is what separates them.
             if (!local.valid || local.world != world_id_ || local.seed != seed_) {
-                local.cache = ColumnCache{};
+                local.cache.clear();
                 local.world = world_id_;
                 local.seed = seed_;
                 local.valid = true;
@@ -2114,7 +2170,7 @@ namespace terila::world::worldgen {
         Vegetation plants_;
         terrain::Blocks blocks_{};
         std::vector<terrain::Biome> biomes_;
-        std::unordered_map<std::string, int> biome_index_;
+        std::unordered_map<std::string, int, BiomeNameHash, std::equal_to<>> biome_index_;
         LightRules light_rules_{};
         const NormalNoise* surface_noise_ = nullptr;
         const NormalNoise* surface_secondary_noise_ = nullptr;

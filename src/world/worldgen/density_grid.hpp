@@ -41,7 +41,14 @@ namespace terila::world::worldgen {
         int origin_x = 0;
         int origin_z = 0;
         int origin_y = 0;
-        std::vector<double> values;
+        mutable std::vector<double> values;
+        // A lazy grid is filled a point at a time, the first time a column asks for it. The
+        // margin and halo of a chunk only walk the surface band of the field, so the deep and
+        // high lattice points never need a sample.
+        mutable std::vector<std::uint8_t> computed;
+        using PointSampler = double (*)(const void*, int, int, int);
+        PointSampler sampler = nullptr;
+        const void* sampler_context = nullptr;
 
         void init(std::int32_t wx0, std::int32_t wz0, int min_y, int y_count_in,
             int cells_x_in = 5, int cells_z_in = 5) {
@@ -52,6 +59,29 @@ namespace terila::world::worldgen {
             cells_x = cells_x_in;
             cells_z = cells_z_in;
             values.assign(static_cast<std::size_t>(cells_x * cells_z * y_count), 0.0);
+            computed.clear();
+            sampler = nullptr;
+            sampler_context = nullptr;
+        }
+
+        void init_lazy(std::int32_t wx0, std::int32_t wz0, int min_y, int y_count_in,
+            int cells_x_in, int cells_z_in, PointSampler point_sampler, const void* context) {
+            init(wx0, wz0, min_y, y_count_in, cells_x_in, cells_z_in);
+            computed.assign(values.size(), 0);
+            sampler = point_sampler;
+            sampler_context = context;
+        }
+
+        bool lazy() const noexcept { return sampler != nullptr; }
+
+        double value(int ix, int iy, int iz) const {
+            const std::size_t at_index = index(ix, iy, iz);
+            if (sampler != nullptr && computed[at_index] == 0) {
+                values[at_index] = sampler(sampler_context, origin_x + ix * 4,
+                    origin_y + iy * 8, origin_z + iz * 4);
+                computed[at_index] = 1;
+            }
+            return values[at_index];
         }
 
         std::size_t index(int ix, int iy, int iz) const {
@@ -73,18 +103,15 @@ namespace terila::world::worldgen {
             double at(std::int32_t y) const {
                 const int iy = std::clamp((y - grid->origin_y) >> 3, 0, grid->y_count - 2);
                 const double ty = static_cast<double>(y - (grid->origin_y + iy * 8)) / 8.0;
-                const std::size_t stride = static_cast<std::size_t>(grid->cells_x) *
-                    static_cast<std::size_t>(grid->cells_z);
-                const std::size_t first = grid->index(ix, iy, iz);
                 const double corners[8] = {
-                    grid->values[first],
-                    grid->values[first + 1],
-                    grid->values[first + grid->cells_x],
-                    grid->values[first + grid->cells_x + 1],
-                    grid->values[first + stride],
-                    grid->values[first + stride + 1],
-                    grid->values[first + stride + grid->cells_x],
-                    grid->values[first + stride + grid->cells_x + 1],
+                    grid->value(ix, iy, iz),
+                    grid->value(ix + 1, iy, iz),
+                    grid->value(ix, iy, iz + 1),
+                    grid->value(ix + 1, iy, iz + 1),
+                    grid->value(ix, iy + 1, iz),
+                    grid->value(ix + 1, iy + 1, iz),
+                    grid->value(ix, iy + 1, iz + 1),
+                    grid->value(ix + 1, iy + 1, iz + 1),
                 };
                 return blend_cell(corners, tx, ty, tz);
             }
@@ -109,14 +136,14 @@ namespace terila::world::worldgen {
             const double ty = static_cast<double>(y - (origin_y + iy * 8)) / 8.0;
 
             const double corners[8] = {
-                values[index(ix, iy, iz)],
-                values[index(ix + 1, iy, iz)],
-                values[index(ix, iy, iz + 1)],
-                values[index(ix + 1, iy, iz + 1)],
-                values[index(ix, iy + 1, iz)],
-                values[index(ix + 1, iy + 1, iz)],
-                values[index(ix, iy + 1, iz + 1)],
-                values[index(ix + 1, iy + 1, iz + 1)],
+                value(ix, iy, iz),
+                value(ix + 1, iy, iz),
+                value(ix, iy, iz + 1),
+                value(ix + 1, iy, iz + 1),
+                value(ix, iy + 1, iz),
+                value(ix + 1, iy + 1, iz),
+                value(ix, iy + 1, iz + 1),
+                value(ix + 1, iy + 1, iz + 1),
             };
             return blend_cell(corners, tx, ty, tz);
         }

@@ -236,6 +236,46 @@ namespace terila::world::worldgen {
             return nearest(climate);
         }
 
+        // A column keeps its five non-depth axes fixed, so the bucket scan can be done once
+        // per column and the height samples only test the depth range of what survived.
+        struct DepthCandidates {
+            const BiomeParameters* table = nullptr;
+            std::vector<const BiomePoint*> matches;
+
+            void prepare(const BiomeParameters& source, const std::array<double, 6>& climate) {
+                table = &source;
+                matches.clear();
+                const auto& bucket = source.buckets_[static_cast<std::size_t>(
+                    source.bucket_of(climate[0]) * source.buckets_per_axis_ +
+                    source.bucket_of(climate[1]))];
+                for (const auto index : bucket) {
+                    const auto& point = source.points_[index];
+                    bool inside = true;
+                    for (std::size_t axis = 0; axis < 6; ++axis) {
+                        if (axis == kDepthAxis) {
+                            continue;
+                        }
+                        if (!point.climate[axis].contains(climate[axis])) {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    if (inside) {
+                        matches.push_back(&point);
+                    }
+                }
+            }
+
+            const std::string* resolve(double depth) const {
+                for (const BiomePoint* point : matches) {
+                    if (point->climate[kDepthAxis].contains(depth)) {
+                        return &point->biome;
+                    }
+                }
+                return nullptr;
+            }
+        };
+
         // Climate is compared in ten-thousandths, computed in single precision the way the
         // game does, so a bound written as 0.7 quantises to 6999 rather than 7000.
         static std::int64_t quantize(double value) noexcept {
