@@ -781,6 +781,10 @@ add_executable(trf_tests
     "tests/world/trf_tests.cpp"
     "tests/world/fuzz_smoke_test.cpp"
     "tests/fuzz/regression_tests.cpp"
+    # fuzz_smoke_test replays the protocol and NBT probes, which now reach the
+    # SNBT and /give item parsers through probe_text.
+    "src/item/components.cpp"
+    "src/item/item_parser.cpp"
     "src/world/trf/trf_crc32c.cpp"
     "src/world/trf/trf_sha256.cpp"
     "src/world/trf/trf_file.cpp"
