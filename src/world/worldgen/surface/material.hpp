@@ -463,7 +463,7 @@ namespace terila::world::worldgen {
                     return false;
                 }
                 // Surface noise is a two dimensional field sampled at the column origin.
-                const double value = node.noise->sample(context.x, 0.0, context.z);
+                const double value = column_noise(node, context);
                 return value >= node.f0 && value < node.f1;
             }
             case Kind::StoneDepth: {
@@ -494,6 +494,33 @@ namespace terila::world::worldgen {
             default:
                 return false;
             }
+        }
+
+        // The two dimensional surface noise of one column, kept for the node and the column
+        // the rules are walking: every block of a column asks for the same value, and the
+        // chain names one of these conditions a dozen times over the height of the column.
+        struct NoiseColumn {
+            const Node* node = nullptr;
+            const NormalNoise* noise = nullptr;
+            int x = 0;
+            int z = 0;
+            double value = 0.0;
+            bool valid = false;
+        };
+
+        double column_noise(const Node& node, const MaterialContext& context) const {
+            static thread_local NoiseColumn memo;
+            if (memo.valid && memo.node == &node && memo.noise == node.noise &&
+                memo.x == context.x && memo.z == context.z) {
+                return memo.value;
+            }
+            memo.node = &node;
+            memo.noise = node.noise;
+            memo.x = context.x;
+            memo.z = context.z;
+            memo.value = node.noise->sample(context.x, 0.0, context.z);
+            memo.valid = true;
+            return memo.value;
         }
 
         json::Document rules_document_;

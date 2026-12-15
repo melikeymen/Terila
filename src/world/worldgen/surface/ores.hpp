@@ -84,23 +84,30 @@ namespace terila::world::worldgen {
             if (overlay.empty()) {
                 return;
             }
-            std::unique_lock lock(store_->mutex);
-            Layer* victim = &store_->layers[0];
-            for (Layer& layer : store_->layers) {
-                if (layer.owner == store_.get() && layer.cx == cx && layer.cz == cz) {
-                    victim = &layer;
-                    break;
+            // The layer this chunk takes over holds the veins of an older chunk, and giving
+            // them back means walking and freeing thousands of nodes. That happens outside
+            // the lock, so a block read of another chunk does not wait for it.
+            OreDecoration::Overlay dropped;
+            {
+                std::unique_lock lock(store_->mutex);
+                Layer* victim = &store_->layers[0];
+                for (Layer& layer : store_->layers) {
+                    if (layer.owner == store_.get() && layer.cx == cx && layer.cz == cz) {
+                        victim = &layer;
+                        break;
+                    }
+                    if (layer.owner != store_.get() || layer.stamp < victim->stamp) {
+                        victim = &layer;
+                    }
                 }
-                if (layer.owner != store_.get() || layer.stamp < victim->stamp) {
-                    victim = &layer;
-                }
+                victim->owner = store_.get();
+                victim->cx = cx;
+                victim->cz = cz;
+                victim->stamp = ++store_->stamp;
+                dropped = std::move(victim->blocks);
+                victim->blocks = std::move(overlay);
+                store_->filled = true;
             }
-            victim->owner = store_.get();
-            victim->cx = cx;
-            victim->cz = cz;
-            victim->stamp = ++store_->stamp;
-            victim->blocks = std::move(overlay);
-            store_->filled = true;
         }
 
         // The block a decoration feature wrote into a chunk that this pass already finished,

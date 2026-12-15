@@ -355,7 +355,12 @@ reports the median, mean and minimum of the rounds plus the cost of one chunk:
 
 ```
 worldgen_bench [--input DIR] [--chunks N] [--rounds N] [--seed N] [--dimension NAME]
+               [--square N]
 ```
+
+By default the chunks are far apart, so each one computes its own margins. `--square N`
+generates an N by N block of neighbouring chunks in scan order, the order the game streams
+them in, and reports `N*N` chunks.
 
 Recorded on 2026-12-11, x64-debug, `--chunks 4 --rounds 3 --seed 1337` (overworld):
 

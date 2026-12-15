@@ -1198,6 +1198,16 @@ namespace terila::world::worldgen {
                 }
             }
 
+            // A body stays inside its own box, so a vein whose box misses this chunk cannot
+            // put a block into it. The rolls of every sphere are drawn above, so leaving here
+            // keeps the stream of the feature in step with the game.
+            const int chunk_x0 = view.cx * 16;
+            const int chunk_z0 = view.cz * 16;
+            if (x_start + size_xz < chunk_x0 || x_start > chunk_x0 + 15 ||
+                z_start + size_xz < chunk_z0 || z_start > chunk_z0 + 15) {
+                return;
+            }
+
             const std::size_t volume = static_cast<std::size_t>(size_xz) *
                 static_cast<std::size_t>(size_y) * static_cast<std::size_t>(size_xz);
             std::vector<char> tested(volume, 0);
@@ -1211,12 +1221,21 @@ namespace terila::world::worldgen {
                 const double xx = data[base];
                 const double yy = data[base + 1];
                 const double zz = data[base + 2];
-                const int x_min = std::max(static_cast<int>(std::floor(xx - radius)), x_start);
-                const int y_min = std::max(static_cast<int>(std::floor(yy - radius)), y_start);
-                const int z_min = std::max(static_cast<int>(std::floor(zz - radius)), z_start);
-                const int x_max = std::max(static_cast<int>(std::floor(xx + radius)), x_min);
-                const int y_max = std::max(static_cast<int>(std::floor(yy + radius)), y_min);
-                const int z_max = std::max(static_cast<int>(std::floor(zz + radius)), z_min);
+                // The walk is clipped to the cells of this chunk: a sphere of a neighbour's
+                // vein spends most of its cells outside, and those can never be written. No
+                // roll happens for a cell that is skipped, which is what the game does too.
+                const int x_min = std::max(static_cast<int>(std::floor(xx - radius)),
+                    std::max(x_start, chunk_x0));
+                const int y_min = std::max(static_cast<int>(std::floor(yy - radius)),
+                    std::max(y_start, view.min_y));
+                const int z_min = std::max(static_cast<int>(std::floor(zz - radius)),
+                    std::max(z_start, chunk_z0));
+                const int x_max = std::min(std::max(static_cast<int>(std::floor(xx + radius)), x_min),
+                    chunk_x0 + 15);
+                const int y_max = std::min(std::max(static_cast<int>(std::floor(yy + radius)), y_min),
+                    view.world_top - 1);
+                const int z_max = std::min(std::max(static_cast<int>(std::floor(zz + radius)), z_min),
+                    chunk_z0 + 15);
                 for (int x = x_min; x <= x_max; ++x) {
                     const double xd = (static_cast<double>(x) + 0.5 - xx) / radius;
                     if (xd * xd >= 1.0) {
@@ -1230,9 +1249,6 @@ namespace terila::world::worldgen {
                         for (int z = z_min; z <= z_max; ++z) {
                             const double zd = (static_cast<double>(z) + 0.5 - zz) / radius;
                             if (xd * xd + yd * yd + zd * zd >= 1.0) {
-                                continue;
-                            }
-                            if (y < view.min_y || y >= view.world_top) {
                                 continue;
                             }
                             const std::size_t index = static_cast<std::size_t>(x - x_start) +
@@ -1292,10 +1308,8 @@ namespace terila::world::worldgen {
                 y >= pass.view->world_top) {
                 return -1;
             }
-            const auto found = pass.overlay->find(pack(x, y, z));
-            if (found != pass.overlay->end()) {
-                return found->second;
-            }
+            // Every write of this pass lands in the chunk array as well, so the array is the
+            // state of the chunk and a hash lookup on the overlay would only repeat it.
             return (*pass.view->blocks)[static_cast<std::size_t>(y - pass.view->min_y) * 256 +
                 static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)];
         }

@@ -2,9 +2,12 @@
 // worldgen pass can be compared with the numbers it started from (docs/worldgen.md §5.3).
 //
 //   worldgen_bench [--input DIR] [--chunks N] [--rounds N] [--seed N] [--dimension NAME]
+//                 [--square N]
 //
 // Every round generates the same positions in the same order, and the report carries the
-// median of the rounds, because one run on a shared machine says nothing.
+// median of the rounds, because one run on a shared machine says nothing. The default
+// positions are far apart, so each one pays for its own margins; `--square N` generates an
+// N by N block of neighbouring chunks instead, the order the game streams them in.
 
 #include "data/input_store.hpp"
 #include "data/registry_loader.hpp"
@@ -33,6 +36,7 @@ namespace {
         std::string dimension = "overworld";
         int chunks = 32;
         int rounds = 5;
+        int square = 0;
         std::uint32_t seed = 1337u;
     };
 
@@ -60,6 +64,12 @@ namespace {
             }
             else if (flag == "--rounds") {
                 if (!next_int(out.rounds)) return false;
+            }
+            else if (flag == "--square") {
+                if (!next_int(out.square)) return false;
+                if (out.square > 0) {
+                    out.chunks = out.square * out.square;
+                }
             }
             else if (flag == "--seed") {
                 int seed = 0;
@@ -105,7 +115,7 @@ int main(int argc, char** argv) {
     Options options;
     if (!parse(argc, argv, options)) {
         std::fprintf(stderr, "usage: %s [--input DIR] [--chunks N] [--rounds N] "
-            "[--seed N] [--dimension overworld|nether|end]\n", argv[0]);
+            "[--seed N] [--dimension overworld|nether|end] [--square N]\n", argv[0]);
         return 2;
     }
 
@@ -143,11 +153,17 @@ int main(int argc, char** argv) {
     }
 
     // The chunk positions are fixed, so every round pays for the same terrain; the stride
-    // keeps them apart so one column cache entry cannot answer the next chunk.
+    // keeps them apart so one column cache entry cannot answer the next chunk. A square keeps
+    // them together instead, which is what a client streaming its view distance asks for.
     std::vector<std::pair<std::int32_t, std::int32_t>> positions;
     positions.reserve(static_cast<std::size_t>(options.chunks));
     for (int index = 0; index < options.chunks; ++index) {
-        positions.emplace_back(index * 7 - 11, index * 5 - 9);
+        if (options.square > 0) {
+            positions.emplace_back(index % options.square - 2, index / options.square - 2);
+        }
+        else {
+            positions.emplace_back(index * 7 - 11, index * 5 - 9);
+        }
     }
 
     std::uint64_t state_sum = 0;
