@@ -863,7 +863,14 @@ function(terila_add_fuzzer name)
 endfunction()
 
 if(TERILA_BUILD_FUZZERS)
-    terila_add_fuzzer(fuzz_nbt "tests/fuzz/fuzz_nbt.cpp")
+    # The text parsers (SNBT and the item argument of /give) are part of the NBT and the
+    # protocol surface, so the targets that probe them carry the two item units.
+    set(TERILA_FUZZ_TEXT_SOURCES
+        "src/item/item_parser.cpp"
+        "src/item/components.cpp"
+    )
+
+    terila_add_fuzzer(fuzz_nbt "tests/fuzz/fuzz_nbt.cpp" ${TERILA_FUZZ_TEXT_SOURCES})
     terila_add_fuzzer(fuzz_trf_decode
         "tests/fuzz/fuzz_trf_decode.cpp"
         "src/world/trf/trf_crc32c.cpp"
@@ -875,17 +882,43 @@ if(TERILA_BUILD_FUZZERS)
     )
     target_link_libraries(fuzz_trf_decode PRIVATE OpenSSL::Crypto)
 
-    terila_add_fuzzer(fuzz_protocol "tests/fuzz/fuzz_protocol.cpp")
-    target_link_libraries(fuzz_protocol PRIVATE simdjson::simdjson)
+    terila_add_fuzzer(fuzz_protocol "tests/fuzz/fuzz_protocol.cpp"
+        ${TERILA_FUZZ_TEXT_SOURCES})
+    target_link_libraries(fuzz_protocol PRIVATE simdjson::simdjson OpenSSL::Crypto)
     terila_add_fuzzer(fuzz_chunk "tests/fuzz/fuzz_chunk.cpp")
 
     terila_add_fuzzer(fuzz_plugin "tests/fuzz/fuzz_plugin.cpp")
     target_link_libraries(fuzz_plugin PRIVATE simdjson::simdjson)
 
+    # The thread surface: run this one under TSan. It links the chunk pool, the world
+    # generator, the region store with its writer thread and the logger, because those are
+    # the pieces the server runs on more than one thread.
+    terila_add_fuzzer(fuzz_threads
+        "tests/fuzz/fuzz_threads.cpp"
+        "src/data/input_store.cpp"
+        "src/world/chunk_jobs.cpp"
+        "src/world/column_build.cpp"
+        "src/world/worldgen/gpu/density_device.cpp"
+        "src/world/trf/trf_crc32c.cpp"
+        "src/world/trf/trf_sha256.cpp"
+        "src/world/trf/trf_file.cpp"
+        "src/world/trf/trf_header.cpp"
+        "src/world/trf/trf_slot.cpp"
+        "src/world/trf/trf_lz4.cpp"
+        "src/world/trf/trf_region.cpp"
+        "src/world/trf/trf_store.cpp"
+        "src/world/trf/persist_writer.cpp"
+    )
+    target_link_libraries(fuzz_threads PRIVATE OpenSSL::Crypto simdjson::simdjson
+        terila_simd terila_asio)
+
     # Every parser in one binary: the per-parser targets keep their corpora apart, and this
     # one runs all of them over the same input for a single watch over the whole surface.
+    # The thread target stays on its own: it is the TSan run, and its scenarios are a few
+    # chunk generations per input, which would hold this binary's exec rate down.
     terila_add_fuzzer(all_fuzz
         "tests/fuzz/fuzz_all.cpp"
+        ${TERILA_FUZZ_TEXT_SOURCES}
         "src/world/trf/trf_crc32c.cpp"
         "src/world/trf/trf_sha256.cpp"
         "src/world/trf/trf_file.cpp"
@@ -898,7 +931,8 @@ if(TERILA_BUILD_FUZZERS)
     # Build every fuzzer at once when the compile is the only thing being checked.
     add_custom_target(all_fuzz_targets
         COMMENT "Building every libFuzzer target"
-        DEPENDS fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz)
+        DEPENDS fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin fuzz_threads
+            all_fuzz)
 endif()
 
 # One binary over every suite: a single run covers the protocol, the world, NBT, the plugin

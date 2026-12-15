@@ -1,18 +1,14 @@
-#include "nbt/nbt_codec.hpp"
+// libFuzzer target for the NBT surface: the binary codec in both layouts and the SNBT text
+// parser, which are the two ways a component patch reaches the server.
 #include "tests/fuzz/fuzz_support.hpp"
+#include "tests/fuzz/nbt_probe.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
 
 TERILA_FUZZ_INITIALIZE()
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    if (data == nullptr) return 0;
-    const auto bytes = std::span<const std::uint8_t>(data, size);
-    for (auto layout : {terila::nbt::Layout::Unnamed, terila::nbt::Layout::Named}) {
-        terila::nbt::NbtReader reader(bytes, layout);
-        (void)reader.root();
-    }
+    terila::test::probe_nbt(data, size);
     return 0;
 }
