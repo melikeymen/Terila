@@ -271,9 +271,9 @@ namespace terila::network {
         // A peer that never completes a packet would otherwise grow the accumulator forever.
         static constexpr std::size_t kMaxReadAccum = 4 * 1024 * 1024;
 
-        // Chunks handed to the workers at once; a deeper queue keeps them fed while the
-        // earlier chunks of the batch are still being framed and written.
-        static constexpr int kChunksPerBatch = 48;
+        // Chunks handed to the workers at once; a small batch bounds how much work a player
+        // queues ahead of the others and how much is wasted when the player moves away.
+        static constexpr int kChunksPerBatch = 8;
         // Chunk packets are already framed, so a few of them share one write.
         static constexpr std::size_t kChunkGroupBytes = 64 * 1024;
 

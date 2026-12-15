@@ -26,6 +26,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- A chunk stream hands the workers eight chunks at a time instead of forty eight. A player
+  now queues less work ahead of the other players and wastes less when moving away, while
+  the batch order inside the ring stays the same. The protocol carries no batch size, so a
+  client needs no change.
 - The light pass works on a padded grid with one solid cell on every side of the halo, so
 the flood fill steps to its six neighbours by fixed index offsets without bounds checks and
 queues one index per cell instead of three coordinates. The packing walk reads sky and block
