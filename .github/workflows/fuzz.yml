@@ -148,6 +148,70 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "Artifacts Info: Check downloadable artifacts for full raw logs, crash dumps, and the updated test corpus." >> "$GITHUB_STEP_SUMMARY"
 
+      # Crash inputs and the crash-bearing logs are encrypted before anything
+      # leaves the runner: AES-256-CBC, PBKDF2, passphrase = FUZZ_ENCRYPT_KEY.
+      # The plaintext crash files are then removed so the artifacts upload
+      # only carries sanitized logs; crash-files.txt keeps the names for the
+      # issue report below.
+      - name: Encrypt crash artifacts
+        if: always()
+        env:
+          FUZZ_ENCRYPT_KEY: ${{ secrets.FUZZ_ENCRYPT_KEY }}
+        run: |
+          mkdir -p encrypted-artifacts
+          found=0
+          : > crash-files.txt
+          while IFS= read -r f; do
+            echo "$f" >> crash-files.txt
+            rel="${f#fuzz-artifacts/}"
+            out="encrypted-artifacts/${rel//\//_}.enc"
+            if openssl enc -aes-256-cbc -pbkdf2 -salt \
+                 -in "$f" -out "$out" -pass "pass:${FUZZ_ENCRYPT_KEY}"; then
+              echo "encrypted: $f -> $out"
+              found=1
+            else
+              echo "::warning::encryption failed for $f"
+            fi
+          done < <(find fuzz-artifacts -type f \
+            \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null)
+
+          # libFuzzer prints the crash trace and a Base64 blob of the
+          # reproducer into the *.log before exiting — encrypt those logs
+          # whole, then truncate the runner copy at the first crash marker.
+          crash_re='==[0-9]+==|ERROR: libFuzzer|Test unit written|SUMMARY: libFuzzer|AddressSanitizer|ThreadSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer|deadly signal|out-of-memory|Base64:'
+          while IFS= read -r log; do
+            grep -qE "$crash_re" "$log" || continue
+            rel="${log#fuzz-artifacts/}"
+            out="encrypted-artifacts/${rel//\//_}.enc"
+            if openssl enc -aes-256-cbc -pbkdf2 -salt \
+                 -in "$log" -out "$out" -pass "pass:${FUZZ_ENCRYPT_KEY}"; then
+              echo "encrypted log: $log -> $out"
+              found=1
+            else
+              echo "::warning::log encryption failed for $log"
+              continue
+            fi
+            marker=$(grep -n -m1 -E "$crash_re" "$log" | cut -d: -f1 || true)
+            if [ -n "$marker" ]; then
+              head -n $((marker - 1)) "$log" > "$log.clean" 2>/dev/null || : > "$log.clean"
+              mv "$log.clean" "$log"
+            fi
+            echo "[crash details redacted - the full log ships in the encrypted artifacts]" >> "$log"
+          done < <(find fuzz-artifacts -name '*.log' -type f 2>/dev/null)
+
+          find fuzz-artifacts -type f \
+            \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) -delete 2>/dev/null || true
+          [ "$found" = "1" ] || rmdir encrypted-artifacts 2>/dev/null || true
+
+      - name: Upload encrypted crash artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-encrypted-${{ matrix.sanitizer }}-${{ github.run_id }}
+          path: encrypted-artifacts/
+          if-no-files-found: ignore
+          retention-days: 90
+
       # Upload raw crash dumps and execution artifacts
       - name: Upload Fuzz Artifacts
         if: always()
@@ -187,7 +251,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          crashes=$(find fuzz-artifacts -type f \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) | head -20)
+          crashes=$(head -20 crash-files.txt 2>/dev/null || true)
+          [ -n "$crashes" ] || crashes=$(find fuzz-artifacts -type f \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null | head -20)
           if [ -z "$crashes" ]; then exit 0; fi
           {
             echo "## Fuzz crash(es) in nightly ${SANITIZER} run"
@@ -195,11 +260,12 @@ jobs:
             echo "$crashes"
             echo '```'
             echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            echo "Reproducer: download the artifact, then copy the crash input into"
-            echo "\`tests/fuzz/regressions/\` so the suite replays it."
+            echo "Reproducer: the crash input ships AES-256 encrypted (PBKDF2,"
+            echo "passphrase = FUZZ_ENCRYPT_KEY secret) in the \`fuzz-encrypted-*\` artifact;"
+            echo "decrypt it, then copy it into \`tests/fuzz/regressions/\`."
           } >> "$GITHUB_STEP_SUMMARY"
           existing=$(gh issue list --state open --search "fuzz-${SANITIZER} in:title" --json number --jq '.[0].number' || true)
-          body=$(printf 'Nightly fuzz (%s) found crash input(s):\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n\nDownload the `fuzz-artifacts` artifact from that run, copy the reproducer into `tests/fuzz/regressions/`, and the regression suite will replay it.' \
+          body=$(printf 'Nightly fuzz (%s) found crash input(s):\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s\n\nThe reproducer is AES-256-CBC encrypted (PBKDF2, passphrase = FUZZ_ENCRYPT_KEY secret) in the `fuzz-encrypted-*` artifact. Decrypt it, copy it into `tests/fuzz/regressions/`, and the regression suite will replay it.' \
             "$SANITIZER" "$crashes" "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"

@@ -83,7 +83,12 @@ namespace terila::nbt {
                     continue;
                 }
                 if (i + width > utf8.size()) {
-                    throw BudgetExceeded("truncated UTF-8 in a tag name");
+                    // Truncated sequence: same treatment as an invalid lead byte —
+                    // a write must not fail over bytes it cannot interpret.
+                    for (; i < utf8.size(); ++i) {
+                        out.push_back(static_cast<char>(utf8[i]));
+                    }
+                    break;
                 }
                 for (std::size_t k = 1; k < width; ++k) {
                     code_point = (code_point << 6) |
