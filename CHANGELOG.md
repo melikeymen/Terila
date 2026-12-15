@@ -26,6 +26,36 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- The light pass works on a padded grid with one solid cell on every side of the halo, so
+the flood fill steps to its six neighbours by fixed index offsets without bounds checks and
+queues one index per cell instead of three coordinates. The packing walk reads sky and block
+light together and fills the open-sky and dark parts of the band in one step. The generator
+also tells the pass when a halo cell above a column's sky source is plain open air, and when
+no halo column lies under the lava level there is no halo emitter to seed. A chunk with an
+emitter section used to sample nearly the whole halo band for the block light seeds, about
+266 000 halo cells in one of the seed 1337 chunks; the light stage averaged 15.5 ms per chunk
+before and 3.2 ms after, and chunks with lava emitter sections fell from 25 to 30 ms to 1 to
+4 ms. `worldgen_bench --chunks 8 --rounds 3 --seed 1337`, three runs: 38.2 to 40.2 ms per
+chunk before, 26.6 to 28.1 ms after; `--square 6` moves from 38.0 to 38.7 ms to 28.7 to
+29.1 ms, and `--chunks 32` from 42.6 to 43.1 ms to 35.6 to 36.1 ms. The test that compares
+the lit field with a plain flood fill over the whole height and halo keeps passing.
+- The column cache keeps the columns of the chunks around the one being built and drops far
+chunks at the start of a build, and holds eight ways per bucket instead of four. Without
+that, a worker that had generated far apart chunks filled the table with old columns and the
+light pass rebuilt thousands of halo columns it had just asked for: one seed 1337 chunk had
+1 582 density walks in its light stage, and a full bucket could evict the same halo column
+again and again. It also clears in place instead of assigning a temporary cache, which put
+the larger table on the worker thread's stack. The light stage now reports no column
+rebuilds. `terila_bench`, light engine compute and packing, eight chunks, five rounds: 1.08
+to 1.21 ms per chunk before, 0.61 to 0.64 ms after.
+- Packing a section into the client's biome grid asks the same sixteen quarter columns at 96
+heights, 1 536 climate points per chunk, and every one of them scanned the whole climate
+bucket and built a temporary string for the biome name map. The bucket is now filtered once
+per quarter column by its five fixed axes, each height only tests the depth range of the
+boxes that match, and the name map hashes a string view directly. With
+`TERILA_WORLDGEN_TIME=1`, eight chunks: the sections stage goes from 4.3 to 4.6 ms per chunk
+to 2.6 to 2.9 ms. The 63 terrain, light, relight, structure, dimension, column and chunk job
+tests pass against both `input/26.3` and `input/26.4`.
 - A chunk's margin no longer walks the density field of all eight neighbours. The tree
   margin and the light halo only read the surface band of the chunks around the one being
   built, but every neighbour built a full five by five by forty nine grid - about 1 200

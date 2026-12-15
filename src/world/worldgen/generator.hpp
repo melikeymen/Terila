@@ -52,6 +52,18 @@
 
 namespace terila::world::worldgen {
 
+    // Hashes a biome name straight from a view, so the section packing's thousands of
+    // lookups do not build a temporary string for every cell.
+    struct BiomeNameHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view name) const noexcept {
+            return std::hash<std::string_view>{}(name);
+        }
+        std::size_t operator()(const std::string& name) const noexcept {
+            return std::hash<std::string_view>{}(name);
+        }
+    };
+
     class Generator {
     public:
         bool init(int min_y, int section_count, std::uint32_t seed,
@@ -402,6 +414,10 @@ namespace terila::world::worldgen {
             };
 
             ColumnCache& cache = thread_cache();
+            // Columns of far away chunks are never asked again; dropping them keeps the
+            // table's ways free for this chunk and its neighbours instead of letting old
+            // chunks evict the halo columns the light pass is about to read.
+            cache.retain_near(wx0, wz0, 64);
             const bool timed = std::getenv("TERILA_WORLDGEN_TIME") != nullptr;
             auto stamp = std::chrono::steady_clock::now();
             const auto mark = [&](const char* stage) {
@@ -742,14 +758,37 @@ namespace terila::world::worldgen {
 
             // The packing itself lives in its own header: this stage only hands over the
             // block array and the biome of a position.
-            write_sections(chunk, blocks, wx0, wz0, min_y_, section_count_, blocks_.air,
-                blocks_.water,
-                [&](std::int32_t bx, std::int32_t by, std::int32_t bz) {
-                    const std::size_t column = static_cast<std::size_t>(
-                        ((bz - wz0) / 4) * 4 + ((bx - wx0) / 4));
+            // The section biome grid asks the same sixteen columns at every fourth height,
+            // so the climate boxes of each column are picked out once and each height only
+            // tests the depth range of the boxes that match the column's other five axes.
+            std::array<BiomeParameters::DepthCandidates, 16> column_candidates{};
+            if (kind_ == DimensionKind::Overworld) {
+                for (std::size_t index = 0; index < climate_columns.size(); ++index) {
+                    const ClimateSample& climate = climate_columns[index];
+                    const std::array<double, 6> point{ climate.temperature, climate.humidity,
+                        climate.continents, climate.erosion, 0.0, climate.weirdness };
+                    column_candidates[index].prepare(settings_.climate(), point);
+                }
+            }
+            const auto section_biome = [&](std::int32_t bx, std::int32_t by, std::int32_t bz) {
+                const std::size_t column = static_cast<std::size_t>(
+                    ((bz - wz0) / 4) * 4 + ((bx - wx0) / 4));
+                const ClimateSample& climate = climate_columns[column];
+                if (kind_ != DimensionKind::Overworld) {
                     return biomes_[static_cast<std::size_t>(biome_at(bx, by, bz,
-                        climate_columns[column]))].id;
-                });
+                        climate))].id;
+                }
+                const std::string* name =
+                    column_candidates[column].resolve(depth_at(bx, by, bz));
+                int index = name == nullptr ? -1 : biome_index_for(*name);
+                if (index < 0) {
+                    index = fallback_biome(climate.temperature, climate.humidity,
+                        climate.continents);
+                }
+                return biomes_[static_cast<std::size_t>(std::max(0, index))].id;
+            };
+            write_sections(chunk, blocks, wx0, wz0, min_y_, section_count_, blocks_.air,
+                blocks_.water, section_biome);
 
             mark("sections");
 
@@ -793,7 +832,26 @@ namespace terila::world::worldgen {
                     return tops[static_cast<std::size_t>(tz) * kSide +
                         static_cast<std::size_t>(tx)];
                 };
-                LightEngine::compute(chunk, light_rules_, top, sample);
+                // The generated world keeps emitters below the highest block that blocks the
+                // sky, so above a column's sky source every halo cell is plain open air.
+                const bool open_above = has_skylight_ && kind_ == DimensionKind::Overworld;
+                // The only emitter the halo model can paint is lava above a column that lies
+                // under the lava level. When no halo column goes that deep there is no halo
+                // source to find, so the block light seeds only walk this chunk.
+                bool halo_can_emit = kind_ != DimensionKind::Overworld;
+                if (!halo_can_emit) {
+                    for (int pz = 0; pz < kSide && !halo_can_emit; ++pz) {
+                        for (int px = 0; px < kSide; ++px) {
+                            const Column* col = cache.find(hx0 + px, hz0 + pz);
+                            if (col == nullptr || col->height < kLavaLevel) {
+                                halo_can_emit = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                LightEngine::compute(chunk, light_rules_, top, sample, open_above,
+                    halo_can_emit);
             }
             mark("light");
 
@@ -1797,17 +1855,20 @@ namespace terila::world::worldgen {
         // function reports at that height. The depth walk is the expensive half and every
         // coordinate pays its own, so nothing is kept here: the ore pass keeps the whole answer
         // of the 4x4x4 cell instead, and the climate of the column is the part that repeats.
-        std::array<double, 6> climate_point_at(std::int32_t x, int y, std::int32_t z,
-            const ClimateSample& climate) const {
-            double depth = 0.0;
+        double depth_at(std::int32_t x, int y, std::int32_t z) const {
             if (const DfPtr function = settings_.root("depth")) {
                 EvalContext& context = thread_context();
                 context.reset(cache_slots_);
-                depth = settings_.density().sample(function, x, static_cast<double>(y), z,
+                return settings_.density().sample(function, x, static_cast<double>(y), z,
                     context);
             }
+            return 0.0;
+        }
+
+        std::array<double, 6> climate_point_at(std::int32_t x, int y, std::int32_t z,
+            const ClimateSample& climate) const {
             return { climate.temperature, climate.humidity, climate.continents, climate.erosion,
-                depth, climate.weirdness };
+                depth_at(x, y, z), climate.weirdness };
         }
 
         // The end biome source: the central island is `the_end`, and the outer islands are
@@ -1896,7 +1957,7 @@ namespace terila::world::worldgen {
         // spawn lists and the moon phases know. A climate box that names another one falls
         // back to the closest family.
         int biome_index_for(std::string_view name) const {
-            const auto exact = biome_index_.find(std::string(name));
+            const auto exact = biome_index_.find(name);
             if (exact != biome_index_.end()) {
                 return exact->second;
             }
@@ -1986,7 +2047,7 @@ namespace terila::world::worldgen {
             // columns apart: a thread that filled a column for one of them would hand it to
             // another. The generator's own id is what separates them.
             if (!local.valid || local.world != world_id_ || local.seed != seed_) {
-                local.cache = ColumnCache{};
+                local.cache.clear();
                 local.world = world_id_;
                 local.seed = seed_;
                 local.valid = true;
@@ -2109,7 +2170,7 @@ namespace terila::world::worldgen {
         Vegetation plants_;
         terrain::Blocks blocks_{};
         std::vector<terrain::Biome> biomes_;
-        std::unordered_map<std::string, int> biome_index_;
+        std::unordered_map<std::string, int, BiomeNameHash, std::equal_to<>> biome_index_;
         LightRules light_rules_{};
         const NormalNoise* surface_noise_ = nullptr;
         const NormalNoise* surface_secondary_noise_ = nullptr;

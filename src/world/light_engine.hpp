@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <array>
+#include <cstring>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -136,6 +137,11 @@ namespace terila::world {
     public:
         static constexpr int kRadius = 15;
         static constexpr int kMaxLevel = 15;
+        // The working grid has one solid cell on every side of the halo, so a neighbour of a
+        // cell in the band is a plain index offset and never needs a bounds test.
+        static constexpr int kPad = kRadius + 1;
+        static constexpr int kWidth = 16 + 2 * kRadius + 2;
+        static constexpr int kPlane = kWidth * kWidth;
 
         // A tiny direct-mapped memo of state -> packed light properties: a chunk uses only a
         // handful of states, and every lookup otherwise walks the rules map.
@@ -151,7 +157,7 @@ namespace terila::world {
         // position, inside the chunk or in its halo.
         template<class SkyTopFn, class Sampler>
         static void compute(Chunk& chunk, const LightRules& rules, SkyTopFn&& sky_top,
-            Sampler&& sample) {
+            Sampler&& sample, bool above_sky_is_open = false, bool halo_seeds = true) {
             const int height = chunk.section_count * 16;
             if (height <= 0 || chunk.sections.empty()) {
                 return;
@@ -212,8 +218,9 @@ namespace terila::world {
                 return;
             }
 
-            const std::size_t cells = static_cast<std::size_t>(side) * side *
-                static_cast<std::size_t>(top_band - bottom_band + 1);
+            const int band_rows = top_band - bottom_band + 1;
+            const std::size_t cells = static_cast<std::size_t>(kPlane) *
+                static_cast<std::size_t>(band_rows + 2);
 
             std::vector<std::uint8_t>& sky = work.sky;
             std::vector<std::uint8_t>& block = work.block;
@@ -225,18 +232,26 @@ namespace terila::world {
             props.assign(cells, 0);
 
             const auto index_of = [&](int x, int y, int z) -> std::size_t {
-                return (static_cast<std::size_t>(y - bottom_band) * side +
-                    static_cast<std::size_t>(z + kRadius)) * side +
-                    static_cast<std::size_t>(x + kRadius);
-            };
-
-            const auto inside = [&](int x, int y, int z) {
-                return x >= -kRadius && x < 16 + kRadius && z >= -kRadius &&
-                    z < 16 + kRadius && y >= bottom_band && y <= top_band;
+                return static_cast<std::size_t>((y - bottom_band + 1) * kPlane +
+                    (z + kPad) * kWidth + (x + kPad));
             };
 
             constexpr std::uint16_t kSolid = static_cast<std::uint16_t>(1 | (15 << 4));
             constexpr std::uint16_t kOpenSky = static_cast<std::uint16_t>(1);
+
+            // The border is solid and never changes, so the flood fill can step from any
+            // band cell to its six neighbours without a bounds check.
+            std::fill(props.begin(), props.begin() + kPlane, kSolid);
+            std::fill(props.end() - kPlane, props.end(), kSolid);
+            for (int py = 1; py + 1 < band_rows + 2; ++py) {
+                std::uint16_t* plane = props.data() + static_cast<std::size_t>(py) * kPlane;
+                std::fill(plane, plane + kWidth, kSolid);
+                std::fill(plane + kPlane - kWidth, plane + kPlane, kSolid);
+                for (int pz = 1; pz + 1 < kWidth; ++pz) {
+                    plane[pz * kWidth] = kSolid;
+                    plane[pz * kWidth + kWidth - 1] = kSolid;
+                }
+            }
 
             // The same handful of block states covers almost every cell of a chunk, and a
             // rules lookup is a map probe; this memo turns the flood fill's lookups into an
@@ -260,19 +275,6 @@ namespace terila::world {
             };
 
             const auto props_at = [&](int x, int y, int z) -> std::uint16_t {
-                if (y > top_band) {
-                    return kOpenSky;   // the band stops below every open sky column
-                }
-                if (!inside(x, y, z)) {
-                    return kSolid;     // below the band, and outside the halo
-                }
-                // Nothing stands above the top block of a column, so those cells hold no
-                // light source of their own. A chunk without an emitter section has no block
-                // light pass at all, so above its ground the fill only asks about the cost of
-                // air and the terrain below never has to be read.
-                if (!sources && y >= source_at(x, z)) {
-                    return kOpenSky;
-                }
                 std::uint16_t& slot = props[index_of(x, y, z)];
                 if (slot != 0) {
                     return slot;
@@ -299,70 +301,76 @@ namespace terila::world {
                 return std::max(1, opacity_of(packed));
             };
 
-            // A flood fill visits every cell it lights once, so the queue is read forward and
+            // A float fill visits every cell it lights once, so the queue is read forward and
             // never popped: a deque frees a block of cells on every pop_front, which costs
-            // more than the lighting work the cells stand for.
-            std::vector<int>& queue_x = work.queue_x;
-            std::vector<int>& queue_y = work.queue_y;
-            std::vector<int>& queue_z = work.queue_z;
-            queue_x.clear();
-            queue_y.clear();
-            queue_z.clear();
+            // more than the lighting work the cells stand for. A cell is one padded index,
+            // so the six neighbours are fixed offsets.
+            std::vector<int>& queue = work.queue;
+            queue.clear();
             std::size_t queue_head = 0;
 
-            const auto push = [&](int x, int y, int z) {
-                queue_x.push_back(x);
-                queue_y.push_back(y);
-                queue_z.push_back(z);
+            const auto coords_of = [&](int cell, int& x, int& y, int& z) {
+                const int py = cell / kPlane;
+                const int rest = cell - py * kPlane;
+                const int pz = rest / kWidth;
+                const int px = rest - pz * kWidth;
+                x = px - kPad;
+                y = bottom_band + py - 1;
+                z = pz - kPad;
+            };
+
+            const auto props_cell = [&](int cell) -> std::uint16_t {
+                if (props[cell] != 0) {
+                    return props[cell];
+                }
+                int x = 0;
+                int y = 0;
+                int z = 0;
+                coords_of(cell, x, y, z);
+                const std::int32_t state = (x >= 0 && x < 16 && z >= 0 && z < 16)
+                    ? state_in_chunk(chunk, x, y, z)
+                    : sample(chunk.x * 16 + x, y, chunk.z * 16 + z);
+                const auto packed = pack(state);
+                props[static_cast<std::size_t>(cell)] = packed;
+                return packed;
             };
 
             const auto spread = [&](std::vector<std::uint8_t>& levels) {
-                static constexpr int dx[6] = { 1, -1, 0, 0, 0, 0 };
-                static constexpr int dy[6] = { 0, 0, 1, -1, 0, 0 };
-                static constexpr int dz[6] = { 0, 0, 0, 0, 1, -1 };
+                static constexpr int step[6] = { 1, -1, kWidth, -kWidth, kPlane, -kPlane };
 
-                while (queue_head < queue_x.size()) {
-                    const int x = queue_x[queue_head];
-                    const int y = queue_y[queue_head];
-                    const int z = queue_z[queue_head];
-                    ++queue_head;
-
-                    const int level = levels[index_of(x, y, z)];
-                    if (level <= 0) {
+                while (queue_head < queue.size()) {
+                    const int cell = queue[queue_head++];
+                    const int level = levels[static_cast<std::size_t>(cell)];
+                    if (level <= 1) {
                         continue;
                     }
 
                     for (int i = 0; i < 6; ++i) {
-                        const int nx = x + dx[i];
-                        const int ny = y + dy[i];
-                        const int nz = z + dz[i];
-                        if (!inside(nx, ny, nz)) {
-                            continue;
-                        }
-                        const int next = level - cost(props_at(nx, ny, nz));
+                        const int next_cell = cell + step[i];
+                        const int next = level - cost(props_cell(next_cell));
                         if (next <= 0) {
                             continue;
                         }
-                        const auto index = index_of(nx, ny, nz);
-                        if (levels[index] >= next) {
+                        const auto target = static_cast<std::size_t>(next_cell);
+                        if (levels[target] >= next) {
                             continue;
                         }
-                        levels[index] = static_cast<std::uint8_t>(next);
-                        push(nx, ny, nz);
+                        levels[target] = static_cast<std::uint8_t>(next);
+                        queue.push_back(next_cell);
                     }
                 }
 
                 // The next pass fills its own queue: the sky pass and the block light pass
                 // each drain one.
-                queue_x.clear();
-                queue_y.clear();
-                queue_z.clear();
+                queue.clear();
                 queue_head = 0;
             };
 
             // Sunlight: every cell of a column at or above its source is full daylight. The
             // cells that have a shorter neighbour are the only ones that can light anything
-            // else, so only they enter the queue.
+            // else, so only they enter the queue. A chunk without emitters also knows the
+            // cost of every cell above its ground here, so the flood never asks a sampler
+            // about open air.
             for (int z = -kRadius; z < 16 + kRadius; ++z) {
                 for (int x = -kRadius; x < 16 + kRadius; ++x) {
                     const int first_sky = source_at(x, z);
@@ -380,9 +388,13 @@ namespace terila::world {
                         std::max(neighbour_at(x, z - 1), neighbour_at(x, z + 1)));
 
                     for (int y = top_band; y >= std::max(first_sky, bottom_band); --y) {
-                        sky[index_of(x, y, z)] = kMaxLevel;
+                        const auto index = index_of(x, y, z);
+                        sky[index] = kMaxLevel;
+                        if (!sources || above_sky_is_open) {
+                            props[index] = kOpenSky;
+                        }
                         if (y == first_sky || y < neighbour) {
-                            push(x, y, z);
+                            queue.push_back(static_cast<int>(index));
                         }
                     }
                 }
@@ -393,7 +405,13 @@ namespace terila::world {
             if (sources) {
                 for (int y = bottom_band; y <= top_band; ++y) {
                     for (int z = -kRadius; z < 16 + kRadius; ++z) {
+                        if (!halo_seeds && (z < 0 || z >= 16)) {
+                            continue;
+                        }
                         for (int x = -kRadius; x < 16 + kRadius; ++x) {
+                            if (!halo_seeds && (x < 0 || x >= 16)) {
+                                continue;
+                            }
                             const int emission = emission_of(props_at(x, y, z));
                             if (emission == 0) {
                                 continue;
@@ -403,14 +421,14 @@ namespace terila::world {
                                 continue;
                             }
                             block[index] = static_cast<std::uint8_t>(emission);
-                            push(x, y, z);
+                            queue.push_back(static_cast<int>(index));
                         }
                     }
                 }
                 spread(block);
             }
 
-            write_light(chunk, sky, block, index_of, bottom_band, top_band);
+            write_light(chunk, sky, block, bottom_band, top_band, sources);
         }
 
     private:
@@ -423,9 +441,7 @@ namespace terila::world {
             std::vector<std::uint8_t> sky;
             std::vector<std::uint8_t> block;
             std::vector<std::uint16_t> props;
-            std::vector<int> queue_x;
-            std::vector<int> queue_y;
-            std::vector<int> queue_z;
+            std::vector<int> queue;
         };
 
         static Scratch& scratch() {
@@ -497,10 +513,9 @@ namespace terila::world {
         // Packs the chunk into the section arrays the packet carries: one nibble array per
         // section that has light, the empty mask for the rest. Everything above the band is
         // open sky, everything below it is dark.
-        template<class IndexFn>
         static void write_light(Chunk& chunk, const std::vector<std::uint8_t>& sky,
-            const std::vector<std::uint8_t>& block, IndexFn&& index_of, int bottom_band,
-            int top_band) {
+            const std::vector<std::uint8_t>& block, int bottom_band, int top_band,
+            bool has_block_light) {
             chunk.light = LightData{};
             const std::size_t mask_words =
                 1 + (static_cast<std::size_t>(chunk.section_count) + 1) / 64;
@@ -508,77 +523,97 @@ namespace terila::world {
             chunk.light.block_y_mask.assign(mask_words, 0);
             chunk.light.empty_sky_y_mask.assign(mask_words, 0);
             chunk.light.empty_block_y_mask.assign(mask_words, 0);
+            chunk.light.sky_updates.reserve(static_cast<std::size_t>(chunk.section_count));
+            if (has_block_light) {
+                chunk.light.block_updates.reserve(static_cast<std::size_t>(chunk.section_count));
+            }
 
             const auto set_bit = [](std::vector<std::int64_t>& mask, int bit) {
                 mask[static_cast<std::size_t>(bit / 64)] |= (1LL << (bit % 64));
+            };
+            const auto row_of = [&](const std::vector<std::uint8_t>& levels, int world_y,
+                int z) {
+                return levels.data() +
+                    static_cast<std::size_t>((world_y - bottom_band + 1) * kPlane +
+                        (z + kPad) * kWidth + kPad);
+            };
+            const auto row_has_light = [](const std::uint8_t* row) {
+                std::uint64_t packed = 0;
+                std::memcpy(&packed, row, 8);
+                return packed != 0;
             };
 
             for (int sy = 0; sy < chunk.section_count; ++sy) {
                 const int base_y = chunk.min_y + sy * 16;
 
-                const auto build = [&](const std::vector<std::uint8_t>& levels, bool is_sky) {
-                    std::vector<std::uint8_t> packed(2048, 0);
-                    // A chunk is taller than the band it had to look at: everything above it
-                    // is open sky and everything below it is dark, so those sections are a
-                    // fill instead of 4096 decisions.
-                    if (base_y > top_band) {
-                        if (is_sky) {
-                            std::fill(packed.begin(), packed.end(), static_cast<std::uint8_t>(0xFF));
-                            return std::pair{ true, std::move(packed) };
-                        }
-                        return std::pair{ false, std::move(packed) };
-                    }
-                    if (base_y + 15 < bottom_band) {
-                        return std::pair{ false, std::move(packed) };
-                    }
+                if (base_y > top_band) {
+                    // Everything above the band is open sky.
+                    chunk.light.sky_updates.emplace_back(2048, static_cast<std::uint8_t>(0xFF));
+                    set_bit(chunk.light.sky_y_mask, sy + 1);
+                    set_bit(chunk.light.empty_block_y_mask, sy + 1);
+                    continue;
+                }
+                if (base_y + 15 < bottom_band) {
+                    // Everything below the band is dark.
+                    set_bit(chunk.light.empty_sky_y_mask, sy + 1);
+                    set_bit(chunk.light.empty_block_y_mask, sy + 1);
+                    continue;
+                }
 
-                    bool any = false;
-                    for (int y = 0; y < 16; ++y) {
-                        const int world_y = base_y + y;
-                        for (int z = 0; z < 16; ++z) {
-                            auto* row = packed.data() + static_cast<std::size_t>(y * 16 + z) * 8;
-                            if (world_y > top_band) {
-                                // Everything above the band is open sky, so the whole row is
-                                // one fill instead of sixteen decisions.
-                                if (is_sky) {
-                                    std::fill_n(row, 8, static_cast<std::uint8_t>(0xFF));
-                                    any = true;
-                                }
-                                continue;
+                // Both layers share one walk over the rows of the section.
+                chunk.light.sky_updates.emplace_back(2048, static_cast<std::uint8_t>(0));
+                auto& sky_array = chunk.light.sky_updates.back();
+                bool sky_any = false;
+                std::vector<std::uint8_t>* block_array = nullptr;
+                bool block_any = false;
+                if (has_block_light) {
+                    chunk.light.block_updates.emplace_back(2048, static_cast<std::uint8_t>(0));
+                    block_array = &chunk.light.block_updates.back();
+                }
+                for (int y = 0; y < 16; ++y) {
+                    const int world_y = base_y + y;
+                    for (int z = 0; z < 16; ++z) {
+                        const std::size_t row_index = static_cast<std::size_t>(y * 16 + z) * 8;
+                        auto* sky_row = sky_array.data() + row_index;
+                        if (world_y > top_band) {
+                            std::fill_n(sky_row, 8, static_cast<std::uint8_t>(0xFF));
+                            sky_any = true;
+                            continue;
+                        }
+                        if (world_y < bottom_band) {
+                            continue;
+                        }
+                        simd::pack_nibbles(row_of(sky, world_y, z), 16, sky_row);
+                        if (row_has_light(sky_row)) {
+                            sky_any = true;
+                        }
+                        if (block_array != nullptr) {
+                            auto* block_row = block_array->data() + row_index;
+                            simd::pack_nibbles(row_of(block, world_y, z), 16, block_row);
+                            if (row_has_light(block_row)) {
+                                block_any = true;
                             }
-                            if (world_y < bottom_band) {
-                                continue;
-                            }
-                            // A row of sixteen cells is contiguous along x, so the layer
-                            // counts it and packs it into eight bytes in one step.
-                            const std::uint8_t* cells = levels.data() + index_of(0, world_y, z);
-                            if (simd::count_nonzero(cells, 16) == 0) {
-                                continue;
-                            }
-                            any = true;
-                            simd::pack_nibbles(cells, 16, row);
                         }
                     }
-                    return std::pair{ any, std::move(packed) };
-                };
+                }
 
                 // Bit i of the masks addresses section i-1: bit 0 is the section below the
                 // world, which is what the client expects.
-                auto [sky_any, sky_array] = build(sky, true);
                 if (sky_any) {
                     set_bit(chunk.light.sky_y_mask, sy + 1);
-                    chunk.light.sky_updates.push_back(std::move(sky_array));
                 }
                 else {
+                    chunk.light.sky_updates.pop_back();
                     set_bit(chunk.light.empty_sky_y_mask, sy + 1);
                 }
-
-                auto [block_any, block_array] = build(block, false);
-                if (block_any) {
+                if (!has_block_light) {
+                    set_bit(chunk.light.empty_block_y_mask, sy + 1);
+                }
+                else if (block_any) {
                     set_bit(chunk.light.block_y_mask, sy + 1);
-                    chunk.light.block_updates.push_back(std::move(block_array));
                 }
                 else {
+                    chunk.light.block_updates.pop_back();
                     set_bit(chunk.light.empty_block_y_mask, sy + 1);
                 }
             }

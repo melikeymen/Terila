@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 
 namespace terila::world::worldgen {
 
@@ -39,12 +40,16 @@ namespace terila::world::worldgen {
     // map: one probe, no allocation. Four ways per bucket keep the halo of a chunk plus the
     // columns next to it from evicting each other on the hash collision of two neighbours.
     class ColumnCache {
-        static constexpr std::size_t kWays = 4;
+        static constexpr std::size_t kWays = 8;
         static constexpr std::size_t kSets = 2048;
         static constexpr std::size_t kSlots = kWays * kSets;
 
     public:
-        ColumnCache() {
+        ColumnCache() { clear(); }
+
+        // Clears in place: building a temporary cache to assign would put a megabyte
+        // sized object on the worker thread's stack.
+        void clear() {
             for (auto& row : keys_) {
                 row.fill(kEmpty);
             }
@@ -114,6 +119,31 @@ namespace terila::world::worldgen {
             std::size_t way = choose_cell(set);
             cell_keys_[set][way] = want;
             cells_[set][way] = column;
+        }
+
+        // Drops the entries of far chunks. A streaming client keeps a few chunks around,
+        // so their columns stay cached; chunks the worker will not ask for again cannot
+        // push live halo columns out of a full bucket.
+        void retain_near(std::int32_t center_x, std::int32_t center_z, std::int32_t margin) {
+            const auto keep = [&](std::uint64_t entry) {
+                if (entry == kEmpty) {
+                    return true;
+                }
+                const auto x = static_cast<std::int32_t>(static_cast<std::uint32_t>(entry >> 32));
+                const auto z = static_cast<std::int32_t>(static_cast<std::uint32_t>(entry));
+                return std::abs(x - center_x) <= margin &&
+                    std::abs(z - center_z) <= margin;
+            };
+            for (std::size_t set = 0; set < kSets; ++set) {
+                for (std::size_t way = 0; way < kWays; ++way) {
+                    if (!keep(keys_[set][way])) {
+                        keys_[set][way] = kEmpty;
+                    }
+                    if (!keep(cell_keys_[set][way])) {
+                        cell_keys_[set][way] = kEmpty;
+                    }
+                }
+            }
         }
 
         // A height asked before the chunk's field existed came from the bare noise and can sit
