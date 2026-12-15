@@ -52,7 +52,7 @@ on:
         required: false
         default: "all"
       targets:
-        description: "Fuzz targets: 'all' or comma list of fuzz_nbt,fuzz_trf_decode,fuzz_protocol,fuzz_chunk,fuzz_plugin,all_fuzz"
+        description: "Fuzz targets: 'all' or comma list of fuzz_nbt,fuzz_trf_decode,fuzz_protocol,fuzz_chunk,fuzz_plugin,fuzz_threads,all_fuzz"
         required: false
         default: "all"
       target_groups:
@@ -93,7 +93,8 @@ jobs:
           MAX_ROUNDS = 5
           ALL_SAN = ["none", "address", "undefined", "thread"]
           ALL_VER = ["26.3", "26.4"]
-          ALL_TGT = ["fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk", "fuzz_plugin", "all_fuzz"]
+          ALL_TGT = ["fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk",
+                     "fuzz_plugin", "fuzz_threads", "all_fuzz"]
 
           def pick(raw, allowed, name):
               raw = (raw or "").strip()
@@ -129,8 +130,20 @@ jobs:
           else:
               groups = [list(tgts)]
 
-          items = [{"san": s, "ver": v, "targets": list(g)}
-                   for s in sans for v in vers for g in groups]
+          # The thread sanitizer only pays off on targets that start real
+          # threads; on the single-threaded parsers it is a 3-4x slowdown that
+          # can find nothing. THREAD_ONLY targets run under `thread` and
+          # nothing else; every other target runs under the remaining
+          # sanitizers. A mixed group loses nothing — its targets simply land
+          # in two items.
+          THREAD_ONLY = {"fuzz_threads"}
+          items = []
+          for s in sans:
+              for v in vers:
+                  for g in groups:
+                      keep = [t for t in g if (t in THREAD_ONLY) == (s == "thread")]
+                      if keep:
+                          items.append({"san": s, "ver": v, "targets": keep})
 
           # One matrix per wave. Every wave deals the same items across
           # `runners` legs; legs beyond MAX_ROUNDS get a no-op pad entry so

@@ -298,6 +298,18 @@ runs:
           fuzz-corpus-thread-all_fuzz-
           fuzz-corpus-thread-
 
+    # The plan only ever pairs fuzz_threads with the thread sanitizer, so
+    # this is its only corpus entry.
+    - name: Corpus thread / fuzz_threads
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'thread/fuzz_threads') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread/fuzz_threads
+        key: fuzz-corpus-thread-fuzz_threads-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-thread-fuzz_threads-
+          fuzz-corpus-thread-
+
     # The driver walks this leg's items once; each round is a separate
     # matrix job. Builds are cached per (sanitizer, version) pair inside
     # the leg so two groups on the same pair share one compile.
@@ -405,7 +417,7 @@ runs:
         echo -e "san\ttarget\texecs\tcorpus_files\tcorpus_bytes\tcrashes" > "$out"
         for san in none address undefined thread; do
           case ",$SAN_LIST," in *",$san,"*) ;; *) continue;; esac
-          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin fuzz_threads all_fuzz; do
             log=$(ls -t "fuzz-artifacts-${{ inputs.leg }}"-*/$t.log 2>/dev/null | head -1 || true)
             [ -n "$log" ] || continue
             execs=$(grep "stat::number_of_executed_units" "$log" 2>/dev/null | tail -n1 | grep -o '[0-9]*' 2>/dev/null | tail -n1 || true)
@@ -435,7 +447,7 @@ runs:
         echo "| :--- | :---: | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
         for san in none address undefined thread; do
           case ",$SAN_LIST," in *",$san,"*) ;; *) continue;; esac
-          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin fuzz_threads all_fuzz; do
             dir="corpus-$san/$t"
             [ -d "$dir" ] || continue
             count=$(find "$dir" -type f 2>/dev/null | wc -l)
@@ -517,7 +529,7 @@ runs:
         mkdir -p fuzz-bins
         for d in build-fuzz-*/; do
           tag="${d%/}"
-          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin fuzz_threads all_fuzz; do
             if [ -f "$d/$t" ]; then
               cp "$d/$t" "fuzz-bins/${tag#build-fuzz-}_$t"
             fi

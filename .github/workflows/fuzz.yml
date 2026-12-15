@@ -72,7 +72,15 @@ jobs:
       - name: Fuzz for 45 minutes
         run: |
           mkdir -p fuzz-artifacts corpus
-          targets=(fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz)
+          # TSan only pays off where real threads run: the thread leg fuzzes
+          # fuzz_threads alone, and the other legs take it too because the
+          # chunk pool, the region writer and the store are worth an ASan or
+          # UBSan pass even without race detection.
+          if [ "$SANITIZER" = "thread" ]; then
+            targets=(fuzz_threads)
+          else
+            targets=(fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin fuzz_threads all_fuzz)
+          fi
           pids=()
 
           for t in "${targets[@]}"; do
@@ -114,7 +122,7 @@ jobs:
           echo "| Fuzzer Target | Corpus File Count | Total Corpus Size | Status / Last Stats |" >> "$GITHUB_STEP_SUMMARY"
           echo "| :--- | :---: | :---: | :--- |" >> "$GITHUB_STEP_SUMMARY"
 
-          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin all_fuzz; do
+          for t in fuzz_nbt fuzz_trf_decode fuzz_protocol fuzz_chunk fuzz_plugin fuzz_threads all_fuzz; do
             if [ -d "corpus/$t" ]; then
               count=$(find "corpus/$t" -type f | wc -l)
               size=$(du -sh "corpus/$t" | cut -f1)
