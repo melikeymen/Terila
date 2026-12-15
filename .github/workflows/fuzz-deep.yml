@@ -8,10 +8,12 @@
 # leg only ever lives for its own items * minutes and the 360-minute job
 # cap is never shared across rounds.
 #
-# Corpus handoff is automatic: every leg saves its per-sanitizer corpus
-# under the shared `fuzz-corpus-<san>-` prefix (same keys as the nightly
-# fuzz workflow), and the next wave's restore-keys pick the newest match —
-# which is the corpus the previous wave just wrote.
+# Corpus handoff is automatic and per (sanitizer, target): every leg saves
+# each pair's corpus under `fuzz-corpus-<san>-<target>-<run>-<leg>`, and the
+# next wave's restore-keys pick the newest save for the same pair. Per-pair
+# keys matter because parallel legs share a sanitizer prefix: a single
+# per-sanitizer key let the last finisher's save silently drop the other
+# legs' discoveries.
 #
 # Every leg writes a stats TSV (`fuzz-deep-stats-*` artifact); the final
 # `report` job merges all of them into a per-(sanitizer, target) round

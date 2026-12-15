@@ -1,9 +1,9 @@
 name: fuzz-leg
 description: >-
-  One deep-fuzz leg: restores the per-sanitizer corpus, builds the fuzz
-  targets for its (sanitizer, version) pairs, runs every target in its
-  item list for `minutes`, then encrypts+uploads crashes, saves the
-  corpus back under the shared prefix, reports crashes and writes a
+  One deep-fuzz leg: restores the per-(sanitizer, target) corpus, builds
+  the fuzz targets for its (sanitizer, version) pairs, runs every target
+  in its item list for `minutes`, then encrypts+uploads crashes, saves
+  the corpus back under its own pair key, reports crashes and writes a
   per-leg stats TSV for the final round-comparison report.
 
 inputs:
@@ -38,40 +38,265 @@ runs:
     # NOTE: the calling job must run actions/checkout first — a local
     # composite action cannot be resolved before the repo is on disk.
 
-    # Same corpus keys as the nightly workflow, one restore per sanitizer —
-    # legs only pay for the sanitizers they actually run. restore-keys make
-    # a later round pick up the corpus the previous round just saved.
-    - name: Restore corpus (none)
-      if: ${{ contains(inputs.san_list, 'none') }}
-      uses: actions/cache@v4
-      with:
-        path: corpus-none
-        key: fuzz-corpus-none-${{ github.run_id }}-${{ inputs.leg }}
-        restore-keys: fuzz-corpus-none-
+    # Corpus handoff is per (sanitizer, target) pair: every pair gets its
+    # own cache entry, so parallel legs that share a sanitizer can never
+    # overwrite each other's discoveries the way a shared per-sanitizer
+    # key did. restore-keys pick the newest save for the same pair (the
+    # previous wave's), falling back to the legacy per-sanitizer prefix —
+    # which still matches the nightly corpus and sibling targets' caches.
+    - name: Resolve corpus pairs
+      id: pairs
+      shell: bash
+      run: |
+        echo "$LEG_ITEMS" | python3 -c '
+        import json, os
+        items = json.loads(os.environ["LEG_ITEMS"])
+        pairs = sorted({"%s/%s" % (i["san"], t) for i in items for t in i["targets"]})
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write("list=" + ",".join(pairs) + "\n")
+        '
+      env:
+        LEG_ITEMS: ${{ inputs.leg_items }}
 
-    - name: Restore corpus (address)
-      if: ${{ contains(inputs.san_list, 'address') }}
+    - name: Corpus none / fuzz_nbt
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'none/fuzz_nbt') }}
       uses: actions/cache@v4
       with:
-        path: corpus-address
-        key: fuzz-corpus-address-${{ github.run_id }}-${{ inputs.leg }}
-        restore-keys: fuzz-corpus-address-
+        path: corpus-none/fuzz_nbt
+        key: fuzz-corpus-none-fuzz_nbt-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-none-fuzz_nbt-
+          fuzz-corpus-none-
 
-    - name: Restore corpus (undefined)
-      if: ${{ contains(inputs.san_list, 'undefined') }}
+    - name: Corpus none / fuzz_trf_decode
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'none/fuzz_trf_decode') }}
       uses: actions/cache@v4
       with:
-        path: corpus-undefined
-        key: fuzz-corpus-undefined-${{ github.run_id }}-${{ inputs.leg }}
-        restore-keys: fuzz-corpus-undefined-
+        path: corpus-none/fuzz_trf_decode
+        key: fuzz-corpus-none-fuzz_trf_decode-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-none-fuzz_trf_decode-
+          fuzz-corpus-none-
 
-    - name: Restore corpus (thread)
-      if: ${{ contains(inputs.san_list, 'thread') }}
+    - name: Corpus none / fuzz_protocol
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'none/fuzz_protocol') }}
       uses: actions/cache@v4
       with:
-        path: corpus-thread
-        key: fuzz-corpus-thread-${{ github.run_id }}-${{ inputs.leg }}
-        restore-keys: fuzz-corpus-thread-
+        path: corpus-none/fuzz_protocol
+        key: fuzz-corpus-none-fuzz_protocol-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-none-fuzz_protocol-
+          fuzz-corpus-none-
+
+    - name: Corpus none / fuzz_chunk
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'none/fuzz_chunk') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-none/fuzz_chunk
+        key: fuzz-corpus-none-fuzz_chunk-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-none-fuzz_chunk-
+          fuzz-corpus-none-
+
+    - name: Corpus none / fuzz_plugin
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'none/fuzz_plugin') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-none/fuzz_plugin
+        key: fuzz-corpus-none-fuzz_plugin-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-none-fuzz_plugin-
+          fuzz-corpus-none-
+
+    - name: Corpus none / all_fuzz
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'none/all_fuzz') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-none/all_fuzz
+        key: fuzz-corpus-none-all_fuzz-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-none-all_fuzz-
+          fuzz-corpus-none-
+
+    - name: Corpus address / fuzz_nbt
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'address/fuzz_nbt') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address/fuzz_nbt
+        key: fuzz-corpus-address-fuzz_nbt-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-address-fuzz_nbt-
+          fuzz-corpus-address-
+
+    - name: Corpus address / fuzz_trf_decode
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'address/fuzz_trf_decode') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address/fuzz_trf_decode
+        key: fuzz-corpus-address-fuzz_trf_decode-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-address-fuzz_trf_decode-
+          fuzz-corpus-address-
+
+    - name: Corpus address / fuzz_protocol
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'address/fuzz_protocol') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address/fuzz_protocol
+        key: fuzz-corpus-address-fuzz_protocol-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-address-fuzz_protocol-
+          fuzz-corpus-address-
+
+    - name: Corpus address / fuzz_chunk
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'address/fuzz_chunk') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address/fuzz_chunk
+        key: fuzz-corpus-address-fuzz_chunk-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-address-fuzz_chunk-
+          fuzz-corpus-address-
+
+    - name: Corpus address / fuzz_plugin
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'address/fuzz_plugin') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address/fuzz_plugin
+        key: fuzz-corpus-address-fuzz_plugin-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-address-fuzz_plugin-
+          fuzz-corpus-address-
+
+    - name: Corpus address / all_fuzz
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'address/all_fuzz') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-address/all_fuzz
+        key: fuzz-corpus-address-all_fuzz-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-address-all_fuzz-
+          fuzz-corpus-address-
+
+    - name: Corpus undefined / fuzz_nbt
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'undefined/fuzz_nbt') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined/fuzz_nbt
+        key: fuzz-corpus-undefined-fuzz_nbt-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-undefined-fuzz_nbt-
+          fuzz-corpus-undefined-
+
+    - name: Corpus undefined / fuzz_trf_decode
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'undefined/fuzz_trf_decode') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined/fuzz_trf_decode
+        key: fuzz-corpus-undefined-fuzz_trf_decode-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-undefined-fuzz_trf_decode-
+          fuzz-corpus-undefined-
+
+    - name: Corpus undefined / fuzz_protocol
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'undefined/fuzz_protocol') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined/fuzz_protocol
+        key: fuzz-corpus-undefined-fuzz_protocol-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-undefined-fuzz_protocol-
+          fuzz-corpus-undefined-
+
+    - name: Corpus undefined / fuzz_chunk
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'undefined/fuzz_chunk') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined/fuzz_chunk
+        key: fuzz-corpus-undefined-fuzz_chunk-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-undefined-fuzz_chunk-
+          fuzz-corpus-undefined-
+
+    - name: Corpus undefined / fuzz_plugin
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'undefined/fuzz_plugin') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined/fuzz_plugin
+        key: fuzz-corpus-undefined-fuzz_plugin-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-undefined-fuzz_plugin-
+          fuzz-corpus-undefined-
+
+    - name: Corpus undefined / all_fuzz
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'undefined/all_fuzz') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-undefined/all_fuzz
+        key: fuzz-corpus-undefined-all_fuzz-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-undefined-all_fuzz-
+          fuzz-corpus-undefined-
+
+    - name: Corpus thread / fuzz_nbt
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'thread/fuzz_nbt') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread/fuzz_nbt
+        key: fuzz-corpus-thread-fuzz_nbt-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-thread-fuzz_nbt-
+          fuzz-corpus-thread-
+
+    - name: Corpus thread / fuzz_trf_decode
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'thread/fuzz_trf_decode') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread/fuzz_trf_decode
+        key: fuzz-corpus-thread-fuzz_trf_decode-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-thread-fuzz_trf_decode-
+          fuzz-corpus-thread-
+
+    - name: Corpus thread / fuzz_protocol
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'thread/fuzz_protocol') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread/fuzz_protocol
+        key: fuzz-corpus-thread-fuzz_protocol-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-thread-fuzz_protocol-
+          fuzz-corpus-thread-
+
+    - name: Corpus thread / fuzz_chunk
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'thread/fuzz_chunk') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread/fuzz_chunk
+        key: fuzz-corpus-thread-fuzz_chunk-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-thread-fuzz_chunk-
+          fuzz-corpus-thread-
+
+    - name: Corpus thread / fuzz_plugin
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'thread/fuzz_plugin') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread/fuzz_plugin
+        key: fuzz-corpus-thread-fuzz_plugin-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-thread-fuzz_plugin-
+          fuzz-corpus-thread-
+
+    - name: Corpus thread / all_fuzz
+      if: ${{ always() && contains(steps.pairs.outputs.list, 'thread/all_fuzz') }}
+      uses: actions/cache@v4
+      with:
+        path: corpus-thread/all_fuzz
+        key: fuzz-corpus-thread-all_fuzz-${{ github.run_id }}-${{ inputs.leg }}
+        restore-keys: |
+          fuzz-corpus-thread-all_fuzz-
+          fuzz-corpus-thread-
 
     # The driver walks this leg's items once; each round is a separate
     # matrix job. Builds are cached per (sanitizer, version) pair inside
@@ -309,33 +534,8 @@ runs:
         if-no-files-found: ignore
         retention-days: 14
 
-    - name: Save corpus (none)
-      if: ${{ always() && contains(inputs.san_list, 'none') }}
-      uses: actions/cache/save@v4
-      with:
-        path: corpus-none
-        key: fuzz-corpus-none-${{ github.run_id }}-${{ inputs.leg }}
-
-    - name: Save corpus (address)
-      if: ${{ always() && contains(inputs.san_list, 'address') }}
-      uses: actions/cache/save@v4
-      with:
-        path: corpus-address
-        key: fuzz-corpus-address-${{ github.run_id }}-${{ inputs.leg }}
-
-    - name: Save corpus (undefined)
-      if: ${{ always() && contains(inputs.san_list, 'undefined') }}
-      uses: actions/cache/save@v4
-      with:
-        path: corpus-undefined
-        key: fuzz-corpus-undefined-${{ github.run_id }}-${{ inputs.leg }}
-
-    - name: Save corpus (thread)
-      if: ${{ always() && contains(inputs.san_list, 'thread') }}
-      uses: actions/cache/save@v4
-      with:
-        path: corpus-thread
-        key: fuzz-corpus-thread-${{ github.run_id }}-${{ inputs.leg }}
+    # Corpus saves happen in the post phase of each per-pair
+    # actions/cache step above — no separate save steps needed.
 
     # Crash report uses the plaintext names (they still exist locally); the
     # issue tells the reader the reproducer ships encrypted.
