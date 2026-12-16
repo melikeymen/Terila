@@ -48,6 +48,16 @@ namespace terila::network {
         }
     }
 
+    // A note block sound is a direct holder with the record source, the pack the game puts
+    // note block notes on.
+    void Connection::send_sound(const std::string& name, double x, double y, double z,
+        float volume, float pitch) {
+        std::vector<std::uint8_t> out;
+        if (terila::protocol::write_named_sound(out, name, 2, x, y, z, volume, pitch, 0)) {
+            send(out);
+        }
+    }
+
     bool Connection::set_block_state(const terila::world::BlockPos& pos, std::int32_t state) {
         if (state < 0 || !inside_world(pos.y)) {
             return false;

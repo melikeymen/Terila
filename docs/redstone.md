@@ -44,8 +44,17 @@ Ordered by player-visible value:
    off, a weighted one turns its load into a level (gold caps at fifteen, iron at a hundred
    and fifty), keeps its signal for its hold after the load leaves and strongly powers the
    block below. Players are the bodies today; mobs and items can be added to the same list.
-2. **Note blocks** — powered → play sound; needs a `send_sound`-style packet to clients.
-3. **Daylight detector** — needs world time + sky height check.
+2. **Note blocks** — **Done in `feat/redstone-upgrade`:** `minecraft:note_block` joins the
+   tables through `build_notes`, a rising signal plays the state's instrument sound at the
+   note's pitch, and a click cycles the note 0..24 and plays it at once. The simulation
+   hands the sound name and pitch to a sink, and the server sends the named-sound packet
+   with the record source to every player in the overworld.
+3. **Daylight detector** — **Done in `feat/redstone-upgrade`:** `minecraft:daylight_detector`
+   joins the tables through `build_daylight`. Every twenty ticks, and on a click that flips
+   the inverted flag, it reads the sky above its column (a solid block hides the sun) and
+   the time of day from the geometry of the sun, writes the 0..15 level into its power
+   property and is a source for dust, diodes and mechanisms. The server passes the clock's
+   time of day to the simulation each tick.
 4. **Tripwire hook + string** — entity crossing detection.
 5. **Target block** — projectile hits.
 6. **Comparator container mode** — chest/furnace analog output (see A.1.8).
@@ -64,25 +73,18 @@ Ordered by player-visible value:
 
 ### B.1 Algorithmic
 
-1. **`tick()` queue scan is O(n²).** Each while-iteration scans all of `queue_`
-   for a due job, then `remove_if` compacts. With a big clock or wire grid this
-   dominates. → Replace with **bucketed timing**: delays are small bounded
-   integers (0..~64; observer 2, torch ~2, repeater ≤8, button 20, lamp 4).
-   Ring buffer of `due` buckets, or two queues (current / future). Vanilla does
-   the same via per-chunk `LevelTicks` lists.
-2. **`wire_shape()` allocates a `std::string` per wire update** (~30+ byte heap
-   alloc, plus `unordered_map<std::string,…>` probes in `by_shape`/`shape_of`).
-   → Encode the four connection values as a **bitmask** (2 bits × 4 dirs = 1 byte;
-   keep an `up` variant bit if needed → uint16). `by_shape` becomes
-   `unordered_map<uint32_t, array<int32_t,16>>`. Eliminates the hot-path alloc.
-3. **Every table is an `unordered_map<int32_t,…>`.** `kind_of`, `wire.power_of`,
-   `with_power`, `at_power[level]`, every `RedstoneSwitch`, delays, facing,
-   attachment, `solid`, `immovable`, `replaceable` — each lookup is a hash probe,
-   and `state_at`+`kind_of` pairs run ~20–40× per component evaluation.
-   → State ids are dense registry indices (max ~30k). Build **flat vectors**
-   once in `set_states`: `vector<uint8_t> kind`, `vector<int8_t> wire_power`,
-   `vector<int32_t> next_state[…]` per table. ~1 MB total, O(1) array reads.
-   This is the single biggest win.
+1. **`tick()` queue scan is O(n²).** **Resolved in `feat/redstone-upgrade`:** the queue is
+   a ring of 64 buckets keyed by due tick, with a side map for jobs scheduled further
+   ahead; a tick drains its own bucket, so the work is proportional to the jobs whose turn
+   has come instead of every pending job in the world.
+2. **`wire_shape()` allocates a `std::string` per wire update.** Already avoided: the
+   four connection values are encoded as one base-three code and looked up in the fixed
+   `faces[81][16]` table, so the hot path allocates nothing.
+3. **Every table is an `unordered_map<int32_t,…>`.** **Partly resolved in
+   `feat/redstone-upgrade`:** `kind_of`, the wire power and the five block flags (solid,
+   replaceable, immovable, slime, honey) now read flat vectors built once in
+   `set_states`. The remaining switch, facing, attachment and delay tables still use
+   their maps and can be flattened the same way next.
 4. **Chunk residency.** `schedule()` accepts positions in unloaded chunks;
    `state_at` then reads generated terrain and `world_->set` writes overlay for
    chunks nobody has. Vanilla only ticks loaded chunks. → Gate `evaluate` /
