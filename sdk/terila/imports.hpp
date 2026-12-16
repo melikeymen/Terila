@@ -102,6 +102,18 @@ extern "C" {
     std::int32_t terila_world_set_block(std::uint32_t world_handle, std::int32_t dimension,
         std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t state);
 
+    TERILA_IMPORT("terila_items_read")
+    std::int32_t terila_items_read(std::uint32_t items_handle, std::int32_t entity,
+        std::int32_t index, terila::sdk::Pointer out);
+
+    TERILA_IMPORT("terila_items_write")
+    std::int32_t terila_items_write(std::uint32_t items_handle, std::int32_t entity,
+        std::int32_t index, std::int32_t item_id, std::int32_t count);
+
+    TERILA_IMPORT("terila_items_give")
+    std::int32_t terila_items_give(std::uint32_t items_handle, std::int32_t entity,
+        std::int32_t item_id, std::int32_t count);
+
 }
 
 #undef TERILA_IMPORT

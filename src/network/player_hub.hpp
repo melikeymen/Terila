@@ -440,6 +440,36 @@ namespace terila::network {
             }
         }
 
+        using ItemReader = std::function<bool(std::int32_t index, std::int32_t& item_id,
+            std::int32_t& count)>;
+        using ItemWriter = std::function<bool(std::int32_t index, std::int32_t item_id,
+            std::int32_t count)>;
+
+        void set_item_access(std::int32_t entity_id, ItemReader reader, ItemWriter writer)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.item_get = std::move(reader);
+                it->second.item_set = std::move(writer);
+            }
+        }
+
+        bool item_at(std::int32_t entity_id, std::int32_t index, std::int32_t& item_id,
+            std::int32_t& count) const
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.item_get &&
+                it->second.item_get(index, item_id, count);
+        }
+
+        bool set_item(std::int32_t entity_id, std::int32_t index, std::int32_t item_id,
+            std::int32_t count)
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.item_set &&
+                it->second.item_set(index, item_id, count);
+        }
+
         // One plugin edit, applied by a connection standing in that dimension so the overlay,
         // the physics and the saved column all follow. Everyone else in the same dimension is
         // told about the cell, because a block that only one client sees is a ghost block.
@@ -837,12 +867,19 @@ namespace terila::network {
             SpawnSetter set_spawn;
             Teleporter teleport;
             BlockSetter put_block;
+            ItemReader item_get;
+            ItemWriter item_set;
             GuiAccess gui;
             Traveler travel;
             Messenger message;
             ModeSetter set_mode;
             AdvancementSetter set_advancement;
         };
+
+        using ItemReader = std::function<bool(std::int32_t index, std::int32_t& item_id,
+            std::int32_t& count)>;
+        using ItemWriter = std::function<bool(std::int32_t index, std::int32_t item_id,
+            std::int32_t count)>;
 
         // The member list changes only on join and leave, but it is needed on every move
         // packet; rebuilding it from the map each time allocated a vector per packet.

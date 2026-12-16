@@ -169,6 +169,21 @@ namespace terila::server {
             return host.dispatch_packet(id, data, size);
         });
 
+        // Player inventory slots live on the connection that owns the player, so the items
+        // service forwards to the hub the same way the block and kick calls do.
+        host.set_item_access(plugin::ItemAccess{
+            [&hub](std::int32_t entity, std::int32_t index, std::int32_t& item_id,
+                std::int32_t& count) {
+                return hub.item_at(entity, index, item_id, count);
+            },
+            [&hub](std::int32_t entity, std::int32_t index, std::int32_t item_id,
+                std::int32_t count) {
+                return hub.set_item(entity, index, item_id, count);
+            },
+            [&hub](std::int32_t entity, std::int32_t item_id, std::int32_t count) {
+                return hub.give_to(entity, item_id, count, nullptr);
+            } });
+
         // A plugin's edit goes the way a command's does: the connection that holds the world
         // applies it, and every other player in that dimension is told about the cell.
         host.set_world_write([&hub, kind_of](std::int32_t dimension, std::int32_t x,

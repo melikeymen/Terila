@@ -360,6 +360,19 @@ namespace terila::network {
                         }
                         return false;
                     });
+                hub_->set_item_access(entity_id_,
+                    [weak_self](std::int32_t index, std::int32_t& item_id, std::int32_t& count) {
+                        if (const auto connection = weak_self.lock()) {
+                            return connection->plugin_read_item(index, item_id, count);
+                        }
+                        return false;
+                    },
+                    [weak_self](std::int32_t index, std::int32_t item_id, std::int32_t count) {
+                        if (const auto connection = weak_self.lock()) {
+                            return connection->plugin_write_item(index, item_id, count);
+                        }
+                        return false;
+                    });
                 hub_->set_block_setter(entity_id_, [weak_self](std::int32_t x,
                                                  std::int32_t y, std::int32_t z,
                                                  std::int32_t state) {

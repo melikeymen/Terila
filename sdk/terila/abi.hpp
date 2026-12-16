@@ -115,6 +115,17 @@ namespace terila::sdk::abi {
 
     static_assert(sizeof(Position) == 40, "the position crosses the boundary at 40 bytes");
 
+    // One player inventory slot as the items service reports it: the item registry id and
+    // the stack size. Slots 0..8 are the hotbar, 9..35 the main inventory.
+    struct ItemSlot {
+        std::int32_t item_id;
+        std::int32_t count;
+    };
+
+    static_assert(sizeof(ItemSlot) == 8, "an item slot crosses the boundary at 8 bytes");
+
+    inline constexpr std::int32_t kInventorySlots = 36;
+
     // The shape of a plugin's own store. The host owns the file and the plugin only names a
     // key and passes a blob, so these are the only sizes a plugin has to plan its data around.
     inline constexpr std::uint32_t kMaxStorageKey = 64;

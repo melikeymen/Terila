@@ -330,6 +330,12 @@ namespace terila::plugin {
             std::size_t, wasmtime_val_t*, std::size_t);
         wasm_trap_t* world_set_block(void*, wasmtime_caller_t*, const wasmtime_val_t*,
             std::size_t, wasmtime_val_t*, std::size_t);
+        wasm_trap_t* items_read(void*, wasmtime_caller_t*, const wasmtime_val_t*, std::size_t,
+            wasmtime_val_t*, std::size_t);
+        wasm_trap_t* items_write(void*, wasmtime_caller_t*, const wasmtime_val_t*, std::size_t,
+            wasmtime_val_t*, std::size_t);
+        wasm_trap_t* items_give(void*, wasmtime_caller_t*, const wasmtime_val_t*, std::size_t,
+            wasmtime_val_t*, std::size_t);
         wasm_trap_t* packet_watch(void*, wasmtime_caller_t*, const wasmtime_val_t*,
             std::size_t, wasmtime_val_t*, std::size_t);
         wasm_trap_t* packet_cancel(void*, wasmtime_caller_t*, const wasmtime_val_t*,

@@ -33,6 +33,7 @@ namespace terila::plugin {
         PlayerKick& kick_sink();
         WorldSource& world_source();
         WorldWrite& world_write();
+        ItemAccess& item_access();
         GuiOpen& gui_open_sink();
         GuiSet& gui_set_sink();
         GuiClose& gui_close_sink();

@@ -628,6 +628,113 @@ namespace terila::plugin {
             return nullptr;
         }
 
+        // terila_items_read(handle, entity, index, out) -> 8 on success. The record is the
+        // SDK's ItemSlot: the item id and the stack count, both little-endian i32. -1 no such
+        // player or slot, -2 over the budget, -3 no inventory source, -5 a buffer outside the
+        // guest's memory, -6 the service was not opened for this plugin.
+        wasm_trap_t* items_read(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            if (nargs != 4 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kItems)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!item_access().read) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            std::uint8_t* out = guest_buffer(caller, args[3].of.i32,
+                static_cast<std::int32_t>(sizeof(abi::ItemSlot)));
+            if (out == nullptr) {
+                results[0].of.i32 = -5;
+                return nullptr;
+            }
+            std::int32_t item_id = 0;
+            std::int32_t count = 0;
+            if (!item_access().read(args[1].of.i32, args[2].of.i32, item_id, count)) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            put_i32(out, item_id);
+            put_i32(out + 4, count);
+            results[0].of.i32 = static_cast<std::int32_t>(sizeof(abi::ItemSlot));
+            return nullptr;
+        }
+
+        // terila_items_write(handle, entity, index, item_id, count) -> status. A zero count
+        // empties the slot; the connection sends the changed slot to the client. -1 the slot
+        // or stack was refused, -2 over the budget, -3 no inventory sink, -6 no service.
+        wasm_trap_t* items_write(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 5 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kItems)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!item_access().write) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const std::int32_t item_id = args[3].of.i32;
+            const std::int32_t count = args[4].of.i32;
+            if (item_id < 0 || count < 0) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            results[0].of.i32 = item_access().write(args[1].of.i32, args[2].of.i32, item_id,
+                count)
+                ? 0
+                : -1;
+            return nullptr;
+        }
+
+        // terila_items_give(handle, entity, item_id, count) -> status. The stack goes through
+        // the same giver a command uses, so it stacks and reports the slots it touched. -1
+        // refused (bad item, count or no room), -2 over the budget, -3 no giver, -6 no service.
+        wasm_trap_t* items_give(void* env, wasmtime_caller_t* caller,
+            const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
+            std::size_t nresults) {
+            (void)caller;
+            if (nargs != 4 || nresults != 1) return nullptr;
+            auto* call = static_cast<HostCall*>(env);
+            results[0].kind = WASMTIME_I32;
+            if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kItems)) {
+                results[0].of.i32 = kStatusNoService;
+                return nullptr;
+            }
+            if (!call->take()) {
+                results[0].of.i32 = -2;
+                return nullptr;
+            }
+            if (!item_access().give) {
+                results[0].of.i32 = -3;
+                return nullptr;
+            }
+            const std::int32_t item_id = args[2].of.i32;
+            const std::int32_t count = args[3].of.i32;
+            if (item_id <= 0 || count <= 0) {
+                results[0].of.i32 = -1;
+                return nullptr;
+            }
+            results[0].of.i32 = item_access().give(args[1].of.i32, item_id, count) ? 0 : -1;
+            return nullptr;
+        }
+
         // terila_packet_watch(handle, packet_id) -> status. The plugin names one client
         // packet id it wants to see; the host copies each matching packet into the guest's
         // event window and calls terila_packet before the server handles it. -1 a negative

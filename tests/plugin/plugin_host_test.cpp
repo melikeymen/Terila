@@ -132,6 +132,8 @@ namespace {
 TEST(PluginCapability, RejectsNamesTheRegistryDoesNotHave) {
     EXPECT_TRUE(terila::plugin::is_known_capability("world.read"));
     EXPECT_TRUE(terila::plugin::is_known_capability("block.events"));
+    EXPECT_TRUE(terila::plugin::is_known_capability("items.read"));
+    EXPECT_TRUE(terila::plugin::is_known_capability("items.write"));
     EXPECT_FALSE(terila::plugin::is_known_capability("world.write.everything"));
     EXPECT_FALSE(terila::plugin::is_known_capability("*"));
     EXPECT_EQ(terila::plugin::first_unknown_capability({ "log.write", "nope" }), "nope");

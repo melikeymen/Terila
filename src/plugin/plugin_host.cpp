@@ -90,6 +90,10 @@ namespace terila::plugin {
         world_source() = std::move(source);
     }
 
+    void PluginHost::set_item_access(ItemAccess access) {
+        item_access() = std::move(access);
+    }
+
     void PluginHost::set_player_source(PlayerSource source) {
         player_source() = std::move(source);
     }

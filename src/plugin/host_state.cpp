@@ -61,6 +61,13 @@ namespace terila::plugin {
             return sink;
         }
 
+        // The player inventory a plugin reads or changes: only the connection that owns the
+        // slots can answer.
+        ItemAccess& item_access() {
+            static ItemAccess access;
+            return access;
+        }
+
         // And the window a plugin draws for a player: the connection that owns that player
         // shows it and reports every click back through the same path.
         GuiOpen& gui_open_sink() {
