@@ -191,7 +191,7 @@ namespace terila::plugin {
                 open(abi::kItems);
                 if (!define_function(linker, "terila_items_write", 5, &items_write,
                         call.get(), error) ||
-                    !define_function(linker, "terila_items_give", 3, &items_give, call.get(),
+                    !define_function(linker, "terila_items_give", 4, &items_give, call.get(),
                         error)) {
                     return false;
                 }
