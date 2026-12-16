@@ -158,6 +158,12 @@ namespace terila::plugin {
         // player who just arrived; on a leave the record is already gone.
         void dispatch_player_event(std::int32_t entity, bool joined);
 
+        // Offers a block break or placement to the plugins that hold block.events. The handler
+        // gets the player's entity id, the cell and the state that would be removed or placed;
+        // a non-zero answer cancels the edit before the server applies it.
+        bool dispatch_block_event(std::int32_t entity, std::int32_t x, std::int32_t y,
+            std::int32_t z, std::int32_t state, bool placed);
+
         // Calls an exported i32(i32, i32) function on an enabled plugin. Lifecycle hooks and
         // future host calls share this one path.
         bool call(std::string_view id, std::string_view function, std::int32_t first,

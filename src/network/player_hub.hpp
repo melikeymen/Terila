@@ -640,6 +640,22 @@ namespace terila::network {
             if (player_event_hook_) player_event_hook_(entity, joined);
         }
 
+        // A player's block break or place is offered to the plugins before the connection
+        // changes the world. True means a plugin cancelled the edit.
+        using BlockEventHook = std::function<bool(std::int32_t entity, std::int32_t x,
+            std::int32_t y, std::int32_t z, std::int32_t state, bool placed)>;
+
+        void set_block_event_hook(BlockEventHook hook)
+        {
+            block_event_hook_ = std::move(hook);
+        }
+
+        bool dispatch_block_event(std::int32_t entity, std::int32_t x, std::int32_t y,
+            std::int32_t z, std::int32_t state, bool placed) const
+        {
+            return block_event_hook_ && block_event_hook_(entity, x, y, z, state, placed);
+        }
+
         // Every player in the world, self included. A copy: running a command can end a
         // connection and rebuild the stored list.
         std::vector<std::int32_t> members() const { return member_list(); }
@@ -970,6 +986,7 @@ namespace terila::network {
         ChatHook chat_hook_;
         GuiClickHook gui_click_;
         PlayerEventHook player_event_hook_;
+        BlockEventHook block_event_hook_;
         PacketHook packet_hook_;
         std::vector<std::string> plugin_commands_;
         int view_distance_ = 10;

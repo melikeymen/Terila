@@ -131,6 +131,7 @@ namespace {
 
 TEST(PluginCapability, RejectsNamesTheRegistryDoesNotHave) {
     EXPECT_TRUE(terila::plugin::is_known_capability("world.read"));
+    EXPECT_TRUE(terila::plugin::is_known_capability("block.events"));
     EXPECT_FALSE(terila::plugin::is_known_capability("world.write.everything"));
     EXPECT_FALSE(terila::plugin::is_known_capability("*"));
     EXPECT_EQ(terila::plugin::first_unknown_capability({ "log.write", "nope" }), "nope");
@@ -3187,6 +3188,110 @@ TEST(PluginHostRuntime, ACommandAnswerOfZeroLeavesTheLineToTheServer) {
     ASSERT_TRUE(find_plugin("silent") != nullptr && find_plugin("silent")->enabled);
     EXPECT_FALSE(host.dispatch_chat(7, "/greet hello"));
     EXPECT_FALSE(host.dispatch_chat(7, "/quietcmd"));
+}
+
+// A module that declares a block event handler with the five i32 arguments and answers the
+// constant the test chose, so cancellation and pass-through can both be driven.
+namespace {
+
+    std::string module_block_handler(const std::string& event, std::int32_t answer) {
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x02", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f", 9));
+        section(bytes, 3, std::string("\x02\x00\x01", 3));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x03", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 0);
+        exports += export_of(event, 1);
+        section(bytes, 7, exports);
+
+        std::string entry(std::string("\x00", 1));
+        entry += i32_const(0);
+        entry += std::string("\x0b", 1);
+        std::string handler(std::string("\x00", 1));
+        handler += i32_const(answer);
+        handler += std::string("\x0b", 1);
+
+        std::string code(std::string("\x02", 1));
+        for (const std::string* body : { &entry, &handler }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
+} // namespace
+
+TEST(PluginHostRuntime, ABlockBreakReachesThePluginThatHoldsBlockEvents) {
+    TempTree tree;
+    tree.write("packs/guard/plugin.json", manifest_of("guard"));
+    tree.write("packs/guard/permissions.json",
+        request_of("guard", { "block.events" }));
+    tree.write("grants/guard.json", grant_of("guard", { "block.events" }));
+    tree.write_text("packs/guard/plugin.wasm",
+        module_block_handler("terila_block_break", 1));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("guard");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    EXPECT_TRUE(host.dispatch_block_event(9, 1, 2, 3, 42, false));
+    // The module declares no place export, so a placement is left alone.
+    EXPECT_FALSE(host.dispatch_block_event(9, 1, 2, 3, 42, true));
+}
+
+TEST(PluginHostRuntime, AnAllowedBlockEventLeavesTheEditAlone) {
+    TempTree tree;
+    tree.write("packs/nice/plugin.json", manifest_of("nice"));
+    tree.write("packs/nice/permissions.json",
+        request_of("nice", { "block.events" }));
+    tree.write("grants/nice.json", grant_of("nice", { "block.events" }));
+    tree.write_text("packs/nice/plugin.wasm",
+        module_block_handler("terila_block_place", 0));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("nice");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    EXPECT_FALSE(host.dispatch_block_event(9, 1, 2, 3, 42, true));
+}
+
+TEST(PluginHostRuntime, APluginWithoutTheBlockEventGrantIsNeverAsked) {
+    TempTree tree;
+    tree.write("packs/quiet/plugin.json", manifest_of("quiet"));
+    tree.write("packs/quiet/permissions.json",
+        request_of("quiet", { "block.events" }));
+    tree.write("grants/quiet.json", grant_of("quiet", { "log.write" }));
+    tree.write_text("packs/quiet/plugin.wasm",
+        module_block_handler("terila_block_break", 1));
+
+    PluginHost& host = PluginHost::instance();
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("quiet");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    EXPECT_FALSE(host.dispatch_block_event(9, 1, 2, 3, 42, false));
 }
 
 #endif // TERILA_HAVE_WASMTIME
