@@ -86,6 +86,15 @@ TEST(TagCodec, WritesAChatComponentAsAnUnnamedValue) {
         10, 8, 0, 4, 't', 'e', 'x', 't', 0, 5, 'h', 'e', 'l', 'l', 'o', 0 }));
 }
 
+TEST(TagCodec, WritesATruncatedUtf8SequenceWithoutThrowing) {
+    // A string ending in a lead byte with no continuation used to throw
+    // BudgetExceeded out of the writer and crash the caller.
+    const NbtValue value(std::string("abc\xC3", 4));
+    const auto bytes = encode_nbt(value);
+    ASSERT_FALSE(bytes.empty());
+    EXPECT_EQ(bytes.back(), static_cast<std::uint8_t>(0xC3));
+}
+
 TEST(TagCodec, RefusesAListThatMixesTypes) {
     NbtCompound root;
     root["mixed"] = NbtList{ NbtValue(std::int32_t{ 1 }), NbtValue(std::string("x")) };

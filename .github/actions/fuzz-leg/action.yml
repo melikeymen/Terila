@@ -502,6 +502,33 @@ runs:
           fi
         done < <(find "fuzz-artifacts-${{ inputs.leg }}-"* -type f \
           \( -name 'crash-*' -o -name 'oom-*' -o -name 'timeout-*' \) 2>/dev/null)
+
+        # The *.log files tell the same story: libFuzzer prints the crash
+        # trace and a Base64 blob of the reproducer before exiting. Encrypt
+        # any log that captured a crash, then truncate the runner copy at the
+        # first crash marker so the plaintext logs artifact stays safe while
+        # remaining useful for triage.
+        crash_re='==[0-9]+==|ERROR: libFuzzer|Test unit written|SUMMARY: libFuzzer|AddressSanitizer|ThreadSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer|deadly signal|out-of-memory|Base64:'
+        while IFS= read -r log; do
+          grep -qE "$crash_re" "$log" || continue
+          rel="${log#fuzz-artifacts-${{ inputs.leg }}-}"
+          out="encrypted-artifacts/${rel//\//_}.enc"
+          if openssl enc -aes-256-cbc -pbkdf2 -salt \
+               -in "$log" -out "$out" -pass "pass:${FUZZ_ENCRYPT_KEY}"; then
+            echo "encrypted log: $log -> $out"
+            found=1
+          else
+            echo "::warning::log encryption failed for $log"
+            continue
+          fi
+          marker=$(grep -n -m1 -E "$crash_re" "$log" | cut -d: -f1 || true)
+          if [ -n "$marker" ]; then
+            head -n $((marker - 1)) "$log" > "$log.clean" 2>/dev/null || : > "$log.clean"
+            mv "$log.clean" "$log"
+          fi
+          echo "[crash details redacted - the full log ships in the encrypted artifacts]" >> "$log"
+        done < <(find "fuzz-artifacts-${{ inputs.leg }}-"* -name '*.log' -type f 2>/dev/null)
+
         [ "$found" = "1" ] || rmdir encrypted-artifacts 2>/dev/null || true
 
     - name: Upload encrypted crash artifacts
