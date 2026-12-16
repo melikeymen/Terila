@@ -216,6 +216,13 @@ namespace terila::network {
 
     void Connection::break_now(const terila::world::BlockPos& target, std::int32_t sequence) {
         const std::int32_t broken = state_at(target);
+        if (hub_ && hub_->dispatch_block_event(entity_id_, target.x, target.y, target.z, broken,
+                      false)) {
+            // The plugin refused the break, so the client's prediction is answered with the
+            // block that is still there.
+            send_block_change(target, broken, sequence);
+            return;
+        }
         world_.set(target, air_state_, dimension_);
         // Whatever stood on it may now be hanging, so it and the cell above get a tick.
         if (simulates_here()) {
@@ -331,6 +338,13 @@ namespace terila::network {
         // A diode, lever, button or observer is placed facing the way it was clicked and
         // looked at.
         placed = redstone_.placed_state(placed, face, yaw_, pitch_);
+        if (hub_ && hub_->dispatch_block_event(entity_id_, target.x, target.y, target.z, placed,
+                      true)) {
+            // The plugin refused the placement, so the client's predicted block is replaced
+            // with the air that is still there.
+            send_block_change(target, existing, sequence);
+            return;
+        }
         world_.set(target, placed, dimension_);
         // A placed sand is scheduled like any other block that might not stay up, and the
         // water around a placement checks whether it can flow into the new gap.

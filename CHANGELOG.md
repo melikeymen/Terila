@@ -26,6 +26,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Plugins can now watch and cancel block edits: the `block.events` capability calls the
+  plugin's `terila_block_break` or `terila_block_place` export with the player's entity id,
+  the block coordinates and the affected block state before the connection changes the
+  world. A non-zero answer cancels the edit and the client gets the unchanged block back.
+  The server wires the hook through `PlayerHub`, and the SDK documents the two exports.
 - Density `cache` nodes whose input does not read the height now keep one slot per column
   instead of one per block position. The height-dependent depth field shares its offset
   term across every height of a column, and the chunk grid, the ore biome gating and the

@@ -229,6 +229,8 @@ namespace terila::plugin {
         constexpr std::int32_t kMaxTimerTicks = 20 * 60 * 60;
         constexpr const char* kJoinHandler = "terila_join";
         constexpr const char* kLeaveHandler = "terila_leave";
+        constexpr const char* kBlockBreakHandler = "terila_block_break";
+        constexpr const char* kBlockPlaceHandler = "terila_block_place";
         constexpr const char* kGuiClickHandler = "terila_gui_click";
         constexpr std::uint32_t kEventText = abi::kEventAddress;
         constexpr std::size_t kMaxEventText = abi::kMaxEventText;

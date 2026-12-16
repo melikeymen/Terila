@@ -103,4 +103,13 @@ namespace terila::sdk {
     //   extern "C" std::int32_t terila_gui_click(std::int32_t gui, std::int32_t slot,
     //       std::int32_t button);
 
+    // A block a player is about to break or place, granted as block.events. The arguments are
+    // the player's entity id, the block coordinates and the state that would be removed or
+    // placed; answering non-zero cancels the edit before the world changes.
+    //
+    //   extern "C" std::int32_t terila_block_break(std::int32_t entity, std::int32_t x,
+    //       std::int32_t y, std::int32_t z, std::int32_t state);
+    //   extern "C" std::int32_t terila_block_place(std::int32_t entity, std::int32_t x,
+    //       std::int32_t y, std::int32_t z, std::int32_t state);
+
 } // namespace terila::sdk

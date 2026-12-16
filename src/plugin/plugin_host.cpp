@@ -875,6 +875,60 @@ namespace terila::plugin {
 #endif
     }
 
+    bool PluginHost::dispatch_block_event(std::int32_t entity, std::int32_t x, std::int32_t y,
+        std::int32_t z, std::int32_t state, bool placed) {
+#if defined(TERILA_HAVE_WASMTIME)
+        std::vector<std::string> listeners;
+        for (const Plugin& plugin : plugins_) {
+            if (!plugin.enabled) continue;
+            if (std::find(plugin.effective.begin(), plugin.effective.end(),
+                    std::string("block.events")) != plugin.effective.end()) {
+                listeners.push_back(plugin.manifest.id);
+            }
+        }
+
+        const char* handler = placed ? kBlockPlaceHandler : kBlockBreakHandler;
+        for (const std::string& id : listeners) {
+            const auto found = slots().find(id);
+            if (found == slots().end()) continue;
+            Slot& slot = found->second;
+            wasmtime_context_t* context = wasm().store_context(slot.store);
+
+            wasmtime_val_t args[5]{};
+            args[0].kind = WASMTIME_I32;
+            args[0].of.i32 = entity;
+            args[1].kind = WASMTIME_I32;
+            args[1].of.i32 = x;
+            args[2].kind = WASMTIME_I32;
+            args[2].of.i32 = y;
+            args[3].kind = WASMTIME_I32;
+            args[3].of.i32 = z;
+            args[4].kind = WASMTIME_I32;
+            args[4].of.i32 = state;
+
+            set_fuel(context, slot.fuel);
+            std::int32_t result = 0;
+            std::string error;
+            if (!call_function(context, slot.instance, handler, args, 5, result, error)) {
+                // A plugin without the export leaves the edit alone; a trap counts, as it
+                // does for any other host call into the plugin.
+                if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(id, slot.traps);
+                continue;
+            }
+            if (result != 0) return true;
+        }
+        return false;
+#else
+        (void)entity;
+        (void)x;
+        (void)y;
+        (void)z;
+        (void)state;
+        (void)placed;
+        return false;
+#endif
+    }
+
     void PluginHost::dispatch_gui_click(std::int32_t entity, std::int32_t window,
         std::int32_t slot, std::int32_t button) {
 #if defined(TERILA_HAVE_WASMTIME)

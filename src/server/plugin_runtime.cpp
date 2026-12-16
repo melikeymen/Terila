@@ -122,6 +122,13 @@ namespace terila::server {
             host.dispatch_player_event(entity, joined);
         });
 
+        // A block a player is about to break or place reaches the plugins that asked for
+        // block.events before the connection touches the world; a non-zero answer cancels it.
+        hub.set_block_event_hook([&host](std::int32_t entity, std::int32_t x, std::int32_t y,
+                                      std::int32_t z, std::int32_t state, bool placed) {
+            return host.dispatch_block_event(entity, x, y, z, state, placed);
+        });
+
         // A plugin reads what a player standing in that cell sees: the generated block with
         // the edits the server holds on top of it. A dimension, a height or an x/z past the
         // world's edge answers nothing, so a read outside the world is a refusal.
