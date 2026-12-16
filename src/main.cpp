@@ -945,7 +945,8 @@ int main() {
                  "minecraft:redstone_wall_torch", "minecraft:lever", "minecraft:repeater",
                  "minecraft:comparator", "minecraft:redstone_lamp",
                  "minecraft:redstone_block", "minecraft:piston", "minecraft:sticky_piston",
-                 "minecraft:piston_head", "minecraft:observer" }) {
+                 "minecraft:piston_head", "minecraft:observer", "minecraft:note_block",
+                 "minecraft:daylight_detector" }) {
             collect(name);
         }
 
@@ -1014,6 +1015,9 @@ int main() {
         states.observer_powered = terila::world::build_switch(
             variants("minecraft:observer"), "powered");
         states.observer_facing = terila::world::build_facing(variants("minecraft:observer"));
+        states.notes = terila::world::build_notes(variants("minecraft:note_block"));
+        states.daylight = terila::world::build_daylight(
+            variants("minecraft:daylight_detector"));
         states.redstone_block = resolve_block_id("minecraft:redstone_block").value_or(-1);
 
         // A plate reads the bodies that stand on it: a plain one is on or off, a weighted
@@ -1242,6 +1246,18 @@ int main() {
             terila::world::BlockWorld::chunk_key(pos.x >> 4, pos.z >> 4));
         });
 
+    // A note block plays to every player standing in the overworld, centred on the block.
+    redstone.set_sound_sink([&players](const terila::world::BlockPos& pos,
+        const std::string& sound, float pitch) {
+        for (const auto& player : players) {
+            const auto conn = player.lock();
+            if (conn && conn->simulates_here()) {
+                conn->send_sound(sound, pos.x + 0.5, pos.y + 0.5, pos.z + 0.5, 3.0f,
+                    pitch);
+            }
+        }
+        });
+
     // One registry for the whole server: connections register themselves when
     // they join, which is what lets players see each other and the status
     // response report a real online count.
@@ -1417,6 +1433,7 @@ int main() {
             for (const auto& position : player_positions) {
                 bodies.push_back({ position.x, position.y, position.z });
             }
+            redstone.set_time_of_day(clock->time_of_day);
             redstone.tick(bodies);
             if (!falling_dirty_chunks.empty()) {
                 ++falling_dirty_ticks;

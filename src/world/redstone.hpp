@@ -14,6 +14,9 @@
 // of it, up to the game's twelve, and a slime or honey block on that run drags the blocks it
 // holds along. A sticky one pulls the same group back. An observer is a source that watches
 // the cell it faces and answers a change there with a two tick pulse out of its back.
+// A note block answers power rising with its instrument's sound and a click cycles its note,
+// a daylight detector reads the sky and the day cycle every twenty ticks, and the tick queue
+// is a ring of due-tick buckets so one tick only looks at the jobs whose turn has come.
 
 #include "world/block_world.hpp"
 
@@ -468,6 +471,88 @@ namespace terila::world {
         return out;
     }
 
+    // Note blocks: their powered switch, the note each state carries, the state a click
+    // moves to and the instrument name the state records.
+    struct RedstoneNotes {
+        RedstoneSwitch powered;
+        std::unordered_map<std::int32_t, int> note;
+        std::unordered_map<std::int32_t, std::int32_t> next;
+        std::unordered_map<std::int32_t, std::string> instrument;
+    };
+
+    inline RedstoneNotes build_notes(const std::vector<RedstoneVariant>& variants) {
+        RedstoneNotes out;
+        out.powered = build_switch(variants, "powered");
+        std::unordered_map<std::string, std::array<std::int32_t, 25>> grouped;
+        std::unordered_map<std::int32_t, std::string> keys;
+        for (const auto& variant : variants) {
+            const auto note = variant.properties.find("note");
+            if (note == variant.properties.end()) {
+                continue;
+            }
+            int value = 0;
+            try {
+                value = std::stoi(note->second);
+            }
+            catch (...) {
+                continue;
+            }
+            if (value < 0 || value >= 25) {
+                continue;
+            }
+            out.note[variant.id] = value;
+            if (const auto instrument = variant.properties.find("instrument");
+                instrument != variant.properties.end()) {
+                out.instrument[variant.id] = instrument->second;
+            }
+            const std::string key = key_without(variant, "note");
+            keys[variant.id] = key;
+            grouped[key][static_cast<std::size_t>(value)] = variant.id;
+        }
+        for (const auto& [state, key] : keys) {
+            const int next_note = (out.note[state] + 1) % 25;
+            out.next[state] = grouped[key][static_cast<std::size_t>(next_note)];
+        }
+        return out;
+    }
+
+    // The sound name the game gives an instrument. Mob heads imitate their mob, a custom
+    // head falls back to the UI click, and every other instrument is a block note sound.
+    inline std::string note_sound_name(const std::string& instrument) {
+        if (instrument == "custom_head") {
+            return "minecraft:ui.button.click";
+        }
+        if (instrument == "zombie" || instrument == "skeleton" || instrument == "creeper" ||
+            instrument == "wither_skeleton" || instrument == "piglin") {
+            return "minecraft:block.note_block.imitate." + instrument;
+        }
+        if (instrument == "dragon") {
+            return "minecraft:block.note_block.imitate.ender_dragon";
+        }
+        return "minecraft:block.note_block." +
+            (instrument.empty() ? std::string("harp") : instrument);
+    }
+
+    // Two octaves counted from note twelve at the middle, one semitone a step.
+    inline float note_pitch(int note) noexcept {
+        const int clamped = note < 0 ? 0 : (note > 24 ? 24 : note);
+        return static_cast<float>(std::pow(2.0, static_cast<double>(clamped - 12) / 12.0));
+    }
+
+    // A daylight detector owns a level 0..15 and an inverted flag. The level table pairs
+    // both flags with every level, and the switch flips the flag.
+    struct RedstoneDaylight {
+        RedstoneSwitch inverted;
+        RedstonePlateLevels levels;
+    };
+
+    inline RedstoneDaylight build_daylight(const std::vector<RedstoneVariant>& variants) {
+        RedstoneDaylight out;
+        out.inverted = build_switch(variants, "inverted");
+        out.levels = build_plate_levels(variants);
+        return out;
+    }
+
     // A piston body's states, its head states and the pairs between them. The head a piston
     // writes is the long form of its own facing and kind, so a blocked head's short form is
     // never placed by this code.
@@ -566,6 +651,8 @@ namespace terila::world {
         RedstonePlateLevels weighted_plate;
         // The load a weighted plate caps at: fifteen for gold, a hundred and fifty for iron.
         std::unordered_map<std::int32_t, int> plate_max;
+        RedstoneNotes notes;
+        RedstoneDaylight daylight;
         RedstoneModes comparator_mode;
         RedstoneDelays repeater_delays;
         std::unordered_map<std::int32_t, int> repeater_facing;
@@ -651,9 +738,11 @@ namespace terila::world {
         static constexpr int kPistonLimit = 12;
         static constexpr int kPlateHold = 20;
         static constexpr int kWeightedPlateHold = 10;
+        static constexpr int kDaylightPeriod = 20;
 
         using StateAt = std::function<std::int32_t(const BlockPos&)>;
         using ChangeSink = std::function<void(const BlockPos&, std::int32_t)>;
+        using SoundSink = std::function<void(const BlockPos&, const std::string&, float)>;
 
         void set_world(BlockWorld* world, std::int32_t air_state, std::int32_t min_y,
             std::int32_t max_y) {
@@ -671,8 +760,14 @@ namespace terila::world {
         const RedstoneStates& states() const noexcept { return states_; }
         void set_state_at(StateAt state_at) { state_at_ = std::move(state_at); }
         void set_change_sink(ChangeSink sink) { sink_ = std::move(sink); }
+        void set_sound_sink(SoundSink sink) { sound_sink_ = std::move(sink); }
+        // The time of day a daylight detector reads, in the clock's own 0..23999 frame.
+        void set_time_of_day(std::int64_t ticks) {
+            time_of_day_ = ((ticks % 24000) + 24000) % 24000;
+        }
+        std::int64_t time_of_day() const noexcept { return time_of_day_; }
 
-        std::size_t pending() const noexcept { return queue_.size(); }
+        std::size_t pending() const noexcept { return pending_count_; }
 
         // The state a freshly placed component takes. A diode points away from the
         // player, a lever or button hangs on the face it was clicked on, and anything the
@@ -818,6 +913,23 @@ namespace terila::world {
                 }
                 return write_block(pos, next);
             }
+            case Kind::NoteBlock: {
+                const auto it = states_.notes.next.find(state);
+                if (it == states_.notes.next.end()) {
+                    return true;
+                }
+                if (write_block(pos, it->second)) {
+                    play_note(pos, it->second);
+                }
+                return true;
+            }
+            case Kind::DaylightDetector: {
+                const bool inverted = states_.daylight.inverted.is_on(state);
+                const std::int32_t next = inverted
+                    ? states_.daylight.inverted.turned_off(state)
+                    : states_.daylight.inverted.turned_on(state);
+                return next < 0 ? false : write_block(pos, next);
+            }
             default:
                 return false;
             }
@@ -825,14 +937,22 @@ namespace terila::world {
 
         // Every component the queue still holds is given its turn, and anything a change
         // wakes up with no delay is handled in the same tick; that is what makes wire look
-        // instant while a repeater and a torch keep their own tick counts.
+        // instant while a repeater and a torch keep their own tick counts. The queue is a
+        // ring of buckets by due tick, so a tick only looks at the bucket it owns instead of
+        // walking every pending job in the world.
         void tick(const std::vector<EntityPos>& entities = {}) {
             ++now_;
+            ticking_ = true;
             press_plates(entities);
+            drain_far_jobs();
+            if (now_ % kDaylightPeriod == 0) {
+                update_daylights();
+            }
             std::size_t steps = 0;
             while (steps++ < kMaxStepsPerTick) {
+                std::vector<Job>& bucket = buckets_[static_cast<std::size_t>(now_) & kBucketMask];
                 bool due = false;
-                for (const auto& job : queue_) {
+                for (const auto& job : bucket) {
                     if (job.due <= now_) {
                         due = true;
                         break;
@@ -843,20 +963,25 @@ namespace terila::world {
                 }
 
                 std::vector<Job> batch;
-                batch.reserve(queue_.size());
-                for (auto& job : queue_) {
+                std::vector<Job> keep;
+                for (const auto& job : bucket) {
                     if (job.due <= now_) {
-                        queued_.erase(key_of(job.pos));
                         batch.push_back(job);
                     }
+                    else {
+                        keep.push_back(job);
+                    }
                 }
-                queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
-                    [this](const Job& job) { return job.due <= now_; }), queue_.end());
-
+                bucket.swap(keep);
+                pending_count_ -= batch.size();
+                for (const auto& job : batch) {
+                    queued_.erase(key_of(job.pos));
+                }
                 for (const auto& job : batch) {
                     evaluate(job.pos);
                 }
             }
+            ticking_ = false;
         }
 
     private:
@@ -877,7 +1002,9 @@ namespace terila::world {
             Observer,
             RedstoneBlock,
             Plate,
-            WeightedPlate
+            WeightedPlate,
+            NoteBlock,
+            DaylightDetector
         };
 
         struct Job {
@@ -913,22 +1040,46 @@ namespace terila::world {
             return world_ == nullptr ? generated : world_->get(pos, generated);
         }
 
+        static constexpr std::uint8_t kFlagSolid = 1u;
+        static constexpr std::uint8_t kFlagReplaceable = 2u;
+        static constexpr std::uint8_t kFlagImmovable = 4u;
+        static constexpr std::uint8_t kFlagSlime = 8u;
+        static constexpr std::uint8_t kFlagHoney = 16u;
+
         // kind_of answers the same question for every cell a wire or a torch touches, and
         // it used to cost up to twelve hash probes per call. The tables are fixed once the
-        // states arrive, so the answer is flattened into one map at that point; the insert
-        // order below is kind_of's own check order, so the first match still wins.
+        // states arrive, so every state property the hot paths ask for is flattened into a
+        // vector indexed by state id at that point. The insert order below is kind_of's own
+        // check order, so the first match still wins.
         void rebuild_kind_lookup() {
-            kind_lut_.clear();
-            const auto absorb = [this](const RedstoneSwitch& table, Kind kind) {
+            std::vector<std::pair<std::int32_t, std::uint8_t>> kinds;
+            std::int32_t max_id = 0;
+            const auto mark = [&](std::int32_t id, Kind kind) {
+                if (id < 0) {
+                    return;
+                }
+                kinds.emplace_back(id, static_cast<std::uint8_t>(kind));
+                if (id > max_id) {
+                    max_id = id;
+                }
+            };
+            const auto touch_set = [&](const std::unordered_set<std::int32_t>& set) {
+                for (const auto id : set) {
+                    if (id > max_id) {
+                        max_id = id;
+                    }
+                }
+            };
+            const auto absorb = [&](const RedstoneSwitch& table, Kind kind) {
                 for (const auto& [state, next] : table.on) {
-                    kind_lut_.try_emplace(state, kind);
+                    mark(state, kind);
                 }
                 for (const auto& [state, next] : table.off) {
-                    kind_lut_.try_emplace(state, kind);
+                    mark(state, kind);
                 }
             };
             for (const auto& [state, level] : states_.wire.power) {
-                kind_lut_.try_emplace(state, Kind::Wire);
+                mark(state, Kind::Wire);
             }
             absorb(states_.torch, Kind::Torch);
             absorb(states_.wall_torch, Kind::WallTorch);
@@ -941,24 +1092,81 @@ namespace terila::world {
             absorb(states_.trapdoor, Kind::Trapdoor);
             absorb(states_.gate, Kind::Gate);
             for (const auto state : states_.pistons.body) {
-                kind_lut_.try_emplace(state, Kind::Piston);
+                mark(state, Kind::Piston);
             }
             absorb(states_.observer_powered, Kind::Observer);
             if (states_.redstone_block >= 0) {
-                kind_lut_.try_emplace(states_.redstone_block, Kind::RedstoneBlock);
+                mark(states_.redstone_block, Kind::RedstoneBlock);
             }
             absorb(states_.plate, Kind::Plate);
             for (const auto& [state, level] : states_.weighted_plate.power) {
-                kind_lut_.try_emplace(state, Kind::WeightedPlate);
+                mark(state, Kind::WeightedPlate);
             }
+            absorb(states_.notes.powered, Kind::NoteBlock);
+            absorb(states_.daylight.inverted, Kind::DaylightDetector);
+            for (const auto& [state, level] : states_.daylight.levels.power) {
+                mark(state, Kind::DaylightDetector);
+            }
+            touch_set(states_.solid);
+            touch_set(states_.replaceable);
+            touch_set(states_.immovable);
+            touch_set(states_.slime);
+            touch_set(states_.honey);
+
+            kind_lut_.assign(static_cast<std::size_t>(max_id) + 1, 0);
+            for (const auto& [id, kind] : kinds) {
+                auto& slot = kind_lut_[static_cast<std::size_t>(id)];
+                if (slot == 0) {
+                    slot = kind;
+                }
+            }
+            wire_power_lut_.assign(static_cast<std::size_t>(max_id) + 1, -1);
+            for (const auto& [state, level] : states_.wire.power) {
+                if (state >= 0) {
+                    wire_power_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(level);
+                }
+            }
+            flags_lut_.assign(static_cast<std::size_t>(max_id) + 1, 0);
+            const auto flag_set = [&](const std::unordered_set<std::int32_t>& set,
+                std::uint8_t bit) {
+                for (const auto id : set) {
+                    if (id >= 0) {
+                        flags_lut_[static_cast<std::size_t>(id)] |= bit;
+                    }
+                }
+            };
+            flag_set(states_.solid, kFlagSolid);
+            flag_set(states_.replaceable, kFlagReplaceable);
+            flag_set(states_.immovable, kFlagImmovable);
+            flag_set(states_.slime, kFlagSlime);
+            flag_set(states_.honey, kFlagHoney);
         }
 
         Kind kind_of(std::int32_t state) const {
-            if (state < 0) {
+            if (state < 0 || static_cast<std::size_t>(state) >= kind_lut_.size()) {
                 return Kind::None;
             }
-            const auto it = kind_lut_.find(state);
-            return it == kind_lut_.end() ? Kind::None : it->second;
+            return static_cast<Kind>(kind_lut_[static_cast<std::size_t>(state)]);
+        }
+
+        std::uint8_t flags_of(std::int32_t state) const {
+            if (state < 0 || static_cast<std::size_t>(state) >= flags_lut_.size()) {
+                return 0;
+            }
+            return flags_lut_[static_cast<std::size_t>(state)];
+        }
+
+        bool has_flag(std::int32_t state, std::uint8_t bit) const {
+            return (flags_of(state) & bit) != 0;
+        }
+
+        int wire_power_of(std::int32_t state) const {
+            if (state < 0 || static_cast<std::size_t>(state) >= wire_power_lut_.size()) {
+                return 0;
+            }
+            const int level = wire_power_lut_[static_cast<std::size_t>(state)];
+            return level < 0 ? 0 : level;
         }
 
         int button_hold(std::int32_t state) const {
@@ -1010,7 +1218,7 @@ namespace terila::world {
             const std::int32_t state = state_at(src);
             switch (kind_of(state)) {
             case Kind::Wire:
-                return states_.wire.power_of(state);
+                return wire_power_of(state);
             case Kind::Torch:
                 return states_.torch.is_on(state) ? 15 : 0;
             case Kind::WallTorch:
@@ -1035,6 +1243,8 @@ namespace terila::world {
                 return states_.plate.is_on(state) ? 15 : 0;
             case Kind::WeightedPlate:
                 return states_.weighted_plate.power_of(state);
+            case Kind::DaylightDetector:
+                return states_.daylight.levels.power_of(state);
             default:
                 return 0;
             }
@@ -1122,7 +1332,7 @@ namespace terila::world {
                 if (signal > best) {
                     best = signal;
                 }
-                if (states_.solid.count(state_at(side)) != 0) {
+                if (has_flag(state_at(side), kFlagSolid)) {
                     const int carried = strong_power_at(side);
                     if (carried > best) {
                         best = carried;
@@ -1138,7 +1348,7 @@ namespace terila::world {
             const std::int32_t state = state_at(pos);
             switch (kind_of(state)) {
             case Kind::Wire:
-                return states_.wire.power_of(state);
+                return wire_power_of(state);
             case Kind::Torch:
             case Kind::WallTorch:
             case Kind::Lever:
@@ -1149,6 +1359,7 @@ namespace terila::world {
             case Kind::RedstoneBlock:
             case Kind::Plate:
             case Kind::WeightedPlate:
+            case Kind::DaylightDetector:
                 return source_signal(pos, toward);
             default:
                 return strong_power_at(pos);
@@ -1201,7 +1412,40 @@ namespace terila::world {
             if (!queued_.insert(key_of(pos)).second) {
                 return;
             }
-            queue_.push_back(Job{ pos, now_ + delay });
+            const std::int64_t due = now_ + (delay < 0 ? 0 : delay);
+            // A no-delay job queued between ticks belongs to the next tick's bucket, not
+            // the bucket of the tick that has already run.
+            std::int64_t slot = due;
+            if (due <= now_ && !ticking_) {
+                slot = now_ + 1;
+            }
+            if (slot - now_ >= static_cast<std::int64_t>(kBucketCount)) {
+                far_jobs_[due].push_back(Job{ pos, due });
+            }
+            else {
+                buckets_[static_cast<std::size_t>(slot) & kBucketMask].push_back(Job{ pos, due });
+            }
+            ++pending_count_;
+        }
+
+        // A job scheduled further ahead than the ring holds waits in a side map until its
+        // tick has a bucket of its own.
+        void drain_far_jobs() {
+            if (far_jobs_.empty()) {
+                return;
+            }
+            for (auto it = far_jobs_.begin(); it != far_jobs_.end();) {
+                if (it->first <= now_) {
+                    auto& bucket = buckets_[static_cast<std::size_t>(it->first) & kBucketMask];
+                    for (const auto& job : it->second) {
+                        bucket.push_back(job);
+                    }
+                    it = far_jobs_.erase(it);
+                }
+                else {
+                    ++it;
+                }
+            }
         }
 
         static std::int32_t lookup_placement(
@@ -1234,25 +1478,28 @@ namespace terila::world {
         }
 
         bool is_replaceable(std::int32_t state) const {
-            return state == air_state_ || states_.replaceable.count(state) != 0;
+            return state == air_state_ || has_flag(state, kFlagReplaceable);
         }
 
         bool blocked_push(std::int32_t state) const {
             return states_.pistons.body.count(state) != 0 ||
-                states_.pistons.is_head(state) || states_.immovable.count(state) != 0;
+                states_.pistons.is_head(state) || has_flag(state, kFlagImmovable);
         }
 
         bool sticky_block(std::int32_t state) const {
-            return states_.slime.count(state) != 0 || states_.honey.count(state) != 0;
+            const std::uint8_t flags = flags_of(state);
+            return (flags & (kFlagSlime | kFlagHoney)) != 0;
         }
 
         // Slime grips its own kind and the plain blocks next to it, and honey does the
         // same, but a slime block lets go of a honey block and the other way around.
         bool sticks(std::int32_t held, std::int32_t other) const {
-            const bool held_slime = states_.slime.count(held) != 0;
-            const bool held_honey = states_.honey.count(held) != 0;
-            const bool other_slime = states_.slime.count(other) != 0;
-            const bool other_honey = states_.honey.count(other) != 0;
+            const std::uint8_t held_flags = flags_of(held);
+            const std::uint8_t other_flags = flags_of(other);
+            const bool held_slime = (held_flags & kFlagSlime) != 0;
+            const bool held_honey = (held_flags & kFlagHoney) != 0;
+            const bool other_slime = (other_flags & kFlagSlime) != 0;
+            const bool other_honey = (other_flags & kFlagHoney) != 0;
             if ((held_slime && other_honey) || (held_honey && other_slime)) {
                 return false;
             }
@@ -1562,6 +1809,100 @@ namespace terila::world {
             write_block(pos, plate_pressed(state, 0));
         }
 
+        // A note block plays its instrument at the pitch its note selects. The sound sink
+        // owns the packet; the simulation only names the sound and the pitch.
+        void play_note(const BlockPos& pos, std::int32_t state) {
+            if (!sound_sink_) {
+                return;
+            }
+            std::string instrument = "harp";
+            if (const auto it = states_.notes.instrument.find(state);
+                it != states_.notes.instrument.end()) {
+                instrument = it->second;
+            }
+            int note = 0;
+            if (const auto it = states_.notes.note.find(state); it != states_.notes.note.end()) {
+                note = it->second;
+            }
+            sound_sink_(pos, note_sound_name(instrument), note_pitch(note));
+        }
+
+        // A note block answers power rising with its note; it never plays when the power
+        // leaves it. A click cycles the note and plays it right away.
+        void step_note(const BlockPos& pos, std::int32_t state) {
+            const bool powered = states_.notes.powered.is_on(state);
+            const bool want = weak_power_at(pos) > 0;
+            if (want == powered) {
+                return;
+            }
+            const std::int32_t next = want ? states_.notes.powered.turned_on(state)
+                : states_.notes.powered.turned_off(state);
+            if (next >= 0 && write_block(pos, next) && want) {
+                play_note(pos, next);
+            }
+        }
+
+        // A daylight detector reads the sky directly above it: a solid block anywhere on
+        // that column hides the sun, otherwise the day cycle decides the level.
+        bool sky_visible(const BlockPos& pos) const {
+            for (std::int32_t y = pos.y + 1; y <= max_y_; ++y) {
+                if (has_flag(state_at(BlockPos{ pos.x, y, pos.z }), kFlagSolid)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Fifteen at noon, zero at midnight, following the sun's height through the day.
+        // The inverted flag mirrors the level, which is the detector's night mode.
+        int daylight_signal(const BlockPos& pos, std::int32_t state) const {
+            int brightness = 0;
+            if (sky_visible(pos)) {
+                constexpr double kTwoPi = 6.28318530717958647692;
+                const double angle = kTwoPi *
+                    static_cast<double>(time_of_day_ - 6000) / 24000.0;
+                const double raw = 15.0 * std::cos(angle);
+                brightness = std::clamp(static_cast<int>(std::llround(raw)), 0, 15);
+            }
+            if (states_.daylight.inverted.is_on(state)) {
+                brightness = 15 - brightness;
+            }
+            return brightness;
+        }
+
+        void step_daylight(const BlockPos& pos, std::int32_t state) {
+            const int current = states_.daylight.levels.power_of(state);
+            const int target = daylight_signal(pos, state);
+            if (target == current) {
+                return;
+            }
+            const std::int32_t next = states_.daylight.levels.with_power(state, target);
+            if (next >= 0) {
+                write_block(pos, next);
+            }
+        }
+
+        // Every detector that has been seen gets a fresh reading every twenty ticks, the
+        // same period the game's detector block entity uses.
+        void update_daylights() {
+            if (daylight_seen_.empty()) {
+                return;
+            }
+            std::vector<BlockPos> cells;
+            cells.reserve(daylight_seen_.size());
+            for (const auto& [key, pos] : daylight_seen_) {
+                cells.push_back(pos);
+            }
+            for (const auto& cell : cells) {
+                const std::int32_t state = state_at(cell);
+                if (kind_of(state) != Kind::DaylightDetector) {
+                    daylight_seen_.erase(key_of(cell));
+                    continue;
+                }
+                step_daylight(cell, state);
+            }
+        }
+
         void evaluate(const BlockPos& pos) {
             if (!inside(pos)) {
                 return;
@@ -1573,7 +1914,13 @@ namespace terila::world {
                 changed_at_.erase(heard);
             }
             switch (kind_of(state)) {
-            case Kind::Wire: step_wire(pos, state); break;
+            case Kind::Wire:
+                step_wire(pos, state); break;
+            case Kind::NoteBlock: step_note(pos, state); break;
+            case Kind::DaylightDetector:
+                daylight_seen_.try_emplace(key_of(pos), pos);
+                step_daylight(pos, state);
+                break;
             case Kind::Torch:
             case Kind::WallTorch: step_torch(pos, state, changed_at); break;
             case Kind::Button: step_button(pos, state); break;
@@ -1605,7 +1952,7 @@ namespace terila::world {
                 const BlockPos side = neighbour(pos, dir);
                 const std::int32_t beside = state_at(side);
                 if (kind_of(beside) == Kind::Wire) {
-                    const int carried = states_.wire.power_of(beside) - 1;
+                    const int carried = wire_power_of(beside) - 1;
                     if (carried > target) {
                         target = carried;
                     }
@@ -1618,7 +1965,7 @@ namespace terila::world {
                 // Dust beside a strongly powered solid block takes that block's strength,
                 // as it does from the block it stands on. A block that only has dust
                 // running into it never carries power this way.
-                if (states_.solid.count(beside) != 0) {
+                if (has_flag(beside, kFlagSolid)) {
                     const int carried = strong_power_at(side);
                     if (carried > target) {
                         target = carried;
@@ -1655,6 +2002,7 @@ namespace terila::world {
             case Kind::RedstoneBlock:
             case Kind::Plate:
             case Kind::WeightedPlate:
+            case Kind::DaylightDetector:
                 return true;
             default:
                 return false;
@@ -1689,14 +2037,14 @@ namespace terila::world {
         // shape key: none, a side connection or a climb up the block beside it.
         int wire_shape(const BlockPos& pos) const {
             const BlockPos overhead{ pos.x, pos.y + 1, pos.z };
-            const bool can_rise = states_.solid.count(state_at(overhead)) == 0;
+            const bool can_rise = !has_flag(state_at(overhead), kFlagSolid);
             const auto value = [&](int dir) -> int {
                 const BlockPos side = neighbour(pos, dir);
                 const std::int32_t state = state_at(side);
                 if (wire_joins(dir, state)) {
                     return 1;
                 }
-                const bool full = states_.solid.count(state) != 0;
+                const bool full = has_flag(state, kFlagSolid);
                 if (can_rise && full) {
                     const BlockPos above{ side.x, side.y + 1, side.z };
                     return kind_of(state_at(above)) == Kind::Wire ? 2 : 0;
@@ -1967,6 +2315,9 @@ namespace terila::world {
             return true;
         }
 
+        static constexpr std::size_t kBucketCount = 64;
+        static constexpr std::size_t kBucketMask = kBucketCount - 1;
+
         BlockWorld* world_ = nullptr;
         std::int32_t air_state_ = 0;
         std::int32_t min_y_ = -64;
@@ -1974,7 +2325,10 @@ namespace terila::world {
         RedstoneStates states_;
         StateAt state_at_;
         ChangeSink sink_;
-        std::vector<Job> queue_;
+        SoundSink sound_sink_;
+        std::array<std::vector<Job>, kBucketCount> buckets_;
+        std::unordered_map<std::int64_t, std::vector<Job>> far_jobs_;
+        std::size_t pending_count_ = 0;
         std::unordered_set<std::uint64_t> queued_;
         std::unordered_map<std::uint64_t, std::int64_t> changed_at_;
         std::unordered_map<std::uint64_t, std::int64_t> torch_timer_;
@@ -1983,14 +2337,19 @@ namespace terila::world {
         std::unordered_map<std::uint64_t, std::int64_t> lamp_timer_;
         std::unordered_map<std::uint64_t, std::int32_t> observer_seen_;
         std::unordered_map<std::uint64_t, int> watched_facing_;
+        std::unordered_map<std::uint64_t, BlockPos> daylight_seen_;
         std::unordered_map<std::uint64_t, BlockPos> plate_held_;
         std::unordered_map<std::uint64_t, int> plate_load_;
         std::unordered_map<std::uint64_t, std::int64_t> plate_until_;
         std::unordered_map<std::uint64_t, std::int64_t> pulse_until_;
         std::int64_t now_ = 0;
+        std::int64_t time_of_day_ = 6000;
+        bool ticking_ = false;
         mutable int probe_depth_ = 0;
-        // state id -> component kind, flattened from states_ once per set_states call.
-        std::unordered_map<std::int32_t, Kind> kind_lut_;
+        // State id tables flattened once per set_states call, so a lookup is one array read.
+        std::vector<std::uint8_t> kind_lut_;
+        std::vector<std::int8_t> wire_power_lut_;
+        std::vector<std::uint8_t> flags_lut_;
     };
 
 } // namespace terila::world

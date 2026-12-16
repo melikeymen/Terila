@@ -19,6 +19,21 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Redstone runs a larger and cheaper simulation. The tick queue is a ring of buckets keyed
+  by due tick instead of a linear scan of every pending job, and the hottest state lookups
+  - the component kind, the wire power and the solid, replaceable, immovable, slime and
+  honey flags - are flat vectors built once when the state tables arrive instead of hash
+  probes per affected cell. Jobs queued between ticks land in the next tick's bucket, so a
+  component placed before the first tick is still evaluated on that tick.
+- Note blocks are redstone components: a signal rising on one plays its instrument at the
+  pitch its note selects, and a click cycles the note and plays it at once. The sound goes
+  out through the connection's named-sound packet with the record source to every player in
+  the overworld, and the instrument and note tables come from the registry states.
+- Daylight detectors join the simulation: every twenty ticks, and whenever the block is
+  used to flip its inverted flag, the detector reads the sky above its column and the day
+  cycle, writes the level 0..15 into its power property, and drives dust, repeaters and
+  lamps like any other source. A solid block overhead hides the sun, and the server hands
+  its clock's time of day to the simulation each tick.
 - Tests for two serverbound play readers that had none: `read_use_item` must carry the hand,
   the sequence and both angles, and a packet that stops inside the angles is rejected;
   `read_player_command` must answer the action after the entity, and a packet with no action

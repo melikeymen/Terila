@@ -173,6 +173,10 @@ namespace terila::network {
         // The block simulation moved a block in the shared overlay: tell this client when it
         // already holds the column, and save a column it touched once per cascade.
         void send_world_block(const terila::world::BlockPos& pos, std::int32_t state);
+        // A named sound at a point in the world, sent through the packet the client resolves
+        // by name; the redstone simulation uses it for note blocks.
+        void send_sound(const std::string& name, double x, double y, double z, float volume,
+            float pitch);
         // The weather as it stands, for a client that just joined.
         void send_weather();
         // Applies a weather change and tells everybody, the caller included.

@@ -49,6 +49,9 @@ namespace {
     constexpr std::int32_t kPlateOn = 1501;
     constexpr std::int32_t kLightPlateBase = 1520; // power 0..15, gold, cap fifteen
     constexpr std::int32_t kHeavyPlateBase = 1560; // power 0..15, iron, cap a hundred and fifty
+    constexpr std::int32_t kNoteBase = 1600;       // note and powered
+    constexpr std::int32_t kNoteBassBase = 1700;   // note and powered, bass instrument
+    constexpr std::int32_t kDaylightBase = 1800;   // inverted and power
 
     world::RedstoneVariant variant(std::int32_t id,
         std::initializer_list<std::pair<std::string, std::string>> properties) {
@@ -277,6 +280,47 @@ namespace {
         return out;
     }
 
+    std::int32_t note_id(bool powered, int note) {
+        return kNoteBase + note * 2 + (powered ? 0 : 1);
+    }
+
+    std::int32_t note_bass_id(bool powered, int note) {
+        return kNoteBassBase + note * 2 + (powered ? 0 : 1);
+    }
+
+    std::vector<world::RedstoneVariant> note_variants() {
+        std::vector<world::RedstoneVariant> out;
+        for (int note = 0; note < 25; ++note) {
+            for (int powered = 1; powered >= 0; --powered) {
+                out.push_back(variant(note_id(powered != 0, note), {
+                    { "instrument", "harp" },
+                    { "note", std::to_string(note) },
+                    { "powered", powered != 0 ? "true" : "false" } }));
+                out.push_back(variant(note_bass_id(powered != 0, note), {
+                    { "instrument", "bass" },
+                    { "note", std::to_string(note) },
+                    { "powered", powered != 0 ? "true" : "false" } }));
+            }
+        }
+        return out;
+    }
+
+    std::int32_t daylight_id(bool inverted, int power) {
+        return kDaylightBase + (inverted ? 16 : 0) + power;
+    }
+
+    std::vector<world::RedstoneVariant> daylight_variants() {
+        std::vector<world::RedstoneVariant> out;
+        for (int inverted = 1; inverted >= 0; --inverted) {
+            for (int power = 0; power < 16; ++power) {
+                out.push_back(variant(daylight_id(inverted != 0, power), {
+                    { "inverted", inverted != 0 ? "true" : "false" },
+                    { "power", std::to_string(power) } }));
+            }
+        }
+        return out;
+    }
+
     world::RedstoneStates build_states() {
         world::RedstoneStates states;
         states.wire = world::build_wire_states(wire_variants());
@@ -337,6 +381,10 @@ namespace {
         const auto observers = observer_variants();
         states.observer_powered = world::build_switch(observers, "powered");
         states.observer_facing = world::build_facing(observers);
+        const auto notes = note_variants();
+        states.notes = world::build_notes(notes);
+        const auto daylight = daylight_variants();
+        states.daylight = world::build_daylight(daylight);
 
         states.plate = world::build_switch(plate_variants(), "powered");
         std::vector<world::RedstoneVariant> light_plate;
@@ -376,6 +424,12 @@ namespace {
         world::Redstone redstone;
         std::vector<std::pair<world::BlockPos, std::int32_t>> changes;
         std::vector<world::EntityPos> entities;
+        struct Note {
+            world::BlockPos pos;
+            std::string sound;
+            float pitch = 0.0f;
+        };
+        std::vector<Note> notes;
         std::int32_t floor_y = -1;
 
         Sim() {
@@ -386,6 +440,10 @@ namespace {
                 });
             redstone.set_change_sink([this](const world::BlockPos& pos, std::int32_t state) {
                 changes.push_back({ pos, state });
+                });
+            redstone.set_sound_sink([this](const world::BlockPos& pos,
+                const std::string& sound, float pitch) {
+                notes.push_back(Note{ pos, sound, pitch });
                 });
         }
 
@@ -1127,4 +1185,122 @@ TEST(RedstoneTest, DustIntoABlockDoesNotPowerTheDustBesideIt) {
     sim.settle();
     EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
     EXPECT_EQ(sim.at(3, 0, 0), Sim::wire(0));
+}
+
+TEST(RedstoneTest, ANoteBlockPlaysWhenPoweredAndCyclesOnAClick) {
+    Sim sim;
+    sim.set(0, 0, 0, note_id(false, 0));
+    sim.set(1, 0, 0, kLeverOff);
+    sim.changed(1, 0, 0);
+    sim.settle();
+    EXPECT_TRUE(sim.notes.empty());
+
+    EXPECT_TRUE(sim.use(1, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), note_id(true, 0));
+    ASSERT_EQ(sim.notes.size(), 1u);
+    EXPECT_EQ(sim.notes[0].sound, "minecraft:block.note_block.harp");
+    EXPECT_NEAR(sim.notes[0].pitch, 0.5f, 0.0001f);
+
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    ASSERT_EQ(sim.notes.size(), 2u);
+    EXPECT_EQ(sim.at(0, 0, 0), note_id(true, 1));
+    EXPECT_NEAR(sim.notes[1].pitch, 0.529732f, 0.0001f);
+
+    EXPECT_TRUE(sim.use(1, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), note_id(false, 1));
+    EXPECT_EQ(sim.notes.size(), 2u);
+}
+
+TEST(RedstoneTest, ANoteBlockKeepsItsInstrument) {
+    Sim sim;
+    sim.set(0, 0, 0, note_bass_id(false, 12));
+    sim.set(1, 0, 0, kLeverOff);
+    sim.changed(1, 0, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(1, 0, 0));
+    sim.settle();
+    ASSERT_EQ(sim.notes.size(), 1u);
+    EXPECT_EQ(sim.notes[0].sound, "minecraft:block.note_block.bass");
+    EXPECT_NEAR(sim.notes[0].pitch, 1.0f, 0.0001f);
+    EXPECT_EQ(sim.at(0, 0, 0), note_bass_id(true, 12));
+}
+
+TEST(RedstoneTest, ADaylightDetectorFollowsTheSun) {
+    Sim sim;
+    sim.set(0, 0, 0, daylight_id(false, 0));
+    sim.changed(0, 0, 0);
+    sim.redstone.set_time_of_day(6000);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), daylight_id(false, 15));
+
+    sim.redstone.set_time_of_day(18000);
+    sim.ticks(20);
+    EXPECT_EQ(sim.at(0, 0, 0), daylight_id(false, 0));
+
+    sim.redstone.set_time_of_day(12000);
+    sim.ticks(20);
+    EXPECT_EQ(sim.at(0, 0, 0), daylight_id(false, 0));
+}
+
+TEST(RedstoneTest, ADaylightDetectorInvertsAndPowersItsNeighbours) {
+    Sim sim;
+    sim.set(0, 0, 0, daylight_id(false, 0));
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.redstone.set_time_of_day(18000);
+    sim.ticks(20);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    sim.ticks(20);
+    EXPECT_EQ(sim.at(0, 0, 0), daylight_id(true, 15));
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    // At noon the inverted detector reads zero, until a solid block overhead hides
+    // the sky and the night mode gives its full signal instead.
+    sim.redstone.set_time_of_day(6000);
+    sim.ticks(20);
+    EXPECT_EQ(sim.at(0, 0, 0), daylight_id(true, 0));
+    sim.settle();
+
+    sim.set(0, 3, 0, kStone);
+    sim.changed(0, 3, 0);
+    sim.ticks(20);
+    EXPECT_EQ(sim.at(0, 0, 0), daylight_id(true, 15));
+}
+
+TEST(RedstoneTest, ADaylightDetectorDrivesDustAndARepeater) {
+    Sim dust;
+    // The detector sits east of the dust, so the dust draws its east side.
+    dust.set(1, 0, 0, daylight_id(false, 0));
+    dust.set(0, 0, 0, Sim::wire(0));
+    dust.changed(1, 0, 0);
+    dust.redstone.set_time_of_day(6000);
+    dust.settle();
+    EXPECT_EQ(dust.at(1, 0, 0), daylight_id(false, 15));
+    EXPECT_EQ(dust.at(0, 0, 0), kWireEastBase + 15);
+
+    Sim diode;
+    // A repeater facing west reads the cell east of it, where the detector stands.
+    diode.set(0, 0, 0, daylight_id(false, 0));
+    diode.set(-1, 0, 0, repeater_id(1, false, false));
+    diode.changed(0, 0, 0);
+    diode.changed(-1, 0, 0);
+    diode.redstone.set_time_of_day(6000);
+    diode.settle();
+    EXPECT_EQ(diode.at(-1, 0, 0), repeater_id(1, true, false));
+}
+
+TEST(RedstoneTest, AComponentPlacedBeforeTheFirstTickIsSeenOnThatTick) {
+    Sim sim;
+    sim.set(0, 0, 0, kLeverOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
 }
