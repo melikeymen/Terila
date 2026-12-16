@@ -19,6 +19,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Redstone torches burn out. Eight power flips inside sixty ticks send the torch dark for
+  the game's longer wait of a hundred and sixty ticks; a signal released during that wait
+  no longer relights it, and when the wait ends the torch lights again as soon as the
+  signal is gone. Floor and wall torches share the same count, so a fast clock stops on
+  its own instead of clicking forever.
 - Redstone runs a larger and cheaper simulation. The tick queue is a ring of buckets keyed
   by due tick instead of a linear scan of every pending job, and the hottest state lookups
   - the component kind, the wire power and the solid, replaceable, immovable, slime and

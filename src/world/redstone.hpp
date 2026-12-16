@@ -732,6 +732,9 @@ namespace terila::world {
         // A torch answers a signal change two game ticks after the change, which is the
         // delay the game gives the tick it schedules from the neighbour update.
         static constexpr int kTorchDelay = 2;
+        static constexpr int kTorchToggleWindow = 60;
+        static constexpr int kTorchMaxToggles = 8;
+        static constexpr int kTorchBurnoutDelay = 160;
         static constexpr int kButtonTicks = 20;
         static constexpr int kLampDelay = 4;
         static constexpr int kObserverPulse = 2;
@@ -2066,21 +2069,52 @@ namespace terila::world {
         }
 
         void step_torch(const BlockPos& pos, std::int32_t state, std::int64_t changed_at) {
-            const bool lit = kind_of(state) == Kind::Torch
-                ? states_.torch.is_on(state) : states_.wall_torch.is_on(state);
+            const bool floor = kind_of(state) == Kind::Torch;
+            const bool lit = floor ? states_.torch.is_on(state) : states_.wall_torch.is_on(state);
             const auto attachment = states_.attachment.find(state);
             const int dir = attachment == states_.attachment.end() ? kDirDown
                 : attachment->second;
             const bool should = strong_power_at(neighbour(pos, dir)) == 0;
+            const auto key = key_of(pos);
             if (should == lit) {
-                torch_timer_.erase(key_of(pos));
+                torch_timer_.erase(key);
                 return;
             }
 
-            const auto timer = torch_timer_.find(key_of(pos));
+            const auto state_for = [&](bool on) -> std::int32_t {
+                if (floor) {
+                    return on ? states_.torch.turned_on(state)
+                        : states_.torch.turned_off(state);
+                }
+                return on ? states_.wall_torch.turned_on(state)
+                    : states_.wall_torch.turned_off(state);
+            };
+
+            // A torch that flipped too often in a minute stays dark for its own longer
+            // wait and then lights again as soon as the signal is gone.
+            if (!lit && should) {
+                const auto burned = torch_burnout_.find(key);
+                if (burned != torch_burnout_.end()) {
+                    if (now_ < burned->second) {
+                        torch_timer_.erase(key);
+                        schedule(pos, static_cast<int>(burned->second - now_));
+                        return;
+                    }
+                    torch_burnout_.erase(burned);
+                    torch_toggles_.erase(key);
+                    torch_timer_.erase(key);
+                    const std::int32_t restored = state_for(true);
+                    if (restored >= 0) {
+                        write_block(pos, restored);
+                    }
+                    return;
+                }
+            }
+
+            const auto timer = torch_timer_.find(key);
             if (timer == torch_timer_.end()) {
                 const std::int64_t due = changed_at + kTorchDelay;
-                torch_timer_[key_of(pos)] = due;
+                torch_timer_[key] = due;
                 schedule(pos, static_cast<int>(std::max<std::int64_t>(0, due - now_)));
                 return;
             }
@@ -2090,10 +2124,20 @@ namespace terila::world {
             }
 
             torch_timer_.erase(timer);
-            const std::int32_t next = kind_of(state) == Kind::Torch
-                ? (should ? states_.torch.turned_on(state) : states_.torch.turned_off(state))
-                : (should ? states_.wall_torch.turned_on(state)
-                    : states_.wall_torch.turned_off(state));
+            const std::int32_t next = state_for(should);
+            if (next < 0) {
+                return;
+            }
+            if (lit && !should) {
+                auto& toggles = torch_toggles_[key];
+                while (!toggles.empty() && now_ - toggles.front() > kTorchToggleWindow) {
+                    toggles.erase(toggles.begin());
+                }
+                toggles.push_back(now_);
+                if (static_cast<int>(toggles.size()) >= kTorchMaxToggles) {
+                    torch_burnout_[key] = now_ + kTorchBurnoutDelay;
+                }
+            }
             write_block(pos, next);
         }
 
@@ -2332,6 +2376,8 @@ namespace terila::world {
         std::unordered_set<std::uint64_t> queued_;
         std::unordered_map<std::uint64_t, std::int64_t> changed_at_;
         std::unordered_map<std::uint64_t, std::int64_t> torch_timer_;
+        std::unordered_map<std::uint64_t, std::vector<std::int64_t>> torch_toggles_;
+        std::unordered_map<std::uint64_t, std::int64_t> torch_burnout_;
         std::unordered_map<std::uint64_t, std::int64_t> button_timer_;
         std::unordered_map<std::uint64_t, PendingPower> pending_;
         std::unordered_map<std::uint64_t, std::int64_t> lamp_timer_;

@@ -602,6 +602,38 @@ TEST(RedstoneTest, ATorchInvertsTheBlockItRestsOn) {
     EXPECT_EQ(sim.at(1, 1, 0), kLampOn);
 }
 
+TEST(RedstoneTest, ATorchBurnsOutAfterEightFastTogglesAndRelightsLater) {
+    Sim sim;
+    sim.set(0, 0, 0, kStone);
+    sim.set(0, 1, 0, kTorchOn);
+    sim.set(1, 0, 0, kWallLeverEastOff);
+    sim.changed(1, 0, 0);
+    sim.settle();
+    ASSERT_EQ(sim.at(0, 1, 0), kTorchOn);
+
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        EXPECT_TRUE(sim.use(1, 0, 0));
+        sim.ticks(2);
+        EXPECT_EQ(sim.at(0, 1, 0), kTorchOff);
+        if (cycle < 7) {
+            EXPECT_TRUE(sim.use(1, 0, 0));
+            sim.ticks(2);
+            EXPECT_EQ(sim.at(0, 1, 0), kTorchOn);
+        }
+    }
+
+    // The eighth flip burns the torch out: releasing the lever no longer relights it
+    // until the longer burnout wait passes.
+    EXPECT_TRUE(sim.use(1, 0, 0));
+    sim.ticks(2);
+    EXPECT_EQ(sim.at(0, 1, 0), kTorchOff);
+    sim.ticks(157);
+    EXPECT_EQ(sim.at(0, 1, 0), kTorchOff);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 1, 0), kTorchOn);
+    EXPECT_EQ(sim.redstone.pending(), 0u);
+}
+
 TEST(RedstoneTest, ATorchBehindARepeaterKeepsTheGamesTwoTicks) {
     Sim sim;
     // A repeater drives the block the torch rests on, so the torch hears the change in
