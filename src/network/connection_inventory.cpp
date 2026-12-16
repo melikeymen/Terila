@@ -67,6 +67,32 @@ namespace terila::network {
         inventory_[static_cast<std::size_t>(index)] = InvSlot{ item_id, count };
     }
 
+    bool Connection::plugin_read_item(std::int32_t index, std::int32_t& item_id,
+        std::int32_t& count) const {
+        if (index < 0 || index >= kInventorySlots) {
+            return false;
+        }
+        const auto& entry = inventory_[static_cast<std::size_t>(index)];
+        item_id = entry.item_id;
+        count = entry.count;
+        return true;
+    }
+
+    bool Connection::plugin_write_item(std::int32_t index, std::int32_t item_id,
+        std::int32_t count) {
+        if (index < 0 || index >= kInventorySlots || item_id < 0 || count < 0 ||
+            count > kMaxStackSize) {
+            return false;
+        }
+        if (item_id == 0 || count == 0) {
+            item_id = 0;
+            count = 0;
+        }
+        inventory_[static_cast<std::size_t>(index)] = InvSlot{ item_id, count };
+        send_inventory_slot(kFirstInventorySlot + index);
+        return true;
+    }
+
     // Collected drops merge into a matching stack first, then take the first free slot.
     // The held item is refreshed when the touched slot is the selected hotbar one.
     bool Connection::add_to_inventory(std::int32_t item_id, std::int32_t count,

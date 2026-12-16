@@ -26,6 +26,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Plugins can read and change player inventories through the new `items` service:
+  `items.read` opens `Items::read`, which copies one slot's item id and count into an
+  `abi::ItemSlot`, while `items.write` adds `Items::write` and `Items::give`. Slots 0..8 are
+  the hotbar and 9..35 the main inventory; a write validates the stack and sends the changed
+  slot to the client, and giving goes through the same path `/give` uses. The server wires
+  the service to the connection that owns each player's inventory.
 - Plugins can now watch and cancel block edits: the `block.events` capability calls the
   plugin's `terila_block_break` or `terila_block_place` export with the player's entity id,
   the block coordinates and the affected block state before the connection changes the

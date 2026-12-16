@@ -180,6 +180,22 @@ namespace terila::plugin {
                     return false;
                 }
             }
+            if (holds("items.read")) {
+                open(abi::kItems);
+                if (!define_function(linker, "terila_items_read", 4, &items_read, call.get(),
+                        error)) {
+                    return false;
+                }
+            }
+            if (holds("items.write")) {
+                open(abi::kItems);
+                if (!define_function(linker, "terila_items_write", 5, &items_write,
+                        call.get(), error) ||
+                    !define_function(linker, "terila_items_give", 3, &items_give, call.get(),
+                        error)) {
+                    return false;
+                }
+            }
             if (holds("storage.kv")) {
                 // The store is the plugin's own file, named by the id the host already trusts;
                 // the handle is what a call must name before any key is touched.

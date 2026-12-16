@@ -342,6 +342,42 @@ namespace terila::sdk {
         Service service_;
     };
 
+    // A player inventory: slots 0..8 are the hotbar, 9..35 the main inventory. Reading needs
+    // items.read, writing and giving need items.write.
+    class Items {
+    public:
+        static constexpr std::int32_t kSlots = abi::kInventorySlots;
+
+        constexpr Items() = default;
+        explicit constexpr Items(std::uint32_t handle) noexcept : service_{ handle } {}
+
+        [[nodiscard]] Status read(std::int32_t entity, std::int32_t index,
+            abi::ItemSlot& out) const {
+            if (!service_) return Status::skipped();
+            out = abi::ItemSlot{};
+            const std::int32_t status = terila_items_read(service_.handle, entity, index,
+                reinterpret_cast<Pointer>(&out));
+            return Status{ status == static_cast<std::int32_t>(sizeof out) ? 0 : status };
+        }
+
+        [[nodiscard]] Status write(std::int32_t entity, std::int32_t index,
+            std::int32_t item_id, std::int32_t count) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_items_write(service_.handle, entity, index, item_id, count) };
+        }
+
+        [[nodiscard]] Status give(std::int32_t entity, std::int32_t item_id,
+            std::int32_t count) const {
+            if (!service_) return Status::skipped();
+            return Status{ terila_items_give(service_.handle, entity, item_id, count) };
+        }
+
+        [[nodiscard]] constexpr Service service() const noexcept { return service_; }
+
+    private:
+        Service service_;
+    };
+
     // The host truncates the name to 31 bytes, so this is a view into the record and never
     // allocates.
     inline std::string_view player_name(const abi::PlayerView& view) noexcept {

@@ -90,4 +90,14 @@ namespace terila::plugin {
     using WorldWrite = std::function<bool(std::int32_t dimension, std::int32_t x,
         std::int32_t y, std::int32_t z, std::uint32_t state)>;
 
+    // The server's answer about a player inventory: the connection that owns the slots
+    // reads one, writes one and hands out a stack. A missing callback answers "unavailable".
+    struct ItemAccess {
+        std::function<bool(std::int32_t entity, std::int32_t index, std::int32_t& item_id,
+            std::int32_t& count)> read;
+        std::function<bool(std::int32_t entity, std::int32_t index, std::int32_t item_id,
+            std::int32_t count)> write;
+        std::function<bool(std::int32_t entity, std::int32_t item_id, std::int32_t count)> give;
+    };
+
 } // namespace terila::plugin

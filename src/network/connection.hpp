@@ -524,6 +524,11 @@ namespace terila::network {
             const terila::item::ComponentsPtr& components = nullptr);
         void send_inventory_slot(std::int32_t slot);
         void set_inventory_slot(std::int32_t slot, std::int32_t item_id, std::int32_t count);
+        // The plugin items service reads and writes inventory indices 0..35, the same slots
+        // the player window carries from 9 upward.
+        bool plugin_read_item(std::int32_t index, std::int32_t& item_id,
+            std::int32_t& count) const;
+        bool plugin_write_item(std::int32_t index, std::int32_t item_id, std::int32_t count);
 
         // --- connection_menu.cpp: crafting table and furnace windows --------------
         struct MenuSlot {
