@@ -26,6 +26,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Density `cache` nodes whose input does not read the height now keep one slot per column
+  instead of one per block position. The height-dependent depth field shares its offset
+  term across every height of a column, and the chunk grid, the ore biome gating and the
+  section biome grid all read the same column at many heights. The column slot pool grew
+  from 256 to 1024 entries so a whole chunk margin fits without evicting its own columns.
+  On the test machine the release `worldgen_bench` medians of `--chunks 8 --rounds 3
+  --seed 1337` went from about 24.6 ms/chunk to about 22.8 ms/chunk (the machine is
+  noisy), and the grid, ores and sections stage logs dropped in the same runs.
 - The chunk build got the first modules of the worldgen redesign plan: `ChunkBuilder` in
   `worldgen/pipeline/chunk_builder.hpp` owns the flat block array and the bounds check every
   writer uses, and the per-column fill walk moved out of the generator into

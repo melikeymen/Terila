@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -171,6 +172,9 @@ namespace terila::world::worldgen {
         int cache_index = -1;
         // Index into the per-chunk interpolation lattices, for `minecraft:interpolated`.
         int interp_index = -1;
+        // Set for a `cache` node whose input does not read the height: its answer depends on
+        // the column only, so one slot per column serves every height of it.
+        mutable bool column_wise = false;
 
         std::shared_ptr<const BlendedNoise> blended;
     };
@@ -202,7 +206,7 @@ namespace terila::world::worldgen {
             bool valid = false;
         };
 
-        static constexpr std::size_t kColumnSlots = 256;
+        static constexpr std::size_t kColumnSlots = 1024;
         std::array<ColumnSlot, kColumnSlots> columns{};
         // Identifies the world the evaluation belongs to: two generators on one thread must
         // not read each other's columns.
@@ -343,6 +347,40 @@ namespace terila::world::worldgen {
                 return 0.0;
             }
             return eval(*node, x, y, z, context);
+        }
+
+        // Marks the `cache` nodes that only read the column. Call once after the router has
+        // resolved its roots and before any sample runs; the flag is read-only afterwards.
+        void prepare_column_caches(const std::vector<DfPtr>& roots) const {
+            std::vector<const DfNode*> stack;
+            std::unordered_set<const DfNode*> seen;
+            const auto push = [&](const DfPtr& child) {
+                if (child) {
+                    stack.push_back(child.get());
+                }
+            };
+            for (const DfPtr& root : roots) {
+                push(root);
+            }
+            while (!stack.empty()) {
+                const DfNode* node = stack.back();
+                stack.pop_back();
+                if (!seen.insert(node).second) {
+                    continue;
+                }
+                if (node->kind == DfKind::Cache) {
+                    node->column_wise = column_only(node->a, 0);
+                }
+                push(node->a);
+                push(node->b);
+                push(node->c);
+                for (const DfPtr& child : node->children) {
+                    push(child);
+                }
+                for (const SplinePoint& point : node->points) {
+                    push(point.value);
+                }
+            }
         }
 
     private:
@@ -719,6 +757,22 @@ namespace terila::world::worldgen {
                     : node.noise->sample(z * 0.25, x * 0.25, 0.0) * 4.0;
             case DfKind::BlendDensity:
             case DfKind::Cache: {
+                if (node.kind == DfKind::Cache && node.column_wise) {
+                    EvalContext::ColumnSlot& slot = context.columns[column_slot_of(node, x, z,
+                        context)];
+                    if (slot.valid && slot.node == &node && slot.world == context.world &&
+                        slot.x == x && slot.z == z) {
+                        return slot.value;
+                    }
+                    const double value = eval_of(node.a, x, y, z, context);
+                    slot.node = &node;
+                    slot.world = context.world;
+                    slot.x = x;
+                    slot.z = z;
+                    slot.value = value;
+                    slot.valid = true;
+                    return value;
+                }
                 if (node.kind == DfKind::BlendDensity || node.cache_index < 0 ||
                     context.slots == nullptr ||
                     context.slots->size() <= static_cast<std::size_t>(node.cache_index)) {
@@ -797,6 +851,88 @@ namespace terila::world::worldgen {
         double eval_of(const DfPtr& node, double x, double y, double z,
             EvalContext& context) const {
             return node ? eval(*node, x, y, z, context) : 0.0;
+        }
+
+        // Whether evaluating this subtree can ever read the height argument. The answer is
+        // conservative: anything the walk does not account for counts as height-dependent.
+        bool column_only(const DfPtr& node, int depth) const {
+            if (!node) {
+                return true;
+            }
+            if (depth > 64) {
+                return false;
+            }
+            const auto child = [&](const DfPtr& value) {
+                return column_only(value, depth + 1);
+            };
+            switch (node->kind) {
+            case DfKind::Constant:
+            case DfKind::Zero:
+            case DfKind::BlendAlpha:
+            case DfKind::BlendOffset:
+            case DfKind::Beardifier:
+            case DfKind::ShiftA:
+            case DfKind::ShiftB:
+                return true;
+            case DfKind::Y:
+            case DfKind::Shift:
+            case DfKind::Interpolated:
+            case DfKind::FindTopSurface:
+            case DfKind::OldBlendedNoise:
+            case DfKind::DistanceToPoint:
+                return false;
+            case DfKind::Gradient:
+                return node->axis != 1;
+            case DfKind::Noise:
+                return node->y_scale == 0.0 && is_shift_like(node->a) &&
+                    is_shift_like(node->b);
+            case DfKind::Add:
+            case DfKind::Mul:
+            case DfKind::Min:
+            case DfKind::Max:
+            case DfKind::Sub:
+            case DfKind::Div:
+                return child(node->a) && child(node->b);
+            case DfKind::Negate:
+            case DfKind::Abs:
+            case DfKind::Square:
+            case DfKind::Cube:
+            case DfKind::HalfNegative:
+            case DfKind::QuarterNegative:
+            case DfKind::Squeeze:
+            case DfKind::Clamp:
+            case DfKind::BlendDensity:
+            case DfKind::Cache:
+                return child(node->a);
+            case DfKind::RangeChoice:
+                return child(node->a) && child(node->b) && child(node->c);
+            case DfKind::IntervalSelect:
+                if (!child(node->a)) {
+                    return false;
+                }
+                for (const DfPtr& value : node->children) {
+                    if (!child(value)) {
+                        return false;
+                    }
+                }
+                return true;
+            case DfKind::Lerp:
+                return child(node->a) && child(node->b) && child(node->c);
+            case DfKind::Spline:
+                if (!child(node->a)) {
+                    return false;
+                }
+                for (const SplinePoint& point : node->points) {
+                    if (!child(point.value)) {
+                        return false;
+                    }
+                }
+                return true;
+            case DfKind::Slice:
+                return node->axis == 1 || child(node->a);
+            default:
+                return false;
+            }
         }
 
         // The shift channels of the game ignore the height, which is what lets a noise node
