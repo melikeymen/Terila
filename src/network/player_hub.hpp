@@ -876,11 +876,6 @@ namespace terila::network {
             AdvancementSetter set_advancement;
         };
 
-        using ItemReader = std::function<bool(std::int32_t index, std::int32_t& item_id,
-            std::int32_t& count)>;
-        using ItemWriter = std::function<bool(std::int32_t index, std::int32_t item_id,
-            std::int32_t count)>;
-
         // The member list changes only on join and leave, but it is needed on every move
         // packet; rebuilding it from the map each time allocated a vector per packet.
         const std::vector<std::int32_t>& member_list() const

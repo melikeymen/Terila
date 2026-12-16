@@ -3278,7 +3278,7 @@ TEST(PluginHostRuntime, APluginWithoutTheBlockEventGrantIsNeverAsked) {
     TempTree tree;
     tree.write("packs/quiet/plugin.json", manifest_of("quiet"));
     tree.write("packs/quiet/permissions.json",
-        request_of("quiet", { "block.events" }));
+        request_of("quiet", { "block.events", "log.write" }));
     tree.write("grants/quiet.json", grant_of("quiet", { "log.write" }));
     tree.write_text("packs/quiet/plugin.wasm",
         module_block_handler("terila_block_break", 1));
@@ -3294,6 +3294,164 @@ TEST(PluginHostRuntime, APluginWithoutTheBlockEventGrantIsNeverAsked) {
     ASSERT_TRUE(plugin->enabled) << plugin->status;
 
     EXPECT_FALSE(host.dispatch_block_event(9, 1, 2, 3, 42, false));
+}
+
+// A module that drives all three items calls through the handle the host handed out and leaves
+// the read record in its own memory so the test can inspect both fields.
+namespace {
+
+    std::string module_items() {
+        constexpr std::int32_t kOut = 64;
+
+        std::string bytes("\0asm\1\0\0\0", 8);
+        section(bytes, 1, std::string("\x04", 1) +
+            std::string("\x60\x01\x7f\x01\x7f", 5) +
+            std::string("\x60\x02\x7f\x7f\x01\x7f", 6) +
+            std::string("\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", 8) +
+            std::string("\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f", 9));
+
+        std::string imports(std::string("\x03", 1));
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(17));  // "terila_items_read"
+        imports += "terila_items_read";
+        imports += std::string("\x00\x02", 2);
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(18));  // "terila_items_write"
+        imports += "terila_items_write";
+        imports += std::string("\x00\x03", 2);
+        imports += std::string("\x06terila", 7);
+        imports.push_back(static_cast<char>(17));  // "terila_items_give"
+        imports += "terila_items_give";
+        imports += std::string("\x00\x02", 2);
+        section(bytes, 2, imports);
+
+        section(bytes, 3, std::string("\x06\x00\x01\x01\x01\x01\x01", 7));
+        section(bytes, 5, std::string("\x01\x00\x01", 3));
+
+        std::string exports(std::string("\x07", 1));
+        exports += memory_export();
+        exports += export_of("terila_main", 3);
+        exports += export_of("read", 4);
+        exports += export_of("write", 5);
+        exports += export_of("give", 6);
+        exports += export_of("value", 7);
+        exports += export_of("value2", 8);
+        section(bytes, 7, exports);
+
+        const auto handle = [] {
+            std::string body = i32_const(kFirstHandle);
+            body += std::string("\x28\x02\x00", 3);
+            return body;
+        };
+        std::string entry(std::string("\x00", 1));
+        entry += std::string("\x41\x00\x0b", 3);
+
+        std::string read(std::string("\x00", 1));
+        read += handle();
+        read += i32_const(9);
+        read += i32_const(3);
+        read += i32_const(kOut);
+        read += std::string("\x10\x00\x0b", 3);
+
+        std::string write(std::string("\x00", 1));
+        write += handle();
+        write += i32_const(9);
+        write += i32_const(3);
+        write += i32_const(99);
+        write += i32_const(5);
+        write += std::string("\x10\x01\x0b", 3);
+
+        std::string give(std::string("\x00", 1));
+        give += handle();
+        give += i32_const(9);
+        give += i32_const(42);
+        give += i32_const(2);
+        give += std::string("\x10\x02\x0b", 3);
+
+        std::string value(std::string("\x00", 1));
+        value += i32_const(kOut);
+        value += std::string("\x28\x02\x00\x0b", 4);
+        std::string value2(std::string("\x00", 1));
+        value2 += i32_const(kOut + 4);
+        value2 += std::string("\x28\x02\x00\x0b", 4);
+
+        std::string code(std::string("\x06", 1));
+        for (const std::string* body : { &entry, &read, &write, &give, &value, &value2 }) {
+            code.push_back(static_cast<char>(body->size()));
+            code += *body;
+        }
+        section(bytes, 10, code);
+        return bytes;
+    }
+
+} // namespace
+
+TEST(PluginHostRuntime, AnItemsCallReachesTheServerAndReadsTheSlotBack) {
+    TempTree tree;
+    tree.write("packs/bag/plugin.json", manifest_of("bag"));
+    tree.write("packs/bag/permissions.json",
+        request_of("bag", { "items.read", "items.write" }));
+    tree.write("grants/bag.json", grant_of("bag", { "items.read", "items.write" }));
+    tree.write_text("packs/bag/plugin.wasm", module_items());
+
+    std::int32_t read_entity = -1;
+    std::int32_t read_index = -1;
+    std::int32_t write_entity = -1;
+    std::int32_t write_item = -1;
+    std::int32_t give_entity = -1;
+    std::int32_t give_item = -1;
+    PluginHost& host = PluginHost::instance();
+    host.set_item_access(terila::plugin::ItemAccess{
+        [&read_entity, &read_index](std::int32_t entity, std::int32_t index,
+            std::int32_t& item_id, std::int32_t& count) {
+            read_entity = entity;
+            read_index = index;
+            item_id = 42;
+            count = 7;
+            return true;
+        },
+        [&write_entity, &write_item](std::int32_t entity, std::int32_t,
+            std::int32_t item_id, std::int32_t count) {
+            write_entity = entity;
+            write_item = item_id * 100 + count;
+            return true;
+        },
+        [&give_entity, &give_item](std::int32_t entity, std::int32_t item_id,
+            std::int32_t count) {
+            give_entity = entity;
+            give_item = item_id * 100 + count;
+            return true;
+        } });
+    host.load_all(tree.root() / "packs", tree.root() / "grants");
+    if (!host.has_runtime()) {
+        GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
+    }
+
+    const Plugin* plugin = find_plugin("bag");
+    ASSERT_NE(plugin, nullptr);
+    ASSERT_TRUE(plugin->enabled) << plugin->status;
+
+    std::int32_t result = -1;
+    std::string error;
+    ASSERT_TRUE(host.call("bag", "read", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 8);
+    EXPECT_EQ(read_entity, 9);
+    EXPECT_EQ(read_index, 3);
+    ASSERT_TRUE(host.call("bag", "value", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 42);
+    ASSERT_TRUE(host.call("bag", "value2", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 7);
+
+    ASSERT_TRUE(host.call("bag", "write", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+    EXPECT_EQ(write_entity, 9);
+    EXPECT_EQ(write_item, 9905);
+
+    ASSERT_TRUE(host.call("bag", "give", 0, 0, result, error)) << error;
+    EXPECT_EQ(result, 0);
+    EXPECT_EQ(give_entity, 9);
+    EXPECT_EQ(give_item, 4202);
+    host.unload_all();
 }
 
 #endif // TERILA_HAVE_WASMTIME
