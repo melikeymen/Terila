@@ -130,6 +130,19 @@ namespace terila::world::worldgen {
                         "read, the dimension keeps its plain sea", preset);
                 }
             }
+            std::vector<DfPtr> roots;
+            roots.reserve(router_.size() + 8);
+            for (const auto& [name, function] : router_) {
+                roots.push_back(function);
+            }
+            roots.push_back(final_density_);
+            for (const DfPtr* function : { &aquifer_functions_.barrier,
+                &aquifer_functions_.floodedness, &aquifer_functions_.spread,
+                &aquifer_functions_.lava, &aquifer_functions_.exclusion,
+                &aquifer_functions_.surface }) {
+                roots.push_back(*function);
+            }
+            density_.prepare_column_caches(roots);
             ready_ = true;
             return true;
         }
