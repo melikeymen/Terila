@@ -125,9 +125,6 @@ namespace terila::plugin {
         // makes the write answer "unavailable" instead of pretending it was applied.
         void set_world_write(WorldWrite sink);
 
-        // The server's view of player inventories, for items.read and items.write.
-        void set_item_access(ItemAccess access);
-
         const std::vector<Plugin>& plugins() const noexcept { return plugins_; }
 
         // The command names the enabled plugins registered, in load order and without
