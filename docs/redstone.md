@@ -28,11 +28,12 @@ it burns CPU, and (C) the order to fix both.
 | 7 | Lamp off delay | `kLampDelay = 4`. | Verify (`RedstoneLampBlock` scheduled tick). | Low |
 | 8 | Comparator inputs | `input_signal` covers wire/sources/strong power only. | Vanilla comparator also reads **containers** (chest/furnace analog signal), item frames, and `hasAnalogOutputSignal` blocks (jukebox, note? target?). Chest/furnace menus already exist — the data path is the gap. | Medium |
 | 9 | Observer semantics | **Fixed in `fix/observer-placement`.** The memory in `observer_seen_` is seeded when the observer arrives and re-seeded when its facing changes, so a block placed in the same tick as the observer still counts as a change. Placement now follows the game: `placed_state` faces the observer along the player's look direction, pitch included, instead of keeping the item's default state that a neighbour update then showed turned the wrong way. **Strong power added in `feat/redstone-strong-power`:** a powered observer strongly powers the block behind it (`ObserverBlock.getDirectSignal`), so dust on that block and a mechanism touching it read the pulse. | Observer triggers on *block updates*, which include some same-state changes (e.g. certain property-neutral updates are rare, but also fires when the watched block is updated by pistons moving *through*). Also: observer output is a fixed 2-tick pulse; retrigger extends — terila matches. Missed case: observer should also pulse when the watched cell changes **chunk residency** or is replaced by an equal-state different block (bed→bed same id? edge). Mostly OK; document. | Low |
-| 10 | Wire connection rules | **Connection rule fixed in `fix/wire-connections`.** `wire_joins` follows vanilla `shouldRedstoneWireConnectTo`: wire always, repeater along its line, observer behind its face, the other sources anywhere, plain blocks never; the climb and the solid block above the dust are handled, with tests. **Still open:** survival/pop-off (needs per-face shape data, `input/blocks/shapes.json` is not loaded yet) and the `dot`/forced-pair shape of an odd wire. | Vanilla `shouldConnectTo`/`canSurviveOn`: dust does **not** connect to a plain block, connects to slabs/stairs/trapdoors per face rules, has the `dot` state, and cannot exist on blocks it can't survive on (pop-off). | Medium — survival still open |
+| 10 | Wire connection rules | **Connection rule fixed in `fix/wire-connections`.** `wire_joins` follows vanilla `shouldRedstoneWireConnectTo`: wire always, repeater along its line, observer behind its face, the other sources anywhere, plain blocks never. **Shapes fixed in `fix/redstone-repeater-wire`:** all eighty one wire shapes are loaded, a placed dust starts as a cross, a lone dot stays a dot, a shape with no crossing pair fills its missing opposite sides, a climb up a solid block with dust on top becomes the `up` side, a wire only emits sideways along a drawn side and never upward, and power arrives from horizontal dust or from dust on a solid block beside it, never directly from dust above or below. A block change also wakes diagonal dust. **Still open:** survival/pop-off (needs per-face shape data, `input/blocks/shapes.json` is not loaded yet) and slabs/stairs/trapdoors per-face connection rules. | Vanilla `RedStoneWireBlock.getConnectionState`/`getConnectingSide`, `RedstoneWireEvaluator.getIncomingWireSignal`: dust does **not** connect to a plain block, has the `dot` state and forced pairs, and cannot exist on blocks it can't survive on (pop-off). | Low — survival still open |
 | 11 | Update ordering | Single global queue, FIFO-ish. | Vanilla has the infamous locational/alternative update order (dust updates in a specific scan order). Deliberately **not** replicating is fine, but quasi-random-order bugs in player builds will differ. Document as known divergence. | Info |
 | 12 | Dimensions | `simulates_here()` = Overworld only. | Nether has full redstone. | Low (design choice, document) |
 | 13 | Persistence | All timers (`torch_timer_`, `pending_`, `observer_seen_`, `pulse_until_`, `button_timer_`, `lamp_timer_`) are memory-only. | Vanilla serialises scheduled ticks; a restart mid-pulse loses them. Terila's claim "no half-powered circuit" holds for steady state, but a repeater mid-delay or observer mid-pulse resets. Acceptable; document. Chunk-unload: queued cells in unloaded chunks fall back to `state_at_` (terrain) and may `world_->set` into unloaded space — **needs residency gating** (see B.4). | Medium |
 | 14 | Entities | Pistons don't push mobs/items. | Vanilla pushes entities, pops items. | Deferred (needs entity physics) |
+| 15 | Diode orientation | **Fixed in `fix/redstone-repeater-wire`.** The `facing` state is the input side as in vanilla `DiodeBlock`: a repeater or comparator reads its back input from the cell it faces, emits out of the opposite side, strongly powers the block in front of it, and a diode locks a neighbour only when its output faces that neighbour. Placement already stored the opposite of the player's look. | `DiodeBlock.getInputSignal` reads `pos.relative(FACING)`, `getSignal` answers when `FACING == direction`, `getAlternateSignal` checks the two sides. | Resolved |
 
 ### A.2 Missing components (registry data already present)
 
@@ -77,14 +78,15 @@ Ordered by player-visible value:
    a ring of 64 buckets keyed by due tick, with a side map for jobs scheduled further
    ahead; a tick drains its own bucket, so the work is proportional to the jobs whose turn
    has come instead of every pending job in the world.
-2. **`wire_shape()` allocates a `std::string` per wire update.** Already avoided: the
+2. **`wire_connection_code()` allocates no `std::string` per wire update.** The
    four connection values are encoded as one base-three code and looked up in the fixed
    `faces[81][16]` table, so the hot path allocates nothing.
-3. **Every table is an `unordered_map<int32_t,…>`.** **Partly resolved in
-   `feat/redstone-upgrade`:** `kind_of`, the wire power and the five block flags (solid,
-   replaceable, immovable, slime, honey) now read flat vectors built once in
-   `set_states`. The remaining switch, facing, attachment and delay tables still use
-   their maps and can be flattened the same way next.
+3. **Every table is an `unordered_map<int32_t,…>`.** **Resolved in
+   `fix/redstone-repeater-wire`:** `kind_of`, the wire power and shape code, the five block
+   flags (solid, replaceable, immovable, slime, honey), the toggle bits of every component,
+   the repeater/comparator/observer facing, the lever and button attachment, the repeater
+   delay and the weighted plate and daylight levels all read flat vectors built once in
+   `set_states`. The maps remain only for cold write paths such as clicks and placement.
 4. **Chunk residency.** `schedule()` accepts positions in unloaded chunks;
    `state_at` then reads generated terrain and `world_->set` writes overlay for
    chunks nobody has. Vanilla only ticks loaded chunks. → Gate `evaluate` /
@@ -95,10 +97,11 @@ Ordered by player-visible value:
    wire power change re-evaluates 6 neighbours which each rescan 6 neighbours —
    inherent O(frontier). Acceptable once lookups are flat; measure before
    redesigning propagation.
-6. **`state_at` cost.** `world_->get(pos, generated)` per call — overlay hash +
-   chunk lookup. After flat LUTs the remaining cost is this. If profiling still
-   shows it hot, add a per-tick memo keyed by `key_of` with a write-version
-   stamp (invalidated by `write_raw`). Only if needed — vanilla doesn't cache.
+6. **`state_at` cost.** **Resolved in `fix/redstone-repeater-wire`:** the edit overlay
+   is asked first and the terrain callback only runs on a miss, and a 1024-slot
+   direct-mapped cache answers repeated reads of the same cells until a write, an
+   external `block_changed`, a click or a new tick bumps the epoch. The tick queue also
+   reuses its two scratch vectors instead of allocating per drain.
 
 ### B.2 Memory
 

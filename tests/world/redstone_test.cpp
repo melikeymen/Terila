@@ -14,7 +14,7 @@ namespace {
 
     constexpr std::int32_t kAir = 0;
     constexpr std::int32_t kStone = 1;
-    constexpr std::int32_t kWireBase = 100;      // power 0..15
+    constexpr std::int32_t kWireBase = 100;      // dot shape (code 0), power 0..15
     constexpr std::int32_t kTorchOn = 200;
     constexpr std::int32_t kTorchOff = 201;
     constexpr std::int32_t kLeverOn = 300;
@@ -43,8 +43,7 @@ namespace {
     constexpr std::int32_t kWater = 1300;
     constexpr std::int32_t kSlime = 1350;
     constexpr std::int32_t kHoney = 1351;
-    constexpr std::int32_t kWireEastBase = 1400;   // power 0..15, a side wire east
-    constexpr std::int32_t kWireEastUpBase = 1450; // power 0..15, a wire up the east block
+    constexpr std::int32_t kWireShapeBase = 2000; // code 1..80, 16 powers each
     constexpr std::int32_t kPlateOff = 1500;
     constexpr std::int32_t kPlateOn = 1501;
     constexpr std::int32_t kLightPlateBase = 1520; // power 0..15, gold, cap fifteen
@@ -52,6 +51,21 @@ namespace {
     constexpr std::int32_t kNoteBase = 1600;       // note and powered
     constexpr std::int32_t kNoteBassBase = 1700;   // note and powered, bass instrument
     constexpr std::int32_t kDaylightBase = 1800;   // inverted and power
+
+    constexpr std::int32_t wire_id(int code, int power) {
+        return code == 0 ? kWireBase + power : kWireShapeBase + code * 16 + power;
+    }
+
+    constexpr int wire_code(int east, int north, int south, int west) {
+        return ((east * 3 + north) * 3 + south) * 3 + west;
+    }
+
+    constexpr int kWireDot = 0;
+    constexpr int kWireLineEW = 28;
+    constexpr int kWireLineNS = 12;
+    constexpr int kWireCross = 40;
+    constexpr int kWireCornerSW = 4;
+    constexpr int kWireClimbEast = 55;
 
     world::RedstoneVariant variant(std::int32_t id,
         std::initializer_list<std::pair<std::string, std::string>> properties) {
@@ -64,20 +78,22 @@ namespace {
     }
 
     std::vector<world::RedstoneVariant> wire_variants() {
+        static constexpr const char* kSide[3] = { "none", "side", "up" };
         std::vector<world::RedstoneVariant> out;
-        for (int power = 0; power < 16; ++power) {
-            out.push_back(variant(kWireBase + power, {
-                { "power", std::to_string(power) },
-                { "north", "none" }, { "south", "none" },
-                { "east", "none" }, { "west", "none" } }));
-            out.push_back(variant(kWireEastBase + power, {
-                { "power", std::to_string(power) },
-                { "north", "none" }, { "south", "none" },
-                { "east", "side" }, { "west", "none" } }));
-            out.push_back(variant(kWireEastUpBase + power, {
-                { "power", std::to_string(power) },
-                { "north", "none" }, { "south", "none" },
-                { "east", "up" }, { "west", "none" } }));
+        for (int code = 0; code < 81; ++code) {
+            int rest = code;
+            const int west = rest % 3;
+            rest /= 3;
+            const int south = rest % 3;
+            rest /= 3;
+            const int north = rest % 3;
+            const int east = rest / 3;
+            for (int power = 0; power < 16; ++power) {
+                out.push_back(variant(wire_id(code, power), {
+                    { "power", std::to_string(power) },
+                    { "north", kSide[north] }, { "south", kSide[south] },
+                    { "east", kSide[east] }, { "west", kSide[west] } }));
+            }
         }
         return out;
     }
@@ -494,10 +510,10 @@ TEST(RedstoneTest, WireCarriesFifteenAndLosesOnePerBlock) {
 
     sim.settle();
 
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
-    EXPECT_EQ(sim.at(2, 0, 0), Sim::wire(14));
-    EXPECT_EQ(sim.at(3, 0, 0), Sim::wire(13));
-    EXPECT_EQ(sim.at(5, 0, 0), Sim::wire(11));
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 15));
+    EXPECT_EQ(sim.at(2, 0, 0), wire_id(kWireLineEW, 14));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 13));
+    EXPECT_EQ(sim.at(5, 0, 0), wire_id(kWireLineEW, 11));
     EXPECT_EQ(sim.redstone.pending(), 0u);
 }
 
@@ -509,16 +525,16 @@ TEST(RedstoneTest, TurningTheLeverOffDrainsTheWire) {
     }
     sim.changed(0, 0, 0);
     sim.settle();
-    EXPECT_EQ(sim.at(4, 0, 0), Sim::wire(0));
+    EXPECT_EQ(sim.at(4, 0, 0), wire_id(kWireLineEW, 0));
 
     EXPECT_TRUE(sim.use(0, 0, 0));
     sim.settle();
-    ASSERT_EQ(sim.at(4, 0, 0), Sim::wire(12));
+    ASSERT_EQ(sim.at(4, 0, 0), wire_id(kWireLineEW, 12));
 
     EXPECT_TRUE(sim.use(0, 0, 0));
     sim.settle();
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(0));
-    EXPECT_EQ(sim.at(4, 0, 0), Sim::wire(0));
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 0));
+    EXPECT_EQ(sim.at(4, 0, 0), wire_id(kWireLineEW, 0));
     EXPECT_EQ(sim.redstone.pending(), 0u);
 }
 
@@ -531,8 +547,8 @@ TEST(RedstoneTest, ABlockOfRedstonePowersTheWireAroundIt) {
 
     sim.settle();
 
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
-    EXPECT_EQ(sim.at(2, 0, 0), Sim::wire(14));
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 15));
+    EXPECT_EQ(sim.at(2, 0, 0), wire_id(kWireLineEW, 14));
 }
 
 TEST(RedstoneTest, ABlockOfRedstoneDrivesALampAndARepeater) {
@@ -544,14 +560,16 @@ TEST(RedstoneTest, ABlockOfRedstoneDrivesALampAndARepeater) {
     EXPECT_EQ(lamp.at(1, 0, 0), kLampOn);
 
     Sim diode;
-    diode.set(4, 0, 0, kRedstoneBlock);
-    diode.set(3, 0, 0, repeater_id(1, false, false));
-    diode.set(2, 0, 0, Sim::wire(0));
-    diode.set(1, 0, 0, kLampOff);
-    diode.changed(3, 0, 0);
+    // The repeater faces west, so its back input is west and its output is east.
+    diode.set(1, 0, 0, kRedstoneBlock);
+    diode.set(2, 0, 0, repeater_id(1, false, false));
+    diode.set(3, 0, 0, Sim::wire(0));
+    diode.set(4, 0, 0, kLampOff);
+    diode.changed(2, 0, 0);
     diode.settle();
-    EXPECT_EQ(diode.at(3, 0, 0), repeater_id(1, true, false));
-    EXPECT_EQ(diode.at(1, 0, 0), kLampOn);
+    EXPECT_EQ(diode.at(2, 0, 0), repeater_id(1, true, false));
+    EXPECT_EQ(diode.at(3, 0, 0), wire_id(kWireLineEW, 15));
+    EXPECT_EQ(diode.at(4, 0, 0), kLampOn);
 }
 
 TEST(RedstoneTest, ALeverLightsALampAndReleasesIt) {
@@ -638,43 +656,45 @@ TEST(RedstoneTest, ATorchBehindARepeaterKeepsTheGamesTwoTicks) {
     Sim sim;
     // A repeater drives the block the torch rests on, so the torch hears the change in
     // the same tick the repeater writes. It still waits two ticks from that write.
-    sim.set(3, 0, 0, kLeverOff);
+    // The lever sits behind the repeater (west), the stone in front of it (east).
+    sim.set(1, 0, 0, kLeverOff);
     sim.set(2, 0, 0, repeater_id(1, false, false));
-    sim.set(1, 0, 0, kStone);
-    sim.set(1, 1, 0, kTorchOn);
+    sim.set(3, 0, 0, kStone);
+    sim.set(3, 1, 0, kTorchOn);
     sim.changed(2, 0, 0);
     sim.settle();
-    ASSERT_EQ(sim.at(1, 1, 0), kTorchOn);
+    ASSERT_EQ(sim.at(3, 1, 0), kTorchOn);
 
-    EXPECT_TRUE(sim.use(3, 0, 0));
+    EXPECT_TRUE(sim.use(1, 0, 0));
     sim.ticks(3);
     EXPECT_EQ(sim.at(2, 0, 0), repeater_id(1, true, false));
-    EXPECT_EQ(sim.at(1, 1, 0), kTorchOn);
+    EXPECT_EQ(sim.at(3, 1, 0), kTorchOn);
     sim.ticks(1);
-    EXPECT_EQ(sim.at(1, 1, 0), kTorchOn);
+    EXPECT_EQ(sim.at(3, 1, 0), kTorchOn);
     sim.ticks(1);
-    EXPECT_EQ(sim.at(1, 1, 0), kTorchOff);
+    EXPECT_EQ(sim.at(3, 1, 0), kTorchOff);
 }
 
 TEST(RedstoneTest, ARepeaterDelaysTheSignalByTwoTicksPerStep) {
     Sim sim;
-    // Repeater faces west, so the lever sits behind it and the lamp in front.
-    sim.set(3, 0, 0, kLeverOff);
+    // Repeater faces west, so the lever sits behind it (west) and the lamp in front
+    // (east).
+    sim.set(1, 0, 0, kLeverOff);
     sim.set(2, 0, 0, repeater_id(1, false, false));
-    sim.set(1, 0, 0, Sim::wire(0));
-    sim.set(0, 0, 0, kLampOff);
+    sim.set(3, 0, 0, Sim::wire(0));
+    sim.set(4, 0, 0, kLampOff);
     sim.changed(2, 0, 0);
     sim.settle();
-    EXPECT_EQ(sim.at(0, 0, 0), kLampOff);
+    EXPECT_EQ(sim.at(4, 0, 0), kLampOff);
 
-    EXPECT_TRUE(sim.use(3, 0, 0));
+    EXPECT_TRUE(sim.use(1, 0, 0));
     sim.ticks(1);
     EXPECT_EQ(sim.at(2, 0, 0), repeater_id(1, false, false));
     sim.ticks(2);
     EXPECT_EQ(sim.at(2, 0, 0), repeater_id(1, true, false));
     sim.settle();
-    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 15);
-    EXPECT_EQ(sim.at(0, 0, 0), kLampOn);
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 15));
+    EXPECT_EQ(sim.at(4, 0, 0), kLampOn);
 }
 
 TEST(RedstoneTest, APlacedComponentFacesThePlayer) {
@@ -686,6 +706,9 @@ TEST(RedstoneTest, APlacedComponentFacesThePlayer) {
     // A lever clicked on the east face hangs on that wall and points east.
     EXPECT_EQ(sim.redstone.placed_state(kLeverOff, world::kDirEast, 0.0f),
         kWallLeverEastOff);
+    // A fresh dust starts as a cross with four sides.
+    EXPECT_EQ(sim.redstone.placed_state(wire_id(kWireDot, 0), world::kDirUp, 0.0f),
+        wire_id(kWireCross, 0));
 }
 
 TEST(RedstoneTest, ClickingARepeaterWalksItsDelay) {
@@ -697,26 +720,27 @@ TEST(RedstoneTest, ClickingARepeaterWalksItsDelay) {
 
 TEST(RedstoneTest, AComparatorComparesAndSubtractsItsSides) {
     Sim sim;
-    // Back input is a lever next to the comparator's east side, the side input is a short
-    // wire run from the south that arrives one level weaker.
-    sim.set(3, 0, 0, kLeverOn);
+    // The comparator faces west: back input is the lever to the west, output is the wire
+    // to the east, and the side input is a short wire run from the south that arrives one
+    // level weaker.
+    sim.set(1, 0, 0, kLeverOn);
     sim.set(2, 0, 0, comparator_id(false, false));
+    sim.set(3, 0, 0, Sim::wire(0));
     sim.set(2, 0, 3, kLeverOn);
     sim.set(2, 0, 2, Sim::wire(0));
     sim.set(2, 0, 1, Sim::wire(0));
-    sim.set(1, 0, 0, Sim::wire(0));
     sim.changed(2, 0, 0);
     sim.changed(2, 0, 3);
 
     sim.settle();
     EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, true));
-    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 15);
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 15));
 
     EXPECT_TRUE(sim.use(2, 0, 0));
     sim.settle();
     EXPECT_EQ(sim.at(2, 0, 0), comparator_id(true, true));
     // Fifteen minus the fourteen the side carries leaves one.
-    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 1);
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 1));
 }
 
 TEST(RedstoneTest, AButtonReleasesAfterTwentyTicks) {
@@ -766,10 +790,11 @@ TEST(RedstoneTest, AWoodenButtonHoldsItsSignalThirtyTicks) {
 
 TEST(RedstoneTest, APoweredRepeaterLocksItsNeighbour) {
     Sim sim;
-    // The locking repeater points north into the side of the other one.
-    sim.set(2, 0, 2, kLeverOn);
+    // The locked repeater faces west, so its sides are north and south. The locking
+    // repeater sits to its north, faces north and outputs south into that side.
+    sim.set(2, 0, -2, kLeverOn);
+    sim.set(2, 0, -1, repeater_north_id(1, true, false));
     sim.set(2, 0, 0, repeater_id(1, false, false));
-    sim.set(2, 0, 1, repeater_north_id(1, true, false));
     sim.changed(2, 0, 0);
     sim.settle();
 
@@ -986,20 +1011,20 @@ TEST(RedstoneTest, AnObserverPulsesOnAChangeAndPowersItsBack) {
     sim.set(-1, 0, 0, Sim::wire(0));
     sim.changed(0, 0, 0);
     sim.settle();
-    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 0);
+    EXPECT_EQ(sim.at(-1, 0, 0), wire_id(kWireLineEW, 0));
 
     sim.set(1, 0, 0, kStone);
     sim.changed(1, 0, 0);
     sim.ticks(1);
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
-    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 15);
+    EXPECT_EQ(sim.at(-1, 0, 0), wire_id(kWireLineEW, 15));
 
     sim.ticks(1);
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
     sim.ticks(1);
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
     sim.settle();
-    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 0);
+    EXPECT_EQ(sim.at(-1, 0, 0), wire_id(kWireLineEW, 0));
 }
 
 TEST(RedstoneTest, AnObserverPulsesOnAChangeInTheSameTickItArrived) {
@@ -1013,7 +1038,7 @@ TEST(RedstoneTest, AnObserverPulsesOnAChangeInTheSameTickItArrived) {
     sim.changed(1, 0, 0);
     sim.ticks(1);
     EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
-    EXPECT_EQ(sim.at(-1, 0, 0), kWireEastBase + 15);
+    EXPECT_EQ(sim.at(-1, 0, 0), wire_id(kWireLineEW, 15));
 }
 
 TEST(RedstoneTest, AnObserverStronglyPowersTheBlockBehindIt) {
@@ -1153,7 +1178,7 @@ TEST(RedstoneTest, DustJoinsALeverBesideIt) {
     sim.changed(1, 5, 0);
     sim.settle();
 
-    EXPECT_EQ(sim.at(0, 5, 0), kWireEastBase + 15);
+    EXPECT_EQ(sim.at(0, 5, 0), wire_id(kWireLineEW, 15));
 }
 
 TEST(RedstoneTest, DustClimbsTheSideOfABlockWithAWireOnTop) {
@@ -1165,7 +1190,7 @@ TEST(RedstoneTest, DustClimbsTheSideOfABlockWithAWireOnTop) {
     sim.changed(1, 5, 0);
     sim.settle();
 
-    EXPECT_EQ(sim.at(0, 5, 0), kWireEastUpBase + 0);
+    EXPECT_EQ(sim.at(0, 5, 0), wire_id(kWireClimbEast, 0));
 }
 
 TEST(RedstoneTest, APoweredBlockLightsTheLampBesideIt) {
@@ -1192,8 +1217,8 @@ TEST(RedstoneTest, APoweredBlockTopsTheDustBesideIt) {
     sim.changed(1, 0, 0);
     sim.settle();
 
-    EXPECT_EQ(sim.at(1, 0, 0), kWireEastBase + 15);
-    EXPECT_EQ(sim.at(2, 0, 0), Sim::wire(14));
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 15));
+    EXPECT_EQ(sim.at(2, 0, 0), wire_id(kWireLineEW, 14));
 }
 
 TEST(RedstoneTest, DustIntoABlockDoesNotPowerTheDustBesideIt) {
@@ -1206,16 +1231,16 @@ TEST(RedstoneTest, DustIntoABlockDoesNotPowerTheDustBesideIt) {
     sim.set(3, 0, 0, Sim::wire(0));
     sim.changed(0, 0, 0);
     sim.settle();
-    ASSERT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+    ASSERT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 15));
 
     EXPECT_EQ(sim.at(3, 0, 0), Sim::wire(0));
 
     EXPECT_TRUE(sim.use(0, 0, 0));
     sim.settle();
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(0));
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 0));
     EXPECT_TRUE(sim.use(0, 0, 0));
     sim.settle();
-    EXPECT_EQ(sim.at(1, 0, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 15));
     EXPECT_EQ(sim.at(3, 0, 0), Sim::wire(0));
 }
 
@@ -1314,17 +1339,18 @@ TEST(RedstoneTest, ADaylightDetectorDrivesDustAndARepeater) {
     dust.redstone.set_time_of_day(6000);
     dust.settle();
     EXPECT_EQ(dust.at(1, 0, 0), daylight_id(false, 15));
-    EXPECT_EQ(dust.at(0, 0, 0), kWireEastBase + 15);
+    EXPECT_EQ(dust.at(0, 0, 0), wire_id(kWireLineEW, 15));
 
     Sim diode;
-    // A repeater facing west reads the cell east of it, where the detector stands.
-    diode.set(0, 0, 0, daylight_id(false, 0));
-    diode.set(-1, 0, 0, repeater_id(1, false, false));
-    diode.changed(0, 0, 0);
+    // A repeater facing west reads the cell behind it to the west, where the detector
+    // stands, and sends its signal out to the east.
+    diode.set(-1, 0, 0, daylight_id(false, 0));
+    diode.set(0, 0, 0, repeater_id(1, false, false));
     diode.changed(-1, 0, 0);
+    diode.changed(0, 0, 0);
     diode.redstone.set_time_of_day(6000);
     diode.settle();
-    EXPECT_EQ(diode.at(-1, 0, 0), repeater_id(1, true, false));
+    EXPECT_EQ(diode.at(0, 0, 0), repeater_id(1, true, false));
 }
 
 TEST(RedstoneTest, AComponentPlacedBeforeTheFirstTickIsSeenOnThatTick) {
@@ -1335,4 +1361,97 @@ TEST(RedstoneTest, AComponentPlacedBeforeTheFirstTickIsSeenOnThatTick) {
     EXPECT_TRUE(sim.use(0, 0, 0));
     sim.ticks(1);
     EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+}
+
+TEST(RedstoneTest, DustTurnsCornersAndLinesFromItsNeighbours) {
+    Sim sim;
+    // Three dusts in an L: (0,0,0) - (1,0,0) - (1,0,1).
+    sim.set(0, 0, 0, Sim::wire(0));
+    sim.set(1, 0, 0, Sim::wire(0));
+    sim.set(1, 0, 1, Sim::wire(0));
+    sim.changed(1, 0, 0);
+    sim.settle();
+
+    // The corner joins west and south; the two ends become straight lines.
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireCornerSW, 0));
+    EXPECT_EQ(sim.at(0, 0, 0), wire_id(kWireLineEW, 0));
+    EXPECT_EQ(sim.at(1, 0, 1), wire_id(kWireLineNS, 0));
+}
+
+TEST(RedstoneTest, RemovingTheNeighbourTurnsADustIntoACross) {
+    Sim sim;
+    sim.set(1, 0, 0, Sim::wire(0));
+    sim.set(2, 0, 0, Sim::wire(0));
+    sim.changed(1, 0, 0);
+    sim.settle();
+    ASSERT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 0));
+
+    sim.set(2, 0, 0, kAir);
+    sim.changed(2, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireCross, 0));
+}
+
+TEST(RedstoneTest, DustOnlyConnectsAtTheObserversBack) {
+    Sim sim;
+    // The observer faces east and watches (1,0,0). Its back is west, where it emits.
+    sim.set(0, 0, 0, observer_id(world::kDirEast, false));
+    sim.set(-1, 0, 0, Sim::wire(0));
+    sim.set(1, 0, 0, Sim::wire(0));
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    // The dust behind it joins the observer and becomes a line; the dust in front of
+    // it joins nothing and stays a dot.
+    EXPECT_EQ(sim.at(-1, 0, 0), wire_id(kWireLineEW, 0));
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireDot, 0));
+
+    // A change in the watched cell pulses the observer out of its back.
+    sim.set(1, 0, 0, kStone);
+    sim.changed(1, 0, 0);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(-1, 0, 0), wire_id(kWireLineEW, 15));
+}
+
+TEST(RedstoneTest, DustDoesNotFeedDustDirectlyAboveOrBelow) {
+    Sim sim;
+    sim.set(-1, 0, 0, kLeverOn);
+    sim.set(0, 0, 0, Sim::wire(0));
+    sim.set(0, 1, 0, Sim::wire(0));
+    sim.changed(-1, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), wire_id(kWireLineEW, 15));
+    // The dust above has no side neighbour and no strongly powered support.
+    EXPECT_EQ(sim.at(0, 1, 0), Sim::wire(0));
+}
+
+TEST(RedstoneTest, DustTakesPowerFromTheWireOnTheBlockAbove) {
+    Sim sim;
+    sim.set(2, 6, 0, kRedstoneBlock);
+    sim.set(1, 6, 0, Sim::wire(0));
+    sim.set(1, 5, 0, kStone);
+    sim.set(0, 5, 0, Sim::wire(0));
+    sim.changed(2, 6, 0);
+    sim.settle();
+
+    // The top dust feeds the dust beside the stone below through the climb.
+    EXPECT_EQ(sim.at(1, 6, 0), wire_id(kWireLineEW, 15));
+    EXPECT_EQ(sim.at(0, 5, 0), wire_id(kWireClimbEast, 14));
+}
+
+TEST(RedstoneTest, ARepeaterOnlyEmitsFromItsFront) {
+    Sim sim;
+    // Repeater faces west: input is the redstone block west of it, output is east.
+    sim.set(1, 0, 0, kRedstoneBlock);
+    sim.set(2, 0, 0, repeater_id(1, true, false));
+    sim.set(3, 0, 0, Sim::wire(0));
+    sim.set(2, 0, 1, Sim::wire(0));
+    sim.set(2, 0, -1, Sim::wire(0));
+    sim.changed(2, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 15));
+    EXPECT_EQ(sim.at(2, 0, 1), wire_id(kWireDot, 0));
+    EXPECT_EQ(sim.at(2, 0, -1), wire_id(kWireDot, 0));
 }
