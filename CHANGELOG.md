@@ -7,17 +7,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
-- Redstone repeaters and comparators now follow the game's orientation rules. A repeater
-  facing west reads its input from the west cell, sends its signal out of the east cell and
-  strongly powers the block in front of it; a powered diode locks a side repeater only when
-  its output faces that side; a comparator reads its back input from the facing side, takes
-  its side inputs from the two side cells and emits from the opposite side. Redstone wire
-  now paints the game's connection shapes: all eighty one shapes are loaded, a freshly
-  placed dust starts as a cross, a lone dust keeps its dot, missing sides fill in as a
-  straight line, dust joins a repeater along its line and an observer only at its back,
-  climbs a solid block that has dust on top, draws power from horizontal dust or from dust
-  on a solid block beside it, and no longer feeds dust directly above or below. A block
-  change also wakes dust diagonal to it, so a climb appears when the upper dust is placed.
+- Aquifer fluid blending now matches vanilla. The similarity helper named a parameter `far`,
+  which the Windows headers define as an empty macro, so the expression compiled as `-close`
+  and every blended cell pushed rock over the cave. The parameters are renamed, the aquifer
+  cell stream is forked from the hashed `minecraft:aquifer` positional factory, and
+  `find_top_surface` now returns the cell lattice probe height without interpolation. Over the
+  nine chunk parity sample the block match rose from 96.48% to 97.33%, and cave water and air
+  volumes moved from 7k/12k to 14k/12.5k against vanilla's 14.6k/13.5k.
+- The vanilla parity dump tool reads the 26.x block-resolution biome container (16x16x16)
+  instead of treating its first 64 entries as 4x4x4 cells, so biome differences are now real.
 - A structure whose biomes the generator cannot name no longer sits in every biome. The list
   of a structure is read from its data tag, which names the full biome registry - `deep_dark`
   for an ancient city, `lush_caves` for a trial chamber - but the id resolver handed to the

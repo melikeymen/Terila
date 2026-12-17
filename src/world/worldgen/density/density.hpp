@@ -1094,9 +1094,9 @@ namespace terila::world::worldgen {
             return bottom + (top - bottom) * ty;
         }
 
-        // The top of the noise surface: walk down in cells while the density is positive and
-        // interpolate the crossing. Material rules ask this per block, so the answer is kept
-        // per column.
+        // The top of the noise surface: probe the density at cell lattice heights from the
+        // upper bound down and answer the first cell that is solid, as the game does. Aquifer
+        // surface levels and material rules ask this per column, so the answer is kept.
         double top_surface(const DfNode& node, double x, double z, EvalContext& context) const {
             const std::uint64_t key = (static_cast<std::uint64_t>(
                 static_cast<std::uint32_t>(static_cast<std::int32_t>(std::floor(x)))) << 32) |
@@ -1112,25 +1112,27 @@ namespace terila::world::worldgen {
             }
 
             ++context.recursion;
-            const double upper = node.b ? eval_of(node.b, x, 0.0, z, context) : 320.0;
-            const double lower = node.v0;
-            double result = lower;
-            for (double at = std::floor(upper); at >= lower; at -= node.cell_height) {
-                const double density = eval_of(node.a, x, at, z, context);
-                if (density > 0.0) {
-                    const double above = eval_of(node.a, x, at + node.cell_height, z, context);
-                    const double t = above > density ? 0.0
-                        : density / (density - above);
-                    result = at + std::clamp(t, 0.0, 1.0) * node.cell_height;
-                    break;
+            const float upper = node.b
+                ? static_cast<float>(eval_of(node.b, x, 0.0, z, context)) : 320.0f;
+            const int lower = static_cast<int>(node.v0);
+            const int top_y = static_cast<int>(std::floor(
+                upper / static_cast<float>(node.cell_height))) * node.cell_height;
+            int result = lower;
+            if (top_y > lower) {
+                for (int probe_y = top_y; probe_y >= lower; probe_y -= node.cell_height) {
+                    const float density = static_cast<float>(eval_of(node.a, x, probe_y, z, context));
+                    if (density > 0.0f) {
+                        result = probe_y;
+                        break;
+                    }
                 }
             }
             --context.recursion;
 
             if (context.column_tops != nullptr) {
-                (*context.column_tops)[key] = result;
+                (*context.column_tops)[key] = static_cast<double>(result);
             }
-            return result;
+            return static_cast<double>(result);
         }
 
         NoiseRegistry noises_;
