@@ -204,16 +204,34 @@ def main(argv):
         biome_palette = biome_data.get("palette") or ["minecraft:plains"]
         biome_ids = [biomes.get(name, -1) for name in biome_palette]
         biome_long = biome_data.get("data")
-        if not biome_long:
-            biome_indices = [0] * 64
-        else:
+        # 26.x stores biomes for every block (16x16x16); older chunk formats store one
+        # sample per 4x4x4 cell. Tell them apart by the size of the packed data.
+        full_resolution = False
+        if biome_long:
             bits = max(1, (len(biome_palette) - 1).bit_length())
-            biome_indices = unpack(biome_long, bits, 64)
-        for index, entry in enumerate(biome_indices):
-            y = base + ((index >> 4) << 2) + 2
-            z = ((index >> 2) & 3) * 4 + 2
-            x = (index & 3) * 4 + 2
-            lines.append("b %d %d %d %d" % (ox + x, y, oz + z, biome_ids[entry]))
+            full_resolution = len(biome_long) >= (4096 * bits + 63) // 64
+        if full_resolution:
+            biome_indices = unpack(biome_long, bits, 4096)
+            for cell_y in range(4):
+                for cell_z in range(4):
+                    for cell_x in range(4):
+                        x = cell_x * 4 + 2
+                        y = cell_y * 4 + 2
+                        z = cell_z * 4 + 2
+                        index = ((y << 4) | z) << 4 | x
+                        lines.append("b %d %d %d %d" % (ox + x, base + y, oz + z,
+                            biome_ids[biome_indices[index]]))
+        else:
+            if not biome_long:
+                biome_indices = [0] * 64
+            else:
+                bits = max(1, (len(biome_palette) - 1).bit_length())
+                biome_indices = unpack(biome_long, bits, 64)
+            for index, entry in enumerate(biome_indices):
+                y = base + ((index >> 4) << 2) + 2
+                z = ((index >> 2) & 3) * 4 + 2
+                x = (index & 3) * 4 + 2
+                lines.append("b %d %d %d %d" % (ox + x, y, oz + z, biome_ids[entry]))
 
     with open(out_path, "w", encoding="utf-8") as file:
         file.write("\n".join(lines))

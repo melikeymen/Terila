@@ -7,6 +7,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Aquifer fluid blending now matches vanilla. The similarity helper named a parameter `far`,
+  which the Windows headers define as an empty macro, so the expression compiled as `-close`
+  and every blended cell pushed rock over the cave. The parameters are renamed, the aquifer
+  cell stream is forked from the hashed `minecraft:aquifer` positional factory, and
+  `find_top_surface` now returns the cell lattice probe height without interpolation. Over the
+  nine chunk parity sample the block match rose from 96.48% to 97.33%, and cave water and air
+  volumes moved from 7k/12k to 14k/12.5k against vanilla's 14.6k/13.5k.
+- The vanilla parity dump tool reads the 26.x block-resolution biome container (16x16x16)
+  instead of treating its first 64 entries as 4x4x4 cells, so biome differences are now real.
 - A structure whose biomes the generator cannot name no longer sits in every biome. The list
   of a structure is read from its data tag, which names the full biome registry - `deep_dark`
   for an ancient city, `lush_caves` for a trial chamber - but the id resolver handed to the

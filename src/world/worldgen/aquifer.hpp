@@ -68,7 +68,9 @@ namespace terila::world::worldgen {
             max_y_ = max_y;
             bubble_ = bubble;
             lava_level_ = lava_level;
-            factory_ = RandomSource::from_seed(seed).fork_positional();
+            // The game names the aquifer's positional stream by identifier before forking it.
+            factory_ = RandomSource::from_seed(seed).fork_positional()
+                .from_hash_of("minecraft:aquifer").fork_positional();
             context_.reset(cache_slots);
             ready_ = graph_ != nullptr && functions_.ready();
         }
@@ -245,8 +247,10 @@ namespace terila::world::worldgen {
             return point;
         }
 
-        static double similarity(int close, int far) {
-            return 1.0 - static_cast<double>(far - close) / kBlendRadiusSquared;
+        // The names avoid `near` and `far`, which are empty macros in the Windows headers.
+        static double similarity(int close_distance, int far_distance) {
+            return 1.0 - static_cast<double>(far_distance - close_distance) /
+                kBlendRadiusSquared;
         }
 
         // How hard the rock pushes back where two bodies meet: the further the block is from
