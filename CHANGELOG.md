@@ -7,6 +7,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Redstone repeaters and comparators now follow the game's orientation rules. A repeater
+  facing west reads its input from the west cell, sends its signal out of the east cell and
+  strongly powers the block in front of it; a powered diode locks a side repeater only when
+  its output faces that side; a comparator reads its back input from the facing side, takes
+  its side inputs from the two side cells and emits from the opposite side. Redstone wire
+  now paints the game's connection shapes: all eighty one shapes are loaded, a freshly
+  placed dust starts as a cross, a lone dust keeps its dot, missing sides fill in as a
+  straight line, dust joins a repeater along its line and an observer only at its back,
+  climbs a solid block that has dust on top, draws power from horizontal dust or from dust
+  on a solid block beside it, and no longer feeds dust directly above or below. A block
+  change also wakes dust diagonal to it, so a climb appears when the upper dust is placed.
 - A structure whose biomes the generator cannot name no longer sits in every biome. The list
   of a structure is read from its data tag, which names the full biome registry - `deep_dark`
   for an ancient city, `lush_caves` for a trial chamber - but the id resolver handed to the
@@ -46,6 +57,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Redstone simulation does far less work per tick. Hot per-state lookups (component
+  toggles, diode and observer facing, lever and button attachment, repeater delay, wire
+  shape code and plate and daylight levels) are flat arrays built once with the state
+  tables instead of hash probes. Cell reads ask the edit overlay first and keep repeated
+  reads in a small direct-mapped cache that a write or an external change invalidates at
+  once, so the terrain callback only runs for untouched cells. The tick queue reuses its
+  scratch buffers instead of allocating on every drain, and each component reads a
+  neighbour's state once.
 - Plugins can read and change player inventories through the new `items` service:
   `items.read` opens `Items::read`, which copies one slot's item id and count into an
   `abi::ItemSlot`, while `items.write` adds `Items::write` and `Items::give`. Slots 0..8 are
