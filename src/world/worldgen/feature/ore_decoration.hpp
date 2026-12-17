@@ -987,6 +987,13 @@ namespace terila::world::worldgen {
             return reach + max_radius;
         }
 
+        // The game's sine lookup table over 65536 steps, used by the vein radius curve.
+        static double mth_sin(double value) {
+            const int index = static_cast<int>(value * 10430.378f) & 65535;
+            return static_cast<double>(static_cast<float>(
+                std::sin(static_cast<double>(index) * 9.587379924285257e-5)));
+        }
+
         // The modifier chain: a number of starts, each moved inside the chunk, dropped on a
         // height and filtered by its biome, then the vein body. Every start draws its square
         // and its height before the body runs, in the order the data lists the modifiers.
@@ -1186,6 +1193,7 @@ namespace terila::world::worldgen {
             }
 
             std::vector<double> data(static_cast<std::size_t>(feature.size) * 4);
+            double largest_radius = 0.0;
             for (int i = 0; i < feature.size; ++i) {
                 const float progress = static_cast<float>(i) / static_cast<float>(feature.size);
                 const double xx = x0 + static_cast<double>(progress) * (x1 - x0);
@@ -1193,36 +1201,46 @@ namespace terila::world::worldgen {
                 const double zz = z0 + static_cast<double>(progress) * (z1 - z0);
                 const double ss = random.next_legacy_double() *
                     static_cast<double>(feature.size) / 16.0;
-                const double radius = ((std::sin(static_cast<double>(
-                    3.14159265358979323846f * progress)) + 1.0) * ss + 1.0) / 2.0;
+                const double radius = ((mth_sin(static_cast<double>(
+                    3.1415927410125732f * progress)) + 1.0) * ss + 1.0) / 2.0;
                 const std::size_t base = static_cast<std::size_t>(i) * 4;
                 data[base + 0] = xx;
                 data[base + 1] = yy;
                 data[base + 2] = zz;
                 data[base + 3] = radius;
+                largest_radius = std::max(largest_radius, radius);
             }
 
+            // Two spheres on the same line hide each other when the smaller one sits inside
+            // the larger one along the vein's step distance, not along the true chord.
+            const double step_dist = std::sqrt((x1 - x0) * (x1 - x0) +
+                (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)) /
+                static_cast<double>(feature.size);
             for (int i = 0; i < feature.size - 1; ++i) {
                 if (data[static_cast<std::size_t>(i) * 4 + 3] <= 0.0) {
                     continue;
                 }
+                const double radius = data[static_cast<std::size_t>(i) * 4 + 3];
                 for (int j = i + 1; j < feature.size; ++j) {
                     const std::size_t a = static_cast<std::size_t>(i) * 4;
                     const std::size_t b = static_cast<std::size_t>(j) * 4;
-                    if (data[b + 3] <= 0.0) {
+                    const double other = data[b + 3];
+                    if (other <= 0.0) {
                         continue;
                     }
-                    const double dx = data[a] - data[b];
-                    const double dy = data[a + 1] - data[b + 1];
-                    const double dz = data[a + 2] - data[b + 2];
-                    const double dr = data[a + 3] - data[b + 3];
-                    if (dr * dr > dx * dx + dy * dy + dz * dz) {
+                    const double dist = static_cast<double>(j - i) * step_dist;
+                    const double dr = radius - other;
+                    if (dr * dr > dist * dist) {
                         if (dr > 0.0) {
                             data[b + 3] = -1.0;
                         }
                         else {
                             data[a + 3] = -1.0;
+                            break;
                         }
+                    }
+                    if (dist > largest_radius) {
+                        break;
                     }
                 }
             }

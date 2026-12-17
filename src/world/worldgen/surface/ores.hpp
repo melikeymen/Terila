@@ -37,16 +37,6 @@ namespace terila::world::worldgen {
             water_ = blocks.water;
             lava_ = blocks.lava;
             placements_.clear();
-            add(blocks.granite, 64, 2, 1, 0, 60);
-            add(blocks.granite, 64, 1, 6, 64, 128);
-            add(blocks.diorite, 64, 2, 1, 0, 60);
-            add(blocks.diorite, 64, 1, 6, 64, 128);
-            add(blocks.andesite, 64, 2, 1, 0, 60);
-            add(blocks.andesite, 64, 1, 6, 64, 128);
-            add(blocks.tuff, 64, 2, 1, min_y_, 0);
-            add(blocks.gravel, 33, 14, 1, min_y_, max_y_);
-            add(blocks.clay, 33, 1, 1, min_y_, max_y_);
-            add(blocks.dirt, 33, 7, 1, 0, 160);
             decoration_.load(seed, block);
             std::unique_lock lock(store_->mutex);
             for (Layer& layer : store_->layers) {

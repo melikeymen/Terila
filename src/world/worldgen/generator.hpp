@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -77,6 +78,7 @@ namespace terila::world::worldgen {
             min_y_ = min_y;
             section_count_ = section_count;
             seed_ = seed;
+            zoom_seed_ = BiomeParameters::obfuscate_seed(static_cast<std::int64_t>(seed));
             kind_ = kind;
             dimension_ = dimension_type_of(kind);
             has_skylight_ = dimension_.has_skylight;
@@ -278,9 +280,30 @@ namespace terila::world::worldgen {
         // The name the game gives one 4x4x4 cell. Terrain paints a column from the biome at its
         // surface; the cell a vein sits in belongs to the cave biome there, and the game names
         // that one by the nearest entry of its climate table.
-        const std::string* biome_cell_name_at(std::int32_t x, int y, std::int32_t z) const {
+        const std::string* raw_biome_name_at_quart(std::int32_t x, int y, std::int32_t z) const {
             const ClimateSample climate = climate_sample(x, z);
             return settings_.climate().nearest(climate_point_at(x, y, z, climate));
+        }
+
+        const std::string* biome_cell_name_at(std::int32_t x, int y, std::int32_t z) const {
+            if (kind_ != DimensionKind::Overworld) {
+                const std::int32_t cell_x = (x >> 2) << 2;
+                const std::int32_t cell_y = (y >> 2) << 2;
+                const std::int32_t cell_z = (z >> 2) << 2;
+                const ClimateSample climate = climate_sample(cell_x, cell_z);
+                return settings_.climate().nearest(
+                    climate_point_at(cell_x, cell_y, cell_z, climate));
+            }
+            // A stored biome cell is the zoomed answer: the cell draws a fiddle offset for
+            // each corner of its quart box and takes the raw noise biome of the closest.
+            const std::int32_t qx = x >> 2;
+            const std::int32_t qy = y >> 2;
+            const std::int32_t qz = z >> 2;
+            std::int32_t dx = 0;
+            std::int32_t dy = 0;
+            std::int32_t dz = 0;
+            BiomeParameters::zoom_corner(zoom_seed_, qx, qy, qz, dx, dy, dz);
+            return raw_biome_name_at_quart((qx + dx) * 4, (qy + dy) * 4, (qz + dz) * 4);
         }
 
         // The biome of one block rather than of a column, which is what the decoration pass
@@ -426,7 +449,7 @@ namespace terila::world::worldgen {
             for (int qz = 0; qz < 4; ++qz) {
                 for (int qx = 0; qx < 4; ++qx) {
                     climate_columns[static_cast<std::size_t>(qz * 4 + qx)] =
-                        climate_sample(wx0 + qx * 4 + 2, wz0 + qz * 4 + 2);
+                        climate_sample(wx0 + qx * 4, wz0 + qz * 4);
                 }
             }
 
@@ -563,12 +586,13 @@ namespace terila::world::worldgen {
                         }
                         const auto started = std::chrono::steady_clock::now();
                         ++cell_calls;
-                        const ClimateSample climate = climate_sample(cell_x * 4, cell_z * 4);
-                        // A point of the deep rock falls outside every box of the table, whose
-                        // depth is the single value of a surface biome, so the gate reads the
-                        // entry the game's distance search names rather than a container.
-                        const std::string* name = settings_.climate().nearest(
-                            climate_point_at(cell_x * 4, cell_y * 4, cell_z * 4, climate));
+                        std::int32_t dx = 0;
+                        std::int32_t dy = 0;
+                        std::int32_t dz = 0;
+                        BiomeParameters::zoom_corner(zoom_seed_, cell_x, cell_y, cell_z,
+                            dx, dy, dz);
+                        const std::string* name = raw_biome_name_at_quart(
+                            (cell_x + dx) * 4, (cell_y + dy) * 4, (cell_z + dz) * 4);
                         const int result = name == nullptr ? -1 : ores_.biome_id(*name);
                         if (timed) {
                             const auto done = std::chrono::steady_clock::now();
@@ -679,13 +703,21 @@ namespace terila::world::worldgen {
             // The section biome grid asks the same sixteen columns at every fourth height,
             // so the climate boxes of each column are picked out once and each height only
             // tests the depth range of the boxes that match the column's other five axes.
-            std::array<BiomeParameters::DepthCandidates, 16> column_candidates{};
+            const int quart_y_count = section_count_ * 4 + 1;
+            std::vector<const std::string*> raw_biomes;
             if (kind_ == DimensionKind::Overworld) {
-                for (std::size_t index = 0; index < climate_columns.size(); ++index) {
-                    const ClimateSample& climate = climate_columns[index];
-                    const std::array<double, 6> point{ climate.temperature, climate.humidity,
-                        climate.continents, climate.erosion, 0.0, climate.weirdness };
-                    column_candidates[index].prepare(settings_.climate(), point);
+                const std::int32_t base_qx = wx0 >> 2;
+                const std::int32_t base_qy = min_y_ >> 2;
+                const std::int32_t base_qz = wz0 >> 2;
+                raw_biomes.resize(static_cast<std::size_t>(quart_y_count) * 25);
+                for (int qy = 0; qy < quart_y_count; ++qy) {
+                    for (int qz = 0; qz < 5; ++qz) {
+                        for (int qx = 0; qx < 5; ++qx) {
+                            raw_biomes[static_cast<std::size_t>((qy * 5 + qz) * 5 + qx)] =
+                                raw_biome_name_at_quart((base_qx + qx) * 4,
+                                    (base_qy + qy) * 4, (base_qz + qz) * 4);
+                        }
+                    }
                 }
             }
             const auto section_biome = [&](std::int32_t bx, std::int32_t by, std::int32_t bz) {
@@ -696,8 +728,16 @@ namespace terila::world::worldgen {
                     return biomes_[static_cast<std::size_t>(biome_at(bx, by, bz,
                         climate))].id;
                 }
-                const std::string* name =
-                    column_candidates[column].resolve(depth_at(bx, by, bz));
+                const std::int32_t qx = bx >> 2;
+                const std::int32_t qy = by >> 2;
+                const std::int32_t qz = bz >> 2;
+                std::int32_t dx = 0;
+                std::int32_t dy = 0;
+                std::int32_t dz = 0;
+                BiomeParameters::zoom_corner(zoom_seed_, qx, qy, qz, dx, dy, dz);
+                const std::string* name = raw_biomes[static_cast<std::size_t>(
+                    (((qy - (min_y_ >> 2)) + dy) * 5 + ((qz - (wz0 >> 2)) + dz)) * 5 +
+                    ((qx - (wx0 >> 2)) + dx))];
                 int index = name == nullptr ? -1 : biome_index_for(*name);
                 if (index < 0) {
                     index = fallback_biome(climate.temperature, climate.humidity,
@@ -1090,7 +1130,7 @@ namespace terila::world::worldgen {
             slot.cx = cx;
             slot.cz = cz;
             slot.valid = true;
-            slot.name = biome_cell_name_at(x, 0, z);
+            slot.name = raw_biome_name_at_quart(x, 0, z);
             return slot.name;
         }
 
@@ -2109,6 +2149,7 @@ namespace terila::world::worldgen {
         std::shared_ptr<gpu::DensityPlan> gpu_plan_;
         bool gpu_ready_ = false;
         std::uint32_t seed_ = 0x51ED2C3u;
+        std::int64_t zoom_seed_ = 0;
         mutable std::shared_ptr<BlockSampleCache> block_cache_ =
             std::make_shared<BlockSampleCache>();
         std::uint64_t cache_salt_ = 1;

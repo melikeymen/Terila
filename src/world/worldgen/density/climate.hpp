@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <utility>
 #include <string>
@@ -234,6 +235,158 @@ namespace terila::world::worldgen {
         // The nearest entry, for parameter sets written as single points (the nether).
         const std::string* find_nearest(const std::array<double, 6>& climate) const {
             return nearest(climate);
+        }
+
+        // Java's long hash of the world seed: SHA-256 over the eight little endian seed
+        // bytes, the first eight digest bytes read back as a little endian long.
+        static std::int64_t obfuscate_seed(std::int64_t seed) noexcept {
+            static constexpr std::uint32_t kRound[64] = {
+                0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu,
+                0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u,
+                0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u,
+                0xc19bf174u, 0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+                0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau, 0x983e5152u,
+                0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u,
+                0x06ca6351u, 0x14292967u, 0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu,
+                0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+                0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u,
+                0xd6990624u, 0xf40e3585u, 0x106aa070u, 0x19a4c116u, 0x1e376c08u,
+                0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu,
+                0x682e6ff3u, 0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+                0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+            };
+            std::uint32_t state[8] = {
+                0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+                0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+            };
+            std::uint8_t block[64]{};
+            const std::uint64_t bits = static_cast<std::uint64_t>(seed);
+            for (int i = 0; i < 8; ++i) {
+                block[i] = static_cast<std::uint8_t>(bits >> (8 * i));
+            }
+            block[8] = 0x80u;
+            block[63] = 64u;
+            std::uint32_t words[64]{};
+            for (int i = 0; i < 16; ++i) {
+                words[i] = (static_cast<std::uint32_t>(block[i * 4]) << 24) |
+                    (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
+                    (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
+                    static_cast<std::uint32_t>(block[i * 4 + 3]);
+            }
+            for (int i = 16; i < 64; ++i) {
+                const std::uint32_t a = words[i - 15];
+                const std::uint32_t b = words[i - 2];
+                const std::uint32_t s0 = (a >> 7 | a << 25) ^ (a >> 18 | a << 14) ^ (a >> 3);
+                const std::uint32_t s1 = (b >> 17 | b << 15) ^ (b >> 19 | b << 13) ^ (b >> 10);
+                words[i] = words[i - 16] + s0 + words[i - 7] + s1;
+            }
+            std::uint32_t a = state[0];
+            std::uint32_t b = state[1];
+            std::uint32_t c = state[2];
+            std::uint32_t d = state[3];
+            std::uint32_t e = state[4];
+            std::uint32_t f = state[5];
+            std::uint32_t g = state[6];
+            std::uint32_t h = state[7];
+            for (int i = 0; i < 64; ++i) {
+                const std::uint32_t s1 = (e >> 6 | e << 26) ^ (e >> 11 | e << 21) ^ (e >> 25 | e << 7);
+                const std::uint32_t ch = (e & f) ^ (~e & g);
+                const std::uint32_t temp1 = h + s1 + ch + kRound[i] + words[i];
+                const std::uint32_t s0 = (a >> 2 | a << 30) ^ (a >> 13 | a << 19) ^ (a >> 22 | a << 10);
+                const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+                const std::uint32_t temp2 = s0 + maj;
+                h = g;
+                g = f;
+                f = e;
+                e = d + temp1;
+                d = c;
+                c = b;
+                b = a;
+                a = temp1 + temp2;
+            }
+            state[0] += a;
+            state[1] += b;
+            state[2] += c;
+            state[3] += d;
+            state[4] += e;
+            state[5] += f;
+            state[6] += g;
+            state[7] += h;
+            std::uint8_t digest[32]{};
+            for (int i = 0; i < 8; ++i) {
+                digest[i * 4] = static_cast<std::uint8_t>(state[i] >> 24);
+                digest[i * 4 + 1] = static_cast<std::uint8_t>(state[i] >> 16);
+                digest[i * 4 + 2] = static_cast<std::uint8_t>(state[i] >> 8);
+                digest[i * 4 + 3] = static_cast<std::uint8_t>(state[i]);
+            }
+            std::uint64_t first = 0;
+            for (int i = 7; i >= 0; --i) {
+                first = (first << 8) | digest[i];
+            }
+            return static_cast<std::int64_t>(first);
+        }
+
+        // The biome zoom: each 4x4x4 cell names a box on the quart grid by drawing a
+        // fiddle offset for each of the eight corners around it and taking the closest.
+        // It is the same zoom the game runs when it fills a chunk's biome palette.
+        static void zoom_corner(std::int64_t zoom_seed, std::int32_t qx, std::int32_t qy,
+            std::int32_t qz, std::int32_t& dx, std::int32_t& dy, std::int32_t& dz) noexcept {
+            double best = std::numeric_limits<double>::infinity();
+            dx = 0;
+            dy = 0;
+            dz = 0;
+            for (int i = 0; i < 8; ++i) {
+                const bool even_x = (i & 4) == 0;
+                const bool even_y = (i & 2) == 0;
+                const bool even_z = (i & 1) == 0;
+                const std::int32_t cx = qx + (even_x ? 0 : 1);
+                const std::int32_t cy = qy + (even_y ? 0 : 1);
+                const std::int32_t cz = qz + (even_z ? 0 : 1);
+                std::int64_t fiddle = prepare_fiddle(zoom_seed, cx, cy, cz);
+                const double fx = fiddle_of(fiddle);
+                fiddle = next_fiddle(zoom_seed, fiddle);
+                const double fy = fiddle_of(fiddle);
+                fiddle = next_fiddle(zoom_seed, fiddle);
+                const double fz = fiddle_of(fiddle);
+                const double xx = (even_x ? 0.0 : -1.0) + fx;
+                const double yy = (even_y ? 0.0 : -1.0) + fy;
+                const double zz = (even_z ? 0.0 : -1.0) + fz;
+                const double distance = xx * xx + yy * yy + zz * zz;
+                if (distance < best) {
+                    best = distance;
+                    dx = even_x ? 0 : 1;
+                    dy = even_y ? 0 : 1;
+                    dz = even_z ? 0 : 1;
+                }
+            }
+        }
+
+        static std::int64_t lcg_next(std::int64_t rval, std::int64_t add) noexcept {
+            const std::uint64_t r = static_cast<std::uint64_t>(rval);
+            const std::uint64_t value =
+                r * (r * 6364136223846793005ULL + 1442695040888963407ULL);
+            return static_cast<std::int64_t>(value + static_cast<std::uint64_t>(add));
+        }
+
+        static std::int64_t prepare_fiddle(std::int64_t seed, std::int32_t x,
+            std::int32_t y, std::int32_t z) noexcept {
+            std::int64_t value = lcg_next(seed, x);
+            value = lcg_next(value, y);
+            value = lcg_next(value, z);
+            value = lcg_next(value, x);
+            value = lcg_next(value, y);
+            return lcg_next(value, z);
+        }
+
+        static std::int64_t next_fiddle(std::int64_t seed, std::int64_t value) noexcept {
+            return lcg_next(value, seed);
+        }
+
+        static double fiddle_of(std::int64_t value) noexcept {
+            std::int64_t shifted = value >> 24;
+            shifted = ((shifted % 1024) + 1024) % 1024;
+            const double uniform = static_cast<double>(shifted) / 1024.0;
+            return (uniform - 0.5) * 0.9;
         }
 
         // A column keeps its five non-depth axes fixed, so the bucket scan can be done once
