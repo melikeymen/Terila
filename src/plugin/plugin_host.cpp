@@ -637,6 +637,7 @@ namespace terila::plugin {
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
         // iterating is its own.
         std::vector<std::string> listeners;
+        listeners.reserve(plugins_.size());
         for (const Plugin& plugin : plugins_) {
             if (!plugin.enabled) continue;
             if (std::find(plugin.effective.begin(), plugin.effective.end(),
@@ -845,6 +846,7 @@ namespace terila::plugin {
         // News rather than a claim: every holder hears it, and there is nothing to answer. The
         // ids are collected first because a plugin that traps is released mid-loop.
         std::vector<std::string> listeners;
+        listeners.reserve(plugins_.size());
         for (const Plugin& plugin : plugins_) {
             if (!plugin.enabled) continue;
             if (std::find(plugin.effective.begin(), plugin.effective.end(),
@@ -883,6 +885,7 @@ namespace terila::plugin {
         std::int32_t z, std::int32_t state, bool placed) {
 #if defined(TERILA_HAVE_WASMTIME)
         std::vector<std::string> listeners;
+        listeners.reserve(plugins_.size());
         for (const Plugin& plugin : plugins_) {
             if (!plugin.enabled) continue;
             if (std::find(plugin.effective.begin(), plugin.effective.end(),
