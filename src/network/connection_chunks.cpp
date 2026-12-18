@@ -624,6 +624,8 @@ namespace terila::network {
         // half the player is moving into goes first: the corner of a ring can wait, the column
         // he is about to fly over cannot.
         std::vector<ChunkPos> ring_cells;
+        ring_cells.reserve(static_cast<std::size_t>(view_distance_ + 2) *
+            static_cast<std::size_t>(view_distance_ + 2) * 4);
         for (int ring = 0; ring <= view_distance_ + 1; ++ring) {
             ring_cells.clear();
             for (int dz = -ring; dz <= ring; ++dz) {
