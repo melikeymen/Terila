@@ -405,6 +405,19 @@ namespace terila::world::worldgen {
             qz = (winner & 1) == 0 ? pz : pz + 1;
         }
 
+        // The three fiddle offsets of one quart corner: the biome zoom uses them to pull a
+        // query point towards or away from the corner's raw biome. A whole chunk computes
+        // them once per corner and reuses them for every block it covers.
+        static void fiddle_offsets(std::int64_t zoom_seed, std::int32_t qx, int qy,
+            std::int32_t qz, double& fx, double& fy, double& fz) noexcept {
+            std::int64_t fiddle = prepare_fiddle(zoom_seed, qx, qy, qz);
+            fx = fiddle_of(fiddle);
+            fiddle = next_fiddle(zoom_seed, fiddle);
+            fy = fiddle_of(fiddle);
+            fiddle = next_fiddle(zoom_seed, fiddle);
+            fz = fiddle_of(fiddle);
+        }
+
         static std::int64_t lcg_next(std::int64_t rval, std::int64_t add) noexcept {
             const std::uint64_t r = static_cast<std::uint64_t>(rval);
             const std::uint64_t value =

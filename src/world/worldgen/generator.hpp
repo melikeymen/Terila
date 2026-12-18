@@ -706,22 +706,36 @@ namespace terila::world::worldgen {
 
             // The packing itself lives in its own header: this stage only hands over the
             // block array and the biome of a position.
-            // The section biome grid asks the same sixteen columns at every fourth height,
-            // so the climate boxes of each column are picked out once and each height only
-            // tests the depth range of the boxes that match the column's other five axes.
-            const int quart_y_count = section_count_ * 4 + 1;
-            std::vector<const std::string*> raw_biomes;
+            // The 26.x section holds a biome for every block. Its corners are the quart
+            // cells in a one cell margin around the chunk: each corner carries its raw
+            // biome and three fiddle offsets, so a block only compares its eight corners
+            // and picks the closest one, like the game's chunk biome resolver does.
+            const int corner_y_count = section_count_ * 4 + 2;
+            struct BiomeCorner {
+                int index = -1;
+                double fx = 0.0;
+                double fy = 0.0;
+                double fz = 0.0;
+            };
+            std::vector<BiomeCorner> corners;
+            const std::int32_t base_qx = wx0 >> 2;
+            const std::int32_t base_qy = min_y_ >> 2;
+            const std::int32_t base_qz = wz0 >> 2;
             if (kind_ == DimensionKind::Overworld) {
-                const std::int32_t base_qx = wx0 >> 2;
-                const std::int32_t base_qy = min_y_ >> 2;
-                const std::int32_t base_qz = wz0 >> 2;
-                raw_biomes.resize(static_cast<std::size_t>(quart_y_count) * 25);
-                for (int qy = 0; qy < quart_y_count; ++qy) {
-                    for (int qz = 0; qz < 5; ++qz) {
-                        for (int qx = 0; qx < 5; ++qx) {
-                            raw_biomes[static_cast<std::size_t>((qy * 5 + qz) * 5 + qx)] =
-                                raw_biome_name_at_quart((base_qx + qx) * 4,
-                                    (base_qy + qy) * 4, (base_qz + qz) * 4);
+                corners.resize(static_cast<std::size_t>(corner_y_count) * 36);
+                for (int cy = 0; cy < corner_y_count; ++cy) {
+                    const std::int32_t qy = base_qy - 1 + cy;
+                    for (int cz = 0; cz < 6; ++cz) {
+                        const std::int32_t qz = base_qz - 1 + cz;
+                        for (int cx = 0; cx < 6; ++cx) {
+                            const std::int32_t qx = base_qx - 1 + cx;
+                            BiomeCorner& corner = corners[static_cast<std::size_t>(
+                                (cy * 6 + cz) * 6 + cx)];
+                            BiomeParameters::fiddle_offsets(zoom_seed_, qx, qy, qz,
+                                corner.fx, corner.fy, corner.fz);
+                            const std::string* name = raw_biome_name_at_quart(
+                                qx * 4, qy * 4, qz * 4);
+                            corner.index = name == nullptr ? -1 : biome_index_for(*name);
                         }
                     }
                 }
@@ -734,17 +748,34 @@ namespace terila::world::worldgen {
                     return biomes_[static_cast<std::size_t>(biome_at(bx, by, bz,
                         climate))].id;
                 }
-                const std::int32_t qx = bx >> 2;
-                const std::int32_t qy = by >> 2;
-                const std::int32_t qz = bz >> 2;
-                std::int32_t dx = 0;
-                std::int32_t dy = 0;
-                std::int32_t dz = 0;
-                BiomeParameters::zoom_corner(zoom_seed_, qx, qy, qz, dx, dy, dz);
-                const std::string* name = raw_biomes[static_cast<std::size_t>(
-                    (((qy - (min_y_ >> 2)) + dy) * 5 + ((qz - (wz0 >> 2)) + dz)) * 5 +
-                    ((qx - (wx0 >> 2)) + dx))];
-                int index = name == nullptr ? -1 : biome_index_for(*name);
+                const std::int32_t ax = bx - 2;
+                const int ay = by - 2;
+                const std::int32_t az = bz - 2;
+                const int px = (ax >> 2) - base_qx + 1;
+                const int py = (ay >> 2) - base_qy + 1;
+                const int pz = (az >> 2) - base_qz + 1;
+                const double fx = static_cast<double>(ax & 3) / 4.0;
+                const double fy = static_cast<double>(ay & 3) / 4.0;
+                const double fz = static_cast<double>(az & 3) / 4.0;
+                int best = -1;
+                double best_distance = std::numeric_limits<double>::infinity();
+                for (int i = 0; i < 8; ++i) {
+                    const bool even_x = (i & 4) == 0;
+                    const bool even_y = (i & 2) == 0;
+                    const bool even_z = (i & 1) == 0;
+                    const BiomeCorner& corner = corners[static_cast<std::size_t>(
+                        ((py + (even_y ? 0 : 1)) * 6 + (pz + (even_z ? 0 : 1))) * 6 +
+                        (px + (even_x ? 0 : 1)))];
+                    const double dx = (even_x ? fx : fx - 1.0) + corner.fx;
+                    const double dy = (even_y ? fy : fy - 1.0) + corner.fy;
+                    const double dz = (even_z ? fz : fz - 1.0) + corner.fz;
+                    const double distance = dx * dx + dy * dy + dz * dz;
+                    if (distance < best_distance) {
+                        best_distance = distance;
+                        best = corner.index;
+                    }
+                }
+                int index = best;
                 if (index < 0) {
                     index = fallback_biome(climate.temperature, climate.humidity,
                         climate.continents);

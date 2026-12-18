@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Chunk section biome containers are now filled at full block resolution. The section
+  container keeps one biome per 16x16x16 block cell, so the generator builds the corner
+  quart grid with a one cell margin, precomputes each corner's fiddle offsets once, and
+  picks the closest corner for every block instead of repeating one climate sample over a
+  4x4x4 block cell.
 - Lush cave `vegetation_patch` and `waterlogged_vegetation_patch` features now run from the
   data. The pass places moss and clay floors, honours the ground replacement tag, floods the
   enclosed surface cells of waterlogged patches, and steps the `environment_scan` placement
