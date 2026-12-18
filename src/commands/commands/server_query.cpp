@@ -30,6 +30,7 @@ namespace terila::commands {
 
             const auto players = origin.game->players();
             std::string names;
+            names.reserve(players.size() * 24);
             for (const auto& player : players) {
                 if (!names.empty()) {
                     names += ", ";

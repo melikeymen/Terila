@@ -37,6 +37,7 @@ namespace terila::commands {
             }
 
             std::string text;
+            text.reserve(parts.size() * 32);
             for (const auto& part : parts) {
                 if (!text.empty()) {
                     text += ", ";
