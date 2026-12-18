@@ -1,4 +1,4 @@
-﻿#include <asio.hpp>
+#include <asio.hpp>
 #include <csignal>
 #ifdef _WIN32
 #include <windows.h>
@@ -455,7 +455,7 @@ int main() {
     terila::world::WorldGenerator& world_terrain =
         terila::world::WorldContext::shared().generator(terila::world::DimensionKind::Overworld);
     const auto resolve_block_id = [&data](std::string_view name) -> std::optional<std::int32_t> {
-        const auto it = data.block_state_ids.find(std::string(name));
+        const auto it = data.block_state_ids.find(name);
         return it == data.block_state_ids.end() ? std::nullopt
             : std::optional<std::int32_t>(it->second);
     };

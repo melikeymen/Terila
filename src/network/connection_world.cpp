@@ -15,7 +15,7 @@
 namespace terila::network {
 
     std::optional<std::int32_t> Connection::block_state(std::string_view name) const {
-        const auto it = data_.block_state_ids.find(std::string(name));
+        const auto it = data_.block_state_ids.find(name);
         if (it == data_.block_state_ids.end()) return std::nullopt;
         return it->second;
     }
