@@ -7,6 +7,18 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Lush cave `vegetation_patch` and `waterlogged_vegetation_patch` features now run from the
+  data. The pass places moss and clay floors, honours the ground replacement tag, floods the
+  enclosed surface cells of waterlogged patches, and steps the `environment_scan` placement
+  down from the anchor. The block match of the nine chunk parity sample rose from 97.33% to
+  97.42%.
+- Vein placement now uses the block-resolution zoomed biome the 26.x chunk container holds
+  instead of the raw quart-cell biome. The eight corner fiddle offsets are evaluated at the
+  block's fractional position inside its quart cell, the same way the game tests a feature
+  anchor, and a per-thread cache keeps each raw quart corner once.
+- The ore air-exposure check now treats neighbours outside the build height as air and stops
+  testing further targets after the first matching target, as the game does. This keeps the
+  random stream and the buried ore counts in step.
 - Aquifer fluid blending now matches vanilla. The similarity helper named a parameter `far`,
   which the Windows headers define as an empty macro, so the expression compiled as `-close`
   and every blended cell pushed rock over the cave. The parameters are renamed, the aquifer
@@ -55,6 +67,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Features rooted in a neighbouring chunk can read the carved terrain of the eight chunks
+  around it, so veins and vegetation patches that cross a chunk border land on the same cave
+  floor as vanilla. The terrain of chunks farther than one chunk away is no longer built for
+  these reads, which cuts the extra terrain work to the ring the game's feature stage can
+  actually write into.
 - Plugins can read and change player inventories through the new `items` service:
   `items.read` opens `Items::read`, which copies one slot's item id and count into an
   `abi::ItemSlot`, while `items.write` adds `Items::write` and `Items::give`. Slots 0..8 are

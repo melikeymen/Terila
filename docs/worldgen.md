@@ -482,3 +482,18 @@ Ordered roughly by risk-of-silent-divergence:
   the 3–4 highest-value types, not all ~60 vanilla features.
 - Don't break `TERILA_WORLDGEN_TIME` instrumentation — it's the only
   per-stage visibility we have.
+
+---
+
+## 9. Lush cave patches and border features
+
+- `vegetation_patch` and `waterlogged_vegetation_patch` are parsed from `features.json`
+  and run in the ore decoration pass. Moss and clay ground replacement, the
+  `environment_scan` change, and enclosed-cell flooding match the game on the chunk
+  interior.
+- The feature pass walks the 3x3 chunk origins around the chunk being generated and
+  writes only into the current chunk, the same reach the game's feature write radius
+  gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after
+  the carvers.
+- The feature biome test uses the block-resolution zoomed biome (the 26.4 chunk biome
+  container) instead of the raw quart-cell biome.

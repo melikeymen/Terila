@@ -53,7 +53,9 @@ namespace terila::world::worldgen {
         // block read of this chunk gives: the veins the game itself would have drawn.
         void decorate(std::int32_t cx, std::int32_t cz, std::vector<std::int32_t>& blocks,
             int sea_level,
-            const std::function<int(std::int32_t, int, std::int32_t)>& biome_at) const {
+            const std::function<int(std::int32_t, int, std::int32_t)>& biome_at,
+            const std::function<std::int32_t(std::int32_t, int, std::int32_t)>& terrain_at =
+                {}) const {
             if (!decoration_.loaded()) {
                 return;
             }
@@ -68,6 +70,7 @@ namespace terila::world::worldgen {
             view.water = water_;
             view.lava = lava_;
             view.biome_at = biome_at;
+            view.terrain_at = terrain_at;
 
             OreDecoration::Overlay overlay;
             decoration_.decorate(view, overlay);

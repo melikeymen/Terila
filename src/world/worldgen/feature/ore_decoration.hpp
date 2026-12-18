@@ -19,6 +19,7 @@
 #include "log/logger.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -49,6 +50,9 @@ namespace terila::world::worldgen {
         std::int32_t water = 0;
         std::int32_t lava = 0;
         std::function<int(std::int32_t, int, std::int32_t)> biome_at;
+        // The blocks of a chunk outside the one being generated, or -1 when the pass has
+        // none: a feature rooted in a neighbour chunk still sees the cave it grows in.
+        std::function<std::int32_t(std::int32_t, int, std::int32_t)> terrain_at;
     };
 
     class OreDecoration {
@@ -118,12 +122,6 @@ namespace terila::world::worldgen {
             pass.view = &view;
             pass.overlay = &overlay;
             pass.heights.resize(256);
-            for (int lz = 0; lz < 16; ++lz) {
-                for (int lx = 0; lx < 16; ++lx) {
-                    pass.heights[static_cast<std::size_t>(lz) * 16 +
-                        static_cast<std::size_t>(lx)] = ocean_floor(view, lx, lz);
-                }
-            }
 
             // A vein is centred in its own chunk but its body reaches across the border, and
             // the game lets the features of the surrounding chunks write into the one being
@@ -149,12 +147,13 @@ namespace terila::world::worldgen {
         // Every step of the decoration order for one chunk origin, seeded the way the game
         // seeds a chunk's features so the same seed always grows the same veins.
         void decorate_from(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
+            fill_heights(pass, origin_x, origin_z);
             const std::int64_t decoration = decoration_seed(origin_x, origin_z);
             for (std::size_t step = 0; step < steps_.size(); ++step) {
                 const std::vector<Entry>& order = steps_[step];
                 for (std::size_t position = 0; position < order.size(); ++position) {
                     const Entry& entry = order[position];
-                    if (entry.ore < 0 && entry.disk < 0) {
+                    if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -168,12 +167,24 @@ namespace terila::world::worldgen {
                                 vein(pass, feature, random, x, y, z);
                             });
                     }
-                    else {
+                    else if (entry.disk >= 0) {
                         const DiskFeature& feature = disks_[static_cast<std::size_t>(
                             entry.disk)];
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, feature.radius_max, [&](int x, int y, int z) {
                                 disk(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else {
+                        const PatchFeature& feature = patches_[static_cast<std::size_t>(
+                            entry.patch)];
+                        int reach = 0;
+                        for (const PatchBody& body : feature.bodies) {
+                            reach = std::max(reach, body.radius.max + 1);
+                        }
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, reach, [&](int x, int y, int z) {
+                                patch(pass, feature, random, x, y, z);
                             });
                     }
                 }
@@ -230,7 +241,7 @@ namespace terila::world::worldgen {
         // vein target, plus the offset every read can carry and the fluid and solid tests a
         // disk asks about.
         struct BlockPredicate {
-            enum class Kind : std::uint8_t { Never, Block, Fluid, Solid, All, Any, Not };
+            enum class Kind : std::uint8_t { Never, Block, Fluid, Solid, Tag, Always, All, Any, Not };
 
             Kind kind = Kind::Never;
             std::unordered_set<std::int32_t> states;
@@ -247,6 +258,7 @@ namespace terila::world::worldgen {
         struct Modifier {
             enum class Kind : std::uint8_t {
                 Count, Rarity, InSquare, HeightRange, Biome, Heightmap, Filter, Offset,
+                EnvironmentScan,
             };
 
             struct Anchor {
@@ -266,6 +278,10 @@ namespace terila::world::worldgen {
             int dy = 0;
             int dz = 0;
             BlockPredicate filter;
+            BlockPredicate target;
+            BlockPredicate allowed;
+            int max_steps = 0;
+            int step_y = 0;
             Anchor min_anchor;
             Anchor max_anchor;
         };
@@ -294,12 +310,44 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // One cave vegetation patch: a carpet of moss or clay spread over a cave floor or
+        // ceiling. The data gives the replaceable blocks, the ground state and the depth or
+        // radius ranges; a boolean selector feature carries two of these and rolls which one
+        // runs.
+        struct IntRange {
+            int min = 0;
+            int max = 0;
+            bool uniform = false;
+        };
+
+        struct PatchBody {
+            bool waterlogged = false;
+            bool ceiling = false;
+            std::unordered_set<std::int32_t> replaceable;
+            std::int32_t ground = -1;
+            IntRange depth;
+            IntRange radius;
+            int vertical_range = 0;
+            float extra_bottom = 0.0f;
+            float extra_edge = 0.0f;
+            float vegetation_chance = 0.0f;
+        };
+
+        struct PatchFeature {
+            std::string name;
+            bool random_boolean = false;
+            std::vector<PatchBody> bodies;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
             std::string name;
             int ore = -1;
             int disk = -1;
+            int patch = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -482,6 +530,14 @@ namespace terila::world::worldgen {
             else if (type == "minecraft:solid") {
                 predicate.kind = BlockPredicate::Kind::Solid;
             }
+            else if (type == "minecraft:matching_block_tag") {
+                const auto found = tags_.find(value.value("tag", std::string()));
+                if (found != tags_.end()) {
+                    predicate.states = found->second;
+                }
+                predicate.kind = predicate.states.empty() ? BlockPredicate::Kind::Never
+                    : BlockPredicate::Kind::Tag;
+            }
             else if (type == "minecraft:all_of" || type == "minecraft:any_of") {
                 predicate.kind = type == "minecraft:all_of" ? BlockPredicate::Kind::All
                     : BlockPredicate::Kind::Any;
@@ -545,6 +601,115 @@ namespace terila::world::worldgen {
                 feature.rules.emplace_back(std::move(condition), *state);
             }
             return feature.fallback >= 0 || !feature.rules.empty();
+        }
+
+        static bool parse_int_range(const Json& value, IntRange& out) {
+            if (value.is_number()) {
+                out.min = out.max = static_cast<int>(value.get<double>());
+                out.uniform = false;
+                return true;
+            }
+            if (!value.is_object()) {
+                return false;
+            }
+            const std::string type = value.value("type", std::string());
+            if (type == "minecraft:uniform") {
+                out.min = value.value("min_inclusive", 0);
+                out.max = value.value("max_inclusive", 0);
+                out.uniform = true;
+                return out.max >= out.min;
+            }
+            if (type == "minecraft:constant") {
+                out.min = out.max = value.value("value", 0);
+                out.uniform = false;
+                return true;
+            }
+            return false;
+        }
+
+        // A vegetation patch lays a ground state over replaceable cave blocks. Its fields are
+        // the provider of the block, the replaceable set (a tag or a list), the surface it
+        // hugs, the depth and radius ranges and the chances that widen the patch.
+        bool parse_patch_body(const Json& config, PatchBody& body) const {
+            if (!config.is_object()) {
+                return false;
+            }
+            const std::string type = config.value("type", std::string());
+            if (type != "minecraft:vegetation_patch" &&
+                type != "minecraft:waterlogged_vegetation_patch") {
+                return false;
+            }
+            body.waterlogged = type == "minecraft:waterlogged_vegetation_patch";
+            const std::string surface = config.value("surface", std::string());
+            if (surface == "ceiling") {
+                body.ceiling = true;
+            }
+            else if (surface != "floor") {
+                return false;
+            }
+            if (!config.contains("replaceable")) {
+                return false;
+            }
+            const Json& replaceable = config["replaceable"];
+            const auto add_state = [&](const std::string& id) {
+                if (const auto state = block_(id)) {
+                    body.replaceable.insert(*state);
+                }
+            };
+            if (replaceable.is_string()) {
+                const std::string id = replaceable.get<std::string>();
+                if (!id.empty() && id.front() == '#') {
+                    const auto tag = tags_.find(id.substr(1));
+                    if (tag == tags_.end()) {
+                        return false;
+                    }
+                    body.replaceable.insert(tag->second.begin(), tag->second.end());
+                }
+                else {
+                    add_state(id);
+                }
+            }
+            else if (replaceable.is_array()) {
+                for (const auto& entry : replaceable) {
+                    if (entry.is_string()) {
+                        add_state(entry.get<std::string>());
+                    }
+                }
+            }
+            else {
+                return false;
+            }
+            if (body.replaceable.empty()) {
+                return false;
+            }
+            const Json& ground = config.value("ground_state", Json());
+            std::optional<std::int32_t> ground_state;
+            if (ground.is_string()) {
+                ground_state = block_(ground.get<std::string>());
+            }
+            else if (ground.is_object() && ground.contains("id") &&
+                ground["id"].is_string()) {
+                ground_state = block_(ground["id"].get<std::string>());
+            }
+            if (!ground_state) {
+                return false;
+            }
+            body.ground = *ground_state;
+            if (!parse_int_range(config.value("depth", Json()), body.depth) ||
+                !parse_int_range(config.value("xz_radius", Json()), body.radius)) {
+                return false;
+            }
+            if (body.depth.max < 1 || body.radius.max < 0) {
+                return false;
+            }
+            body.vertical_range = config.value("vertical_range", 0);
+            if (body.vertical_range < 1) {
+                return false;
+            }
+            body.extra_bottom = config.value("extra_bottom_block_chance", 0.0f);
+            body.extra_edge = config.value("extra_edge_column_chance", 0.0f);
+            body.vegetation_chance = config.value("vegetation_chance", 0.0f);
+            return true;
         }
 
         static Modifier::Anchor parse_anchor(const Json& value) {
@@ -658,6 +823,28 @@ namespace terila::world::worldgen {
                     modifier.kind = Modifier::Kind::Filter;
                     modifier.filter = parse_block_predicate(entry.value("predicate", Json()));
                 }
+                else if (type == "minecraft:environment_scan") {
+                    modifier.kind = Modifier::Kind::EnvironmentScan;
+                    const std::string direction =
+                        entry.value("direction_of_search", std::string());
+                    if (direction == "up") {
+                        modifier.step_y = 1;
+                    }
+                    else if (direction == "down") {
+                        modifier.step_y = -1;
+                    }
+                    else {
+                        return false;
+                    }
+                    modifier.max_steps = entry.value("max_steps", 12);
+                    if (modifier.max_steps < 1 || modifier.max_steps > 32) {
+                        return false;
+                    }
+                    modifier.target = parse_block_predicate(entry.value("target_condition", Json()));
+                    modifier.allowed = entry.contains("allowed_search_condition")
+                        ? parse_block_predicate(entry["allowed_search_condition"])
+                        : BlockPredicate{ BlockPredicate::Kind::Always };
+                }
                 else {
                     return false;
                 }
@@ -733,6 +920,70 @@ namespace terila::world::worldgen {
                 features_.push_back(std::move(feature));
             }
 
+            std::unordered_map<std::string, int> patch_index_of;
+            for (const auto& [id, data] : placed_) {
+                const std::string configured = data.value("feature", std::string());
+                const auto found = configured_.find(configured);
+                if (found == configured_.end()) {
+                    continue;
+                }
+                const Json& config = found->second;
+                const std::string type = config.value("type", std::string());
+                PatchFeature patch;
+                patch.name = id;
+                if (type == "minecraft:vegetation_patch" ||
+                    type == "minecraft:waterlogged_vegetation_patch") {
+                    PatchBody body;
+                    if (!parse_patch_body(config, body)) {
+                        continue;
+                    }
+                    patch.bodies.push_back(std::move(body));
+                }
+                else if (type == "minecraft:random_boolean_selector") {
+                    const auto branch = [&](const Json& entry, PatchBody& out) -> bool {
+                        std::string target;
+                        if (entry.is_string()) {
+                            target = entry.get<std::string>();
+                        }
+                        else if (entry.is_object()) {
+                            const Json& feature = entry.contains("feature")
+                                ? entry["feature"] : entry;
+                            if (feature.is_string()) {
+                                target = feature.get<std::string>();
+                            }
+                            else if (feature.is_object() && feature.contains("feature") &&
+                                feature["feature"].is_string()) {
+                                target = feature["feature"].get<std::string>();
+                            }
+                        }
+                        if (target.empty()) {
+                            return false;
+                        }
+                        const auto branch_config = configured_.find(target);
+                        return branch_config != configured_.end() &&
+                            parse_patch_body(branch_config->second, out);
+                    };
+                    PatchBody when_true;
+                    PatchBody when_false;
+                    if (!branch(config.value("feature_true", Json()), when_true) ||
+                        !branch(config.value("feature_false", Json()), when_false)) {
+                        continue;
+                    }
+                    patch.random_boolean = true;
+                    patch.bodies.push_back(std::move(when_true));
+                    patch.bodies.push_back(std::move(when_false));
+                }
+                else {
+                    continue;
+                }
+                if (!parse_modifiers(data["placement"], patch.modifiers)) {
+                    continue;
+                }
+                patch.biomes.assign(biome_names_.size(), 0);
+                patch_index_of[id] = static_cast<int>(patches_.size());
+                patches_.push_back(std::move(patch));
+            }
+
             // Which biome grows which ore, so the biome modifier answers the way the game's
             // biome generation settings do.
             for (const auto& [biome_id, data] : biomes_) {
@@ -764,6 +1015,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto patch = patch_index_of.find(entry.get<std::string>());
+                        if (patch != patch_index_of.end()) {
+                            PatchFeature& feature = patches_[static_cast<std::size_t>(
+                                patch->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -781,6 +1040,7 @@ namespace terila::world::worldgen {
             std::string name;
             int ore = -1;
             int disk = -1;
+            int patch = -1;
         };
 
         void build_order() {
@@ -820,6 +1080,7 @@ namespace terila::world::worldgen {
                                 node.name = name;
                                 node.ore = find_ore(name);
                                 node.disk = find_disk(name);
+                                node.patch = find_patch(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -909,7 +1170,7 @@ namespace terila::world::worldgen {
             for (int node : post) {
                 const Node& entry = nodes[static_cast<std::size_t>(node)];
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
-                    entry.ore, entry.disk });
+                    entry.ore, entry.disk, entry.patch });
             }
         }
 
@@ -925,6 +1186,15 @@ namespace terila::world::worldgen {
         int find_disk(const std::string& name) const {
             for (std::size_t index = 0; index < disks_.size(); ++index) {
                 if (disks_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_patch(const std::string& name) const {
+            for (std::size_t index = 0; index < patches_.size(); ++index) {
+                if (patches_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -1101,6 +1371,32 @@ namespace terila::world::worldgen {
                         y += modifier.dy;
                         z += modifier.dz;
                         break;
+                    case Modifier::Kind::EnvironmentScan: {
+                        bool found = false;
+                        if (modifier.allowed.matches(pass, x, y, z)) {
+                            for (int step = 0; step < modifier.max_steps; ++step) {
+                                if (modifier.target.matches(pass, x, y, z)) {
+                                    found = true;
+                                    break;
+                                }
+                                y += modifier.step_y;
+                                if (y < pass.view->min_y || y >= pass.view->world_top) {
+                                    drop = true;
+                                    break;
+                                }
+                                if (!modifier.allowed.matches(pass, x, y, z)) {
+                                    break;
+                                }
+                            }
+                            if (!drop && !found && modifier.target.matches(pass, x, y, z)) {
+                                found = true;
+                            }
+                        }
+                        if (!found) {
+                            drop = true;
+                        }
+                        break;
+                    }
                     }
                 }
                 if (drop) {
@@ -1154,6 +1450,116 @@ namespace terila::world::worldgen {
                 }
             }
             return feature.fallback;
+        }
+
+        static int sample_range(const IntRange& range, RandomSource& random) {
+            if (!range.uniform) {
+                return range.min;
+            }
+            return range.min + random.next_legacy_int(range.max - range.min + 1);
+        }
+
+        static bool is_air(const Pass& pass, int x, int y, int z) {
+            return current(pass, x, y, z) == pass.view->air;
+        }
+
+        // A block with a sturdy face covers a cave wall; air, water and lava do not.
+        static bool patch_solid(const Pass& pass, int x, int y, int z) {
+            const std::int32_t state = current(pass, x, y, z);
+            return state >= 0 && state != pass.view->air && state != pass.view->water &&
+                state != pass.view->lava;
+        }
+
+        bool place_patch_ground(Pass& pass, const PatchBody& body, int x, int& y, int z,
+            int depth) const {
+            const int step = body.ceiling ? 1 : -1;
+            for (int i = 0; i < depth; ++i) {
+                const std::int32_t below = current(pass, x, y, z);
+                if (body.ground != below) {
+                    if (body.replaceable.find(below) == body.replaceable.end()) {
+                        return i != 0;
+                    }
+                    if (inside(pass, x, y, z)) {
+                        write(pass, x, y, z, body.ground);
+                    }
+                    y += step;
+                }
+            }
+            return true;
+        }
+
+        // A vegetation patch: for every column of a round patch around the anchor, scan to the
+        // nearest cave surface and paint the ground state into the replaceable blocks below it.
+        // A waterlogged patch first turns the enclosed ground columns into water.
+        void patch(Pass& pass, const PatchFeature& feature, RandomSource& random,
+            std::int32_t ox, std::int32_t oy, std::int32_t oz) const {
+            const PatchBody* selected = &feature.bodies.front();
+            if (feature.random_boolean) {
+                const bool first = random.next_legacy_boolean();
+                selected = &feature.bodies[first ? 0 : 1];
+            }
+            const PatchBody& body = *selected;
+            const int step = body.ceiling ? 1 : -1;
+            const int x_radius = sample_range(body.radius, random) + 1;
+            const int z_radius = sample_range(body.radius, random) + 1;
+            std::vector<std::array<int, 3>> surface;
+            for (int dx = -x_radius; dx <= x_radius; ++dx) {
+                const bool x_edge = dx == -x_radius || dx == x_radius;
+                for (int dz = -z_radius; dz <= z_radius; ++dz) {
+                    const bool z_edge = dz == -z_radius || dz == z_radius;
+                    const bool corner = x_edge && z_edge;
+                    const bool edge_not_corner = (x_edge || z_edge) && !corner;
+                    if (corner) {
+                        continue;
+                    }
+                    if (edge_not_corner) {
+                        if (body.extra_edge == 0.0f ||
+                            !(random.next_legacy_float() <= body.extra_edge)) {
+                            continue;
+                        }
+                    }
+                    const int x = ox + dx;
+                    const int z = oz + dz;
+                    int y = oy;
+                    for (int i = 0; i < body.vertical_range && is_air(pass, x, y, z); ++i) {
+                        y += step;
+                    }
+                    for (int i = 0; i < body.vertical_range && !is_air(pass, x, y, z); ++i) {
+                        y -= step;
+                    }
+                    const int ground_y = y + step;
+                    if (is_air(pass, x, y, z) && patch_solid(pass, x, ground_y, z)) {
+                        int depth = sample_range(body.depth, random);
+                        if (body.extra_bottom > 0.0f &&
+                            random.next_legacy_float() < body.extra_bottom) {
+                            ++depth;
+                        }
+                        int cursor = ground_y;
+                        if (place_patch_ground(pass, body, x, cursor, z, depth)) {
+                            surface.push_back({ x, ground_y, z });
+                        }
+                    }
+                }
+            }
+            if (!body.waterlogged) {
+                return;
+            }
+            const auto exposed = [&](int x, int y, int z) {
+                return !patch_solid(pass, x, y - 1, z) || !patch_solid(pass, x, y, z - 1) ||
+                    !patch_solid(pass, x + 1, y, z) || !patch_solid(pass, x, y, z + 1) ||
+                    !patch_solid(pass, x - 1, y, z);
+            };
+            std::vector<std::array<int, 3>> flooded;
+            for (const auto& pos : surface) {
+                if (!exposed(pos[0], pos[1], pos[2])) {
+                    flooded.push_back(pos);
+                }
+            }
+            for (const auto& pos : flooded) {
+                if (inside(pass, pos[0], pos[1], pos[2])) {
+                    write(pass, pos[0], pos[1], pos[2], pass.view->water);
+                }
+            }
         }
 
         // The vein body: a line of growing spheres from one end to the other, every sphere
@@ -1342,30 +1748,76 @@ namespace terila::world::worldgen {
                     }
                 }
                 if (!skip_air_check && touches_air(pass, x, y, z)) {
-                    continue;
+                    return;
                 }
                 write(pass, x, y, z, target.state);
                 return;
             }
         }
 
+        void fill_heights(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
+            const DecorationView& view = *pass.view;
+            const bool own_chunk = (origin_x >> 4) == view.cx && (origin_z >> 4) == view.cz;
+            for (int lz = 0; lz < 16; ++lz) {
+                for (int lx = 0; lx < 16; ++lx) {
+                    const std::int32_t x = origin_x + lx;
+                    const std::int32_t z = origin_z + lz;
+                    int height = view.min_y - 1;
+                    for (int y = view.world_top - 1; y >= view.min_y; --y) {
+                        std::int32_t state = -1;
+                        if (view.terrain_at) {
+                            state = view.terrain_at(x, y, z);
+                        }
+                        else if (own_chunk) {
+                            state = (*view.blocks)[
+                                static_cast<std::size_t>(y - view.min_y) * 256 +
+                                static_cast<std::size_t>(z & 15) * 16 +
+                                static_cast<std::size_t>(x & 15)];
+                        }
+                        if (state >= 0 && state != view.air && state != view.water &&
+                            state != view.lava) {
+                            height = y;
+                            break;
+                        }
+                    }
+                    pass.heights[static_cast<std::size_t>(lz) * 16 +
+                        static_cast<std::size_t>(lx)] = height;
+                }
+            }
+        }
+
         static std::int32_t current(const Pass& pass, int x, int y, int z) {
-            if (x < pass.view->cx * 16 || x >= pass.view->cx * 16 + 16 ||
-                z < pass.view->cz * 16 || z >= pass.view->cz * 16 + 16 || y < pass.view->min_y ||
-                y >= pass.view->world_top) {
+            const int cx0 = pass.view->cx * 16;
+            const int cz0 = pass.view->cz * 16;
+            if (x >= cx0 && x < cx0 + 16 && z >= cz0 && z < cz0 + 16) {
+                if (y < pass.view->min_y || y >= pass.view->world_top) {
+                    return -1;
+                }
+                // Every write of this pass lands in the chunk array as well, so the array is
+                // the state of the chunk and a hash lookup on the overlay would only repeat it.
+                return (*pass.view->blocks)[
+                    static_cast<std::size_t>(y - pass.view->min_y) * 256 +
+                    static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)];
+            }
+            if (y < pass.view->min_y || y >= pass.view->world_top) {
                 return -1;
             }
-            // Every write of this pass lands in the chunk array as well, so the array is the
-            // state of the chunk and a hash lookup on the overlay would only repeat it.
-            return (*pass.view->blocks)[static_cast<std::size_t>(y - pass.view->min_y) * 256 +
-                static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)];
+            if (pass.view->terrain_at) {
+                return pass.view->terrain_at(x, y, z);
+            }
+            return -1;
         }
 
         static bool touches_air(const Pass& pass, int x, int y, int z) {
-            const int air = pass.view->air;
-            return current(pass, x + 1, y, z) == air || current(pass, x - 1, y, z) == air ||
-                current(pass, x, y + 1, z) == air || current(pass, x, y - 1, z) == air ||
-                current(pass, x, y, z + 1) == air || current(pass, x, y, z - 1) == air;
+            const auto is_air_at = [&pass](int ax, int ay, int az) {
+                if (ay < pass.view->min_y || ay >= pass.view->world_top) {
+                    return true;
+                }
+                return current(pass, ax, ay, az) == pass.view->air;
+            };
+            return is_air_at(x + 1, y, z) || is_air_at(x - 1, y, z) ||
+                is_air_at(x, y + 1, z) || is_air_at(x, y - 1, z) ||
+                is_air_at(x, y, z + 1) || is_air_at(x, y, z - 1);
         }
 
         static void write(const Pass& pass, int x, int y, int z, std::int32_t state) {
@@ -1409,6 +1861,7 @@ namespace terila::world::worldgen {
         std::unordered_map<std::string, int> biome_ids_;
         std::vector<OreFeature> features_;
         std::vector<DiskFeature> disks_;
+        std::vector<PatchFeature> patches_;
         std::vector<std::vector<Entry>> steps_;
         bool loaded_ = false;
     };
@@ -1423,7 +1876,10 @@ namespace terila::world::worldgen {
         switch (kind) {
         case Kind::Block:
         case Kind::Fluid:
+        case Kind::Tag:
             return states.find(OreDecoration::current(pass, px, py, pz)) != states.end();
+        case Kind::Always:
+            return true;
         case Kind::Solid: {
             const std::int32_t state = OreDecoration::current(pass, px, py, pz);
             return state >= 0 && state != pass.view->air && state != pass.view->water &&
