@@ -15,6 +15,7 @@ namespace terila::plugin {
 
         std::string joined(const std::vector<std::string>& values) {
             std::string text;
+            text.reserve(values.size() * 24);
             for (const std::string& value : values) {
                 if (!text.empty()) text += ", ";
                 text += value;

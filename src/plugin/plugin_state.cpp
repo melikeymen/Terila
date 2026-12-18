@@ -49,7 +49,9 @@ namespace terila::plugin {
         void StopList::write() const {
             if (path.empty()) return;
 
-            std::string text = "{\n  \"schema\": 1,\n  \"stopped\": [";
+            std::string text;
+            text.reserve(48 + ids.size() * 40);
+            text = "{\n  \"schema\": 1,\n  \"stopped\": [";
             for (std::size_t i = 0; i < ids.size(); ++i) {
                 if (i != 0) text += ", ";
                 text += terila::data::json::quote(ids[i]);
