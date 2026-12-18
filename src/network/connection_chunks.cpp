@@ -1,4 +1,4 @@
-﻿#include "network/connection.hpp"
+#include "network/connection.hpp"
 
 #include "protocol/play.hpp"
 #include "protocol/player_state.hpp"
@@ -87,7 +87,7 @@ namespace terila::network {
         const terila::data::RegistryData* registry = &data_;
         const auto resolve_block = [registry](std::string_view name)
             -> std::optional<std::int32_t> {
-            const auto found = registry->block_state_ids.find(std::string(name));
+            const auto found = registry->block_state_ids.find(name);
             if (found == registry->block_state_ids.end()) {
                 return std::nullopt;
             }

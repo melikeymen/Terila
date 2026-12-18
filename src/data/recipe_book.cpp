@@ -80,7 +80,7 @@ namespace terila::data {
 
     bool RecipeBook::load(const std::string& recipes_path, const std::string& item_tags_path,
         const std::unordered_map<std::string, std::int32_t>& item_ids,
-        const std::unordered_map<std::string, std::int32_t>& block_state_ids) {
+        const RegistryData::BlockStateIds& block_state_ids) {
 
         // Item tags first: recipes refer to "#minecraft:planks" and friends.
         std::unordered_map<std::string, std::vector<std::string>> raw_tags;
