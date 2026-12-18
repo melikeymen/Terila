@@ -13,8 +13,8 @@
 
 namespace terila::world::worldgen {
 
-    // `biome_at` answers the biome id of one block position. The client stores biomes at a
-    // quarter of the block resolution, so a section samples a four by four grid of them.
+    // `biome_at` answers the biome id of one block position. 26.x stores one biome per
+    // block cell, so every cell of the section asks for its own id.
     template<class BiomeAt>
     void write_sections(Chunk& chunk, const std::vector<std::int32_t>& blocks, std::int32_t wx0,
         std::int32_t wz0, int min_y, int section_count, std::int32_t air, std::int32_t water,
@@ -90,15 +90,14 @@ namespace terila::world::worldgen {
             }
 
             // 26.4 stores biomes at full block resolution: the section container is
-            // 16x16x16 like the block states, so each of the 64 climate samples on the
-            // 4x4x4 grid below stands for the 4x4x4 block cells it covers.
+            // 16x16x16 like the block states, so every block asks for its own zoomed biome.
             std::vector<std::int32_t> biome_palette;
-            std::vector<std::int32_t> biome_sample_index(64, 0);
-            for (int cy = 0; cy < 4; ++cy) {
-                for (int cz = 0; cz < 4; ++cz) {
-                    for (int cxx = 0; cxx < 4; ++cxx) {
-                        const std::int32_t biome_id = biome_at(wx0 + cxx * 4 + 2,
-                            min_y + sy * 16 + cy * 4 + 2, wz0 + cz * 4 + 2);
+            std::vector<std::int32_t> biome_index(4096, 0);
+            for (int by = 0; by < 16; ++by) {
+                for (int bz = 0; bz < 16; ++bz) {
+                    for (int bx = 0; bx < 16; ++bx) {
+                        const std::int32_t biome_id = biome_at(wx0 + bx,
+                            min_y + sy * 16 + by, wz0 + bz);
                         std::int32_t index = -1;
                         for (std::size_t k = 0; k < biome_palette.size(); ++k) {
                             if (biome_palette[k] == biome_id) {
@@ -110,7 +109,7 @@ namespace terila::world::worldgen {
                             index = static_cast<std::int32_t>(biome_palette.size());
                             biome_palette.push_back(biome_id);
                         }
-                        biome_sample_index[static_cast<std::size_t>((cy * 4 + cz) * 4 + cxx)] = index;
+                        biome_index[static_cast<std::size_t>((by * 16 + bz) * 16 + bx)] = index;
                     }
                 }
             }
@@ -121,16 +120,7 @@ namespace terila::world::worldgen {
             else {
                 // One biome fills the whole section, so the four thousand index cells are only
                 // written when the section really carries more than one of them.
-                section.biome_states.assign(4096, 0);
-                for (int by = 0; by < 16; ++by) {
-                    for (int bz = 0; bz < 16; ++bz) {
-                        for (int bx = 0; bx < 16; ++bx) {
-                            section.biome_states[static_cast<std::size_t>((by * 16 + bz) * 16 + bx)] =
-                                biome_sample_index[static_cast<std::size_t>(
-                                    (((by >> 2) * 4 + (bz >> 2)) * 4) + (bx >> 2))];
-                        }
-                    }
-                }
+                section.biome_states = std::move(biome_index);
                 int bits = 1;
                 while (bits < 8 && (1u << bits) < biome_palette.size()) {
                     ++bits;

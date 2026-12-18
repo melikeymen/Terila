@@ -285,6 +285,48 @@ namespace terila::world::worldgen {
             return settings_.climate().nearest(climate_point_at(x, y, z, climate));
         }
 
+        // The raw noise biome of a quart cell, kept per thread: a block-resolution biome
+        // lookup asks eight corners and the feature pass asks about hundreds of anchors in
+        // one chunk, so each corner is paid once.
+        const std::string* raw_biome_cached(std::int32_t qx, int qy,
+            std::int32_t qz) const {
+            struct Slot {
+                std::uint64_t world = 0;
+                std::int32_t qx = 0;
+                int qy = 0;
+                std::int32_t qz = 0;
+                bool valid = false;
+                const std::string* name = nullptr;
+            };
+            static thread_local std::array<Slot, 8192> slots{};
+            const std::uint64_t key = terrain::detail::hash64(
+                (static_cast<std::uint64_t>(world_id_) * 0x9E3779B97F4A7C15ull) ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(qx)) << 42) ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(qz)) << 21) ^
+                static_cast<std::uint64_t>(static_cast<std::uint32_t>(qy)));
+            Slot& slot = slots[static_cast<std::size_t>(key) & 8191u];
+            if (slot.valid && slot.world == world_id_ && slot.qx == qx && slot.qy == qy &&
+                slot.qz == qz) {
+                return slot.name;
+            }
+            slot.world = world_id_;
+            slot.qx = qx;
+            slot.qy = qy;
+            slot.qz = qz;
+            slot.valid = true;
+            slot.name = raw_biome_name_at_quart(qx * 4, qy * 4, qz * 4);
+            return slot.name;
+        }
+
+        const std::string* block_biome_name_at(std::int32_t x, int y,
+            std::int32_t z) const {
+            std::int32_t qx = 0;
+            int qy = 0;
+            std::int32_t qz = 0;
+            BiomeParameters::zoom_block(zoom_seed_, x, y, z, qx, qy, qz);
+            return raw_biome_cached(qx, qy, qz);
+        }
+
         const std::string* biome_cell_name_at(std::int32_t x, int y, std::int32_t z) const {
             if (kind_ != DimensionKind::Overworld) {
                 const std::int32_t cell_x = (x >> 2) << 2;
@@ -531,6 +573,7 @@ namespace terila::world::worldgen {
                 }
                 mark("carve");
             }
+            store_terrain_blocks(cx, cz, blocks);
 
             // Structures land on the finished surface, before the vegetation stage that fills
             // the air above it.
@@ -553,64 +596,27 @@ namespace terila::world::worldgen {
             // decoration steps: a vein sees the caves around it, and a block read of this chunk
             // later answers the vein through the same overlay.
             if (kind_ == DimensionKind::Overworld) {
-                // The game resolves a biome at quart resolution: the block a feature tests and
-                // the twelve around it in its 4x4x4 cell share one answer. The ore pass asks
-                // about a few thousand blocks of one chunk, so the cell's answer is kept and
-                // the depth walk behind it is paid once per cell instead of once per block.
-                BiomeCellCache& cells = thread_biome_cells();
-                std::size_t biome_calls = 0;
-                std::size_t cell_calls = 0;
-                double biome_ms = 0.0;
+                // The biome a feature anchor tests is the block-resolution zoomed biome the
+                // game stores in its 26.x chunk container, not the raw quart-cell biome.
                 ores_.decorate(cx, cz, blocks, sea_level_,
-                    [this, &cells, &biome_calls, &cell_calls, &biome_ms, timed](
-                        std::int32_t x, int y, std::int32_t z) {
-                        const std::int32_t cell_x = x >> 2;
-                        const std::int32_t cell_y = y >> 2;
-                        const std::int32_t cell_z = z >> 2;
-                        // The hash only picks the slot; the slot is then checked against the
-                        // world and the cell it stores. A packed key cannot be trusted for
-                        // that: world 7 at y 3 and world 8 at y 12 pack to the same bits.
-                        const std::uint64_t key = terrain::detail::hash64(
-                            (static_cast<std::uint64_t>(world_id_) *
-                                0x9E3779B97F4A7C15ull) ^
-                            (static_cast<std::uint64_t>(
-                                static_cast<std::uint32_t>(cell_x)) << 40) ^
-                            (static_cast<std::uint64_t>(
-                                static_cast<std::uint32_t>(cell_z)) << 16) ^
-                            static_cast<std::uint64_t>(static_cast<std::uint32_t>(cell_y)));
-                        BiomeCellCache::Slot& slot = cells.slots[
-                            static_cast<std::size_t>(key) & (BiomeCellCache::kSlots - 1)];
-                        ++biome_calls;
-                        if (slot.holds(world_id_, cell_x, cell_y, cell_z)) {
-                            return slot.biome;
+                    [this](std::int32_t x, int y, std::int32_t z) {
+                        const std::string* name = block_biome_name_at(x, y, z);
+                        return name == nullptr ? -1 : ores_.biome_id(*name);
+                    },
+                    [this, cx, cz](std::int32_t x, int y, std::int32_t z) -> std::int32_t {
+                        if (y < min_y_ || y >= world_top_) {
+                            return -1;
                         }
-                        const auto started = std::chrono::steady_clock::now();
-                        ++cell_calls;
-                        std::int32_t dx = 0;
-                        std::int32_t dy = 0;
-                        std::int32_t dz = 0;
-                        BiomeParameters::zoom_corner(zoom_seed_, cell_x, cell_y, cell_z,
-                            dx, dy, dz);
-                        const std::string* name = raw_biome_name_at_quart(
-                            (cell_x + dx) * 4, (cell_y + dy) * 4, (cell_z + dz) * 4);
-                        const int result = name == nullptr ? -1 : ores_.biome_id(*name);
-                        if (timed) {
-                            const auto done = std::chrono::steady_clock::now();
-                            biome_ms += std::chrono::duration<double, std::milli>(
-                                done - started).count();
+                        const std::int32_t chunk_x = x >> 4;
+                        const std::int32_t chunk_z = z >> 4;
+                        if (std::abs(chunk_x - cx) > 1 || std::abs(chunk_z - cz) > 1) {
+                            return -1;
                         }
-                        slot.world = world_id_;
-                        slot.x = cell_x;
-                        slot.y = cell_y;
-                        slot.z = cell_z;
-                        slot.valid = true;
-                        slot.biome = result;
-                        return result;
+                        const std::vector<std::int32_t>* terrain = terrain_blocks(chunk_x, chunk_z);
+                        return (*terrain)[static_cast<std::size_t>(y - min_y_) * 256 +
+                            static_cast<std::size_t>(z & 15) * 16 +
+                            static_cast<std::size_t>(x & 15)];
                     });
-                if (timed) {
-                    LOG_INFO(Chunk, "worldgen ores: {} biome lookups ({} cells), "
-                        "{:.1f} ms in them", biome_calls, cell_calls, biome_ms);
-                }
             }
 
             // Trees and cacti first, so a canopy that leans into a neighbouring column keeps
@@ -700,22 +706,36 @@ namespace terila::world::worldgen {
 
             // The packing itself lives in its own header: this stage only hands over the
             // block array and the biome of a position.
-            // The section biome grid asks the same sixteen columns at every fourth height,
-            // so the climate boxes of each column are picked out once and each height only
-            // tests the depth range of the boxes that match the column's other five axes.
-            const int quart_y_count = section_count_ * 4 + 1;
-            std::vector<const std::string*> raw_biomes;
+            // The 26.x section holds a biome for every block. Its corners are the quart
+            // cells in a one cell margin around the chunk: each corner carries its raw
+            // biome and three fiddle offsets, so a block only compares its eight corners
+            // and picks the closest one, like the game's chunk biome resolver does.
+            const int corner_y_count = section_count_ * 4 + 2;
+            struct BiomeCorner {
+                int index = -1;
+                double fx = 0.0;
+                double fy = 0.0;
+                double fz = 0.0;
+            };
+            std::vector<BiomeCorner> corners;
+            const std::int32_t base_qx = wx0 >> 2;
+            const std::int32_t base_qy = min_y_ >> 2;
+            const std::int32_t base_qz = wz0 >> 2;
             if (kind_ == DimensionKind::Overworld) {
-                const std::int32_t base_qx = wx0 >> 2;
-                const std::int32_t base_qy = min_y_ >> 2;
-                const std::int32_t base_qz = wz0 >> 2;
-                raw_biomes.resize(static_cast<std::size_t>(quart_y_count) * 25);
-                for (int qy = 0; qy < quart_y_count; ++qy) {
-                    for (int qz = 0; qz < 5; ++qz) {
-                        for (int qx = 0; qx < 5; ++qx) {
-                            raw_biomes[static_cast<std::size_t>((qy * 5 + qz) * 5 + qx)] =
-                                raw_biome_name_at_quart((base_qx + qx) * 4,
-                                    (base_qy + qy) * 4, (base_qz + qz) * 4);
+                corners.resize(static_cast<std::size_t>(corner_y_count) * 36);
+                for (int cy = 0; cy < corner_y_count; ++cy) {
+                    const std::int32_t qy = base_qy - 1 + cy;
+                    for (int cz = 0; cz < 6; ++cz) {
+                        const std::int32_t qz = base_qz - 1 + cz;
+                        for (int cx = 0; cx < 6; ++cx) {
+                            const std::int32_t qx = base_qx - 1 + cx;
+                            BiomeCorner& corner = corners[static_cast<std::size_t>(
+                                (cy * 6 + cz) * 6 + cx)];
+                            BiomeParameters::fiddle_offsets(zoom_seed_, qx, qy, qz,
+                                corner.fx, corner.fy, corner.fz);
+                            const std::string* name = raw_biome_name_at_quart(
+                                qx * 4, qy * 4, qz * 4);
+                            corner.index = name == nullptr ? -1 : biome_index_for(*name);
                         }
                     }
                 }
@@ -728,17 +748,34 @@ namespace terila::world::worldgen {
                     return biomes_[static_cast<std::size_t>(biome_at(bx, by, bz,
                         climate))].id;
                 }
-                const std::int32_t qx = bx >> 2;
-                const std::int32_t qy = by >> 2;
-                const std::int32_t qz = bz >> 2;
-                std::int32_t dx = 0;
-                std::int32_t dy = 0;
-                std::int32_t dz = 0;
-                BiomeParameters::zoom_corner(zoom_seed_, qx, qy, qz, dx, dy, dz);
-                const std::string* name = raw_biomes[static_cast<std::size_t>(
-                    (((qy - (min_y_ >> 2)) + dy) * 5 + ((qz - (wz0 >> 2)) + dz)) * 5 +
-                    ((qx - (wx0 >> 2)) + dx))];
-                int index = name == nullptr ? -1 : biome_index_for(*name);
+                const std::int32_t ax = bx - 2;
+                const int ay = by - 2;
+                const std::int32_t az = bz - 2;
+                const int px = (ax >> 2) - base_qx + 1;
+                const int py = (ay >> 2) - base_qy + 1;
+                const int pz = (az >> 2) - base_qz + 1;
+                const double fx = static_cast<double>(ax & 3) / 4.0;
+                const double fy = static_cast<double>(ay & 3) / 4.0;
+                const double fz = static_cast<double>(az & 3) / 4.0;
+                int best = -1;
+                double best_distance = std::numeric_limits<double>::infinity();
+                for (int i = 0; i < 8; ++i) {
+                    const bool even_x = (i & 4) == 0;
+                    const bool even_y = (i & 2) == 0;
+                    const bool even_z = (i & 1) == 0;
+                    const BiomeCorner& corner = corners[static_cast<std::size_t>(
+                        ((py + (even_y ? 0 : 1)) * 6 + (pz + (even_z ? 0 : 1))) * 6 +
+                        (px + (even_x ? 0 : 1)))];
+                    const double dx = (even_x ? fx : fx - 1.0) + corner.fx;
+                    const double dy = (even_y ? fy : fy - 1.0) + corner.fy;
+                    const double dz = (even_z ? fz : fz - 1.0) + corner.fz;
+                    const double distance = dx * dx + dy * dy + dz * dz;
+                    if (distance < best_distance) {
+                        best_distance = distance;
+                        best = corner.index;
+                    }
+                }
+                int index = best;
                 if (index < 0) {
                     index = fallback_biome(climate.temperature, climate.humidity,
                         climate.continents);
@@ -1178,6 +1215,142 @@ namespace terila::world::worldgen {
                 }
             }
             return nullptr;
+        }
+
+        // Finished terrain blocks of nearby chunks, kept per thread so a decoration feature
+        // rooted in a neighbour chunk can scan the cave it grows in. The cache also serves
+        // the neighbour when its own turn to generate comes, paying the fill and carve once.
+        struct TerrainCache {
+            static constexpr int kSlots = 16;
+
+            struct Slot {
+                std::uint64_t world = 0;
+                int cx = 0;
+                int cz = 0;
+                bool valid = false;
+                std::vector<std::int32_t> blocks;
+            };
+
+            Slot slots[kSlots]{};
+            int next = 0;
+        };
+
+        static TerrainCache& thread_terrains() {
+            static thread_local TerrainCache cache;
+            return cache;
+        }
+
+        void store_terrain_blocks(int cx, int cz,
+            const std::vector<std::int32_t>& blocks) const {
+            TerrainCache& cache = thread_terrains();
+            TerrainCache::Slot* slot = nullptr;
+            for (auto& candidate : cache.slots) {
+                if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
+                    candidate.cz == cz) {
+                    slot = &candidate;
+                    break;
+                }
+            }
+            if (slot == nullptr) {
+                slot = &cache.slots[cache.next];
+                cache.next = (cache.next + 1) % TerrainCache::kSlots;
+            }
+            slot->world = world_id_;
+            slot->cx = cx;
+            slot->cz = cz;
+            slot->valid = true;
+            slot->blocks = blocks;
+        }
+
+        const std::vector<std::int32_t>* terrain_blocks(int cx, int cz) const {
+            TerrainCache& cache = thread_terrains();
+            for (const auto& candidate : cache.slots) {
+                if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
+                    candidate.cz == cz) {
+                    return &candidate.blocks;
+                }
+            }
+            TerrainCache::Slot& slot = cache.slots[cache.next];
+            cache.next = (cache.next + 1) % TerrainCache::kSlots;
+            build_terrain_blocks(cx, cz, slot.blocks);
+            slot.world = world_id_;
+            slot.cx = cx;
+            slot.cz = cz;
+            slot.valid = true;
+            return &slot.blocks;
+        }
+
+        void build_terrain_blocks(int cx, int cz,
+            std::vector<std::int32_t>& out) const {
+            const std::int32_t wx0 = cx * 16;
+            const std::int32_t wz0 = cz * 16;
+            ChunkBuilder side;
+            side.begin(wx0, wz0, min_y_, section_count_);
+            DensityGrid grid;
+            build_grid(grid, wx0, wz0);
+            const FluidStatus bubble = kind_ == DimensionKind::Nether
+                ? FluidStatus{ kNetherLavaLevel, Substance::Lava }
+                : FluidStatus{ sea_level_, Substance::Water };
+            const int lava_level = kind_ == DimensionKind::Nether
+                ? std::numeric_limits<int>::min()
+                : kLavaLevel;
+            Aquifer aquifer;
+            aquifer.init(&settings_.density(), settings_.aquifers(), seed_, cache_slots_,
+                min_y_, world_top_ - 1, bubble, lava_level);
+            aquifer.begin_chunk(wx0, wz0);
+            ColumnCache& columns = thread_cache();
+            for (int lz = 0; lz < 16; ++lz) {
+                for (int lx = 0; lx < 16; ++lx) {
+                    const std::int32_t wx = wx0 + lx;
+                    const std::int32_t wz = wz0 + lz;
+                    const Column col = cached_column(wx, wz, columns);
+                    const DensityGrid::Column density_column = grid.column(wx, wz);
+                    fill_column(side, lx, lz, wx, wz, col, min_y_, world_top_, sea_level_,
+                        fluid_, blocks_, density_column,
+                        [&](std::int32_t x, int y, std::int32_t z, double value) {
+                            return aquifer.substance(x, y, z, value);
+                        },
+                        [&](std::int32_t x, int y, std::int32_t z, const Column& column,
+                            int stone_above, int stone_below, int water_height) {
+                            return painted_at(x, y, z, column, stone_above, stone_below,
+                                water_height, false);
+                        },
+                        [&](std::int32_t x, int y, std::int32_t z, const Column& column) {
+                            return underwater_plant(x, y, z, column);
+                        },
+                        [&](const Column& column, int y) { return frozen_at(column, y); });
+                    const int top = std::max(col.height + 1, sea_level_);
+                    if (frozen_at(col, top)) {
+                        side.set_if_air(wx, top, wz, blocks_.snow, blocks_.air);
+                    }
+                }
+            }
+            if (!settings_.carvers().empty()) {
+                CarvingMask mask;
+                mask.begin(min_y_ + 1, world_top_ - 1 - 7);
+                carve_into(mask, cx, cz);
+                if (!mask.empty()) {
+                    for (int lz = 0; lz < 16; ++lz) {
+                        for (int lx = 0; lx < 16; ++lx) {
+                            const std::int32_t wx = wx0 + lx;
+                            const std::int32_t wz = wz0 + lz;
+                            for (int y = mask.min_y(); y <= mask.max_y(); ++y) {
+                                if (!mask.contains(lx, y, lz)) {
+                                    continue;
+                                }
+                                const Substance kind = aquifer.substance(wx, y, wz, 0.0);
+                                if (kind == Substance::Solid) {
+                                    continue;
+                                }
+                                side.set_local(lx, y - min_y_, lz,
+                                    kind == Substance::Water ? fluid_
+                                        : (kind == Substance::Lava ? blocks_.lava : blocks_.air));
+                            }
+                        }
+                    }
+                }
+            }
+            out = std::move(side.blocks());
         }
 
         // The density of one block. A chunk that is being generated answers from its own grid,
@@ -1701,37 +1874,6 @@ namespace terila::world::worldgen {
 
         static ClimateCache& thread_climates() {
             static thread_local ClimateCache cache;
-            return cache;
-        }
-
-        // The biome of one 4x4x4 cell, which is the resolution the game itself resolves
-        // biomes at. The ore pass tests a few thousand blocks of a chunk and most of them
-        // share a cell, so the depth walk behind a biome is paid once per cell. The table
-        // compares the world and the cell itself instead of a packed key, which would let
-        // two worlds and heights alias and answer each other's biome.
-        struct BiomeCellCache {
-            static constexpr int kSlots = 2048;
-
-            struct Slot {
-                std::uint64_t world = 0;
-                std::int32_t x = 0;
-                std::int32_t y = 0;
-                std::int32_t z = 0;
-                bool valid = false;
-                int biome = -1;
-
-                bool holds(std::uint64_t want_world, std::int32_t want_x,
-                    std::int32_t want_y, std::int32_t want_z) const {
-                    return valid && world == want_world && x == want_x && y == want_y &&
-                        z == want_z;
-                }
-            };
-
-            Slot slots[kSlots]{};
-        };
-
-        static BiomeCellCache& thread_biome_cells() {
-            static thread_local BiomeCellCache cache;
             return cache;
         }
 

@@ -361,6 +361,63 @@ namespace terila::world::worldgen {
             }
         }
 
+        // The biome zoom at block resolution: a block draws the same eight corner fiddle
+        // offsets with the fractional position inside its quart cell and answers the corner
+        // that wins. The game tests blocks against this zoomed biome when a feature asks
+        // whether its biome holds it.
+        static void zoom_block(std::int64_t zoom_seed, std::int32_t x, int y,
+            std::int32_t z, std::int32_t& qx, int& qy, std::int32_t& qz) noexcept {
+            const std::int32_t ax = x - 2;
+            const int ay = y - 2;
+            const std::int32_t az = z - 2;
+            const std::int32_t px = ax >> 2;
+            const int py = ay >> 2;
+            const std::int32_t pz = az >> 2;
+            const double fx = static_cast<double>(ax & 3) / 4.0;
+            const double fy = static_cast<double>(ay & 3) / 4.0;
+            const double fz = static_cast<double>(az & 3) / 4.0;
+            double best = std::numeric_limits<double>::infinity();
+            int winner = 0;
+            for (int i = 0; i < 8; ++i) {
+                const bool even_x = (i & 4) == 0;
+                const bool even_y = (i & 2) == 0;
+                const bool even_z = (i & 1) == 0;
+                const std::int32_t cx = even_x ? px : px + 1;
+                const int cy = even_y ? py : py + 1;
+                const std::int32_t cz = even_z ? pz : pz + 1;
+                std::int64_t fiddle = prepare_fiddle(zoom_seed, cx, cy, cz);
+                const double gx = fiddle_of(fiddle);
+                fiddle = next_fiddle(zoom_seed, fiddle);
+                const double gy = fiddle_of(fiddle);
+                fiddle = next_fiddle(zoom_seed, fiddle);
+                const double gz = fiddle_of(fiddle);
+                const double dx = (even_x ? fx : fx - 1.0) + gx;
+                const double dy = (even_y ? fy : fy - 1.0) + gy;
+                const double dz = (even_z ? fz : fz - 1.0) + gz;
+                const double distance = dx * dx + dy * dy + dz * dz;
+                if (distance < best) {
+                    best = distance;
+                    winner = i;
+                }
+            }
+            qx = (winner & 4) == 0 ? px : px + 1;
+            qy = (winner & 2) == 0 ? py : py + 1;
+            qz = (winner & 1) == 0 ? pz : pz + 1;
+        }
+
+        // The three fiddle offsets of one quart corner: the biome zoom uses them to pull a
+        // query point towards or away from the corner's raw biome. A whole chunk computes
+        // them once per corner and reuses them for every block it covers.
+        static void fiddle_offsets(std::int64_t zoom_seed, std::int32_t qx, int qy,
+            std::int32_t qz, double& fx, double& fy, double& fz) noexcept {
+            std::int64_t fiddle = prepare_fiddle(zoom_seed, qx, qy, qz);
+            fx = fiddle_of(fiddle);
+            fiddle = next_fiddle(zoom_seed, fiddle);
+            fy = fiddle_of(fiddle);
+            fiddle = next_fiddle(zoom_seed, fiddle);
+            fz = fiddle_of(fiddle);
+        }
+
         static std::int64_t lcg_next(std::int64_t rval, std::int64_t add) noexcept {
             const std::uint64_t r = static_cast<std::uint64_t>(rval);
             const std::uint64_t value =

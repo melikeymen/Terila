@@ -27,7 +27,7 @@ proposes a modular target with migration phases.
 | Ores | `surface/ores.hpp` (361), `feature/ore_decoration.hpp` (1410) | Ore veins + some decoration; biome-gated at quart resolution with a cell cache. |
 | Vegetation | `surface/vegetation.hpp` (282), `feature/vegetation.hpp` (618), `feature/state_provider.hpp` (444) | Trees/cacti/ground cover from placed features; trunk/canopy placement. |
 | Structures | `structures/` (catalog 328, jigsaw 982, template 266, site 154, placement 109, writer 140, types/*) | Spread-grid structure sets; template-pool jigsaw + ruined portal + shipwreck; per-thread plan cache (256 slots). |
-| Chunk write-out | `chunk_sections.hpp` (140) | Packs the flat `blocks[]` array into paletted sections + biome container. |
+| Chunk write-out | `chunk_sections.hpp` (141) | Packs the flat `blocks[]` array into paletted sections + block-resolution biome container. |
 | GPU density | `gpu/density.hpp` (315), `density_device.{hpp,cpp}` (913/458) | Optional device evaluation of the same `DfNode` tree; auto-benchmark picks faster backend once. |
 | Dimension | `dimension.hpp` (172) | Per-dimension noise preset/biome preset/min_y/height; overworld/nether/end stubs. |
 
@@ -482,3 +482,18 @@ Ordered roughly by risk-of-silent-divergence:
   the 3–4 highest-value types, not all ~60 vanilla features.
 - Don't break `TERILA_WORLDGEN_TIME` instrumentation — it's the only
   per-stage visibility we have.
+
+---
+
+## 9. Lush cave patches and border features
+
+- `vegetation_patch` and `waterlogged_vegetation_patch` are parsed from `features.json`
+  and run in the ore decoration pass. Moss and clay ground replacement, the
+  `environment_scan` change, and enclosed-cell flooding match the game on the chunk
+  interior.
+- The feature pass walks the 3x3 chunk origins around the chunk being generated and
+  writes only into the current chunk, the same reach the game's feature write radius
+  gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after
+  the carvers.
+- The feature biome test uses the block-resolution zoomed biome (the 26.4 chunk biome
+  container) instead of the raw quart-cell biome.

@@ -236,6 +236,8 @@ namespace terila::world::worldgen {
             return static_cast<float>(next_legacy_bits(24)) / 16777216.0f;
         }
 
+        bool next_legacy_boolean() { return next_legacy_bits(1) != 0; }
+
         double next_legacy_double() {
             const std::int64_t high = static_cast<std::int64_t>(next_legacy_bits(26)) << 27;
             const std::int64_t low = next_legacy_bits(27);
