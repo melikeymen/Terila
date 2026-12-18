@@ -150,6 +150,7 @@ namespace terila::world {
         // The same table keyed by the four sides as one number (see wire_face_code), which is
         // what a wire update builds without a string and a hash.
         std::array<std::array<std::int32_t, 16>, 81> faces{};
+        std::unordered_map<std::int32_t, int> code_of;
 
         bool contains(std::int32_t state) const { return power.find(state) != power.end(); }
         std::int32_t state_for(int code, int level) const {
@@ -361,7 +362,13 @@ namespace terila::world {
 
         for (const auto& [key, state_ids] : levels) {
             out.by_shape[key] = state_ids;
-            out.faces[static_cast<std::size_t>(wire_face_code(key))] = state_ids;
+            const int code = wire_face_code(key);
+            out.faces[static_cast<std::size_t>(code)] = state_ids;
+            for (const std::int32_t id : state_ids) {
+                if (id >= 0) {
+                    out.code_of[id] = code;
+                }
+            }
         }
         for (const auto& [state, key] : shapes) {
             const auto& shape = levels[key];
@@ -742,6 +749,9 @@ namespace terila::world {
         static constexpr int kPlateHold = 20;
         static constexpr int kWeightedPlateHold = 10;
         static constexpr int kDaylightPeriod = 20;
+        static constexpr int kCellCacheBits = 10;
+        static constexpr std::size_t kCellCacheSize = std::size_t{ 1 } << kCellCacheBits;
+        static constexpr std::int32_t kNotInOverlay = -1;
 
         using StateAt = std::function<std::int32_t(const BlockPos&)>;
         using ChangeSink = std::function<void(const BlockPos&, std::int32_t)>;
@@ -753,10 +763,12 @@ namespace terila::world {
             air_state_ = air_state;
             min_y_ = min_y;
             max_y_ = max_y;
+            invalidate_cells();
         }
 
         void set_states(RedstoneStates states) {
             states_ = std::move(states);
+            invalidate_cells();
             rebuild_kind_lookup();
         }
 
@@ -811,6 +823,11 @@ namespace terila::world {
                 properties = { { "facing", direction_name(nearest_view_direction(yaw, pitch)) },
                     { "powered", "false" } };
                 return lookup_placement(states_.observer_place, properties, state);
+            case Kind::Wire: {
+                // A fresh dust starts as a cross and trims its sides when evaluated.
+                const std::int32_t cross = states_.wire.state_for(40, 0);
+                return cross >= 0 ? cross : state;
+            }
             default:
                 return state;
             }
@@ -822,6 +839,7 @@ namespace terila::world {
             if (!inside(pos)) {
                 return;
             }
+            invalidate_cells();
             const std::int32_t state = state_at(pos);
             const auto key = key_of(pos);
             if (kind_of(state) == Kind::Observer) {
@@ -843,6 +861,19 @@ namespace terila::world {
             for (int dir = 0; dir < 6; ++dir) {
                 touch(neighbour(pos, dir));
             }
+            // Dust diagonal to a change can gain or lose a climb across the block beside
+            // it, so the cells one step sideways and one step up or down look again too.
+            for (int dir = kDirNorth; dir <= kDirEast; ++dir) {
+                const BlockPos side = neighbour(pos, dir);
+                const BlockPos up{ side.x, side.y + 1, side.z };
+                if (kind_of(state_at(up)) == Kind::Wire) {
+                    touch(up);
+                }
+                const BlockPos down{ side.x, side.y - 1, side.z };
+                if (kind_of(state_at(down)) == Kind::Wire) {
+                    touch(down);
+                }
+            }
             const auto strong = strong_target(pos, state_at(pos));
             if (strong.x != pos.x || strong.y != pos.y || strong.z != pos.z) {
                 for (int dir = 0; dir < 6; ++dir) {
@@ -857,16 +888,17 @@ namespace terila::world {
             if (!inside(pos)) {
                 return false;
             }
+            invalidate_cells();
             const std::int32_t state = state_at(pos);
             switch (kind_of(state)) {
             case Kind::Lever: {
-                const bool lit = states_.lever.is_on(state);
+                const bool lit = state_bit(state, kBitLeverOn);
                 const std::int32_t next = lit ? states_.lever.turned_off(state)
                     : states_.lever.turned_on(state);
                 return write_block(pos, next);
             }
             case Kind::Button: {
-                if (states_.button.is_on(state)) {
+                if (state_bit(state, kBitButtonOn)) {
                     return true;
                 }
                 const std::int32_t next = states_.button.turned_on(state);
@@ -893,7 +925,7 @@ namespace terila::world {
             case Kind::Door:
                 return toggle_door(pos, state);
             case Kind::Trapdoor: {
-                const bool open = states_.trapdoor.is_on(state);
+                const bool open = state_bit(state, kBitTrapdoorOpen);
                 std::int32_t next = open ? states_.trapdoor.turned_off(state)
                     : states_.trapdoor.turned_on(state);
                 if (next >= 0) {
@@ -905,7 +937,7 @@ namespace terila::world {
                 return write_block(pos, next);
             }
             case Kind::Gate: {
-                const bool open = states_.gate.is_on(state);
+                const bool open = state_bit(state, kBitGateOpen);
                 std::int32_t next = open ? states_.gate.turned_off(state)
                     : states_.gate.turned_on(state);
                 if (next >= 0) {
@@ -927,7 +959,7 @@ namespace terila::world {
                 return true;
             }
             case Kind::DaylightDetector: {
-                const bool inverted = states_.daylight.inverted.is_on(state);
+                const bool inverted = state_bit(state, kBitDaylightInverted);
                 const std::int32_t next = inverted
                     ? states_.daylight.inverted.turned_off(state)
                     : states_.daylight.inverted.turned_on(state);
@@ -946,6 +978,7 @@ namespace terila::world {
         void tick(const std::vector<EntityPos>& entities = {}) {
             ++now_;
             ticking_ = true;
+            invalidate_cells();
             press_plates(entities);
             drain_far_jobs();
             if (now_ % kDaylightPeriod == 0) {
@@ -954,33 +987,28 @@ namespace terila::world {
             std::size_t steps = 0;
             while (steps++ < kMaxStepsPerTick) {
                 std::vector<Job>& bucket = buckets_[static_cast<std::size_t>(now_) & kBucketMask];
-                bool due = false;
-                for (const auto& job : bucket) {
-                    if (job.due <= now_) {
-                        due = true;
-                        break;
-                    }
-                }
-                if (!due) {
+                if (bucket.empty()) {
                     break;
                 }
-
-                std::vector<Job> batch;
-                std::vector<Job> keep;
+                batch_.clear();
+                keep_.clear();
                 for (const auto& job : bucket) {
                     if (job.due <= now_) {
-                        batch.push_back(job);
+                        batch_.push_back(job);
                     }
                     else {
-                        keep.push_back(job);
+                        keep_.push_back(job);
                     }
                 }
-                bucket.swap(keep);
-                pending_count_ -= batch.size();
-                for (const auto& job : batch) {
+                if (batch_.empty()) {
+                    break;
+                }
+                bucket.swap(keep_);
+                pending_count_ -= batch_.size();
+                for (const auto& job : batch_) {
                     queued_.erase(key_of(job.pos));
                 }
-                for (const auto& job : batch) {
+                for (const auto& job : batch_) {
                     evaluate(job.pos);
                 }
             }
@@ -1038,9 +1066,36 @@ namespace terila::world {
             return pos.y >= min_y_ && pos.y <= max_y_;
         }
 
+        // Redstone reads the same cells many times per evaluation, so the overlay is asked
+        // first and the terrain callback only runs on a miss. A small direct-mapped cache
+        // holds the last reads of the current epoch; any write or external change bumps the
+        // epoch and makes every old entry stale at once.
         std::int32_t state_at(const BlockPos& pos) const {
-            const std::int32_t generated = state_at_ ? state_at_(pos) : air_state_;
-            return world_ == nullptr ? generated : world_->get(pos, generated);
+            if (world_ == nullptr) {
+                return state_at_ ? state_at_(pos) : air_state_;
+            }
+            const std::uint64_t key = key_of(pos);
+            const std::size_t slot = static_cast<std::size_t>(
+                (key * 0x9E3779B97F4A7C15ull) >> (64 - kCellCacheBits));
+            if (cache_epochs_[slot] == cell_epoch_ && cache_keys_[slot] == key) {
+                return cache_states_[slot];
+            }
+            std::int32_t found = world_->get(pos, kNotInOverlay);
+            if (found == kNotInOverlay) {
+                found = state_at_ ? state_at_(pos) : air_state_;
+            }
+            cache_keys_[slot] = key;
+            cache_states_[slot] = found;
+            cache_epochs_[slot] = cell_epoch_;
+            return found;
+        }
+
+        void invalidate_cells() const {
+            ++cell_epoch_;
+            if (cell_epoch_ == 0) {
+                cache_epochs_.fill(0);
+                cell_epoch_ = 1;
+            }
         }
 
         static constexpr std::uint8_t kFlagSolid = 1u;
@@ -1048,6 +1103,30 @@ namespace terila::world {
         static constexpr std::uint8_t kFlagImmovable = 4u;
         static constexpr std::uint8_t kFlagSlime = 8u;
         static constexpr std::uint8_t kFlagHoney = 16u;
+
+        enum StateBit : std::uint32_t {
+            kBitTorchOn = 1u << 0,
+            kBitWallTorchOn = 1u << 1,
+            kBitLeverOn = 1u << 2,
+            kBitButtonOn = 1u << 3,
+            kBitRepeaterPowered = 1u << 4,
+            kBitRepeaterLocked = 1u << 5,
+            kBitComparatorPowered = 1u << 6,
+            kBitComparatorSubtract = 1u << 7,
+            kBitLampOn = 1u << 8,
+            kBitDoorOpen = 1u << 9,
+            kBitDoorPowered = 1u << 10,
+            kBitDoorUpper = 1u << 11,
+            kBitTrapdoorOpen = 1u << 12,
+            kBitTrapdoorPowered = 1u << 13,
+            kBitGateOpen = 1u << 14,
+            kBitGatePowered = 1u << 15,
+            kBitObserverPowered = 1u << 16,
+            kBitPlateOn = 1u << 17,
+            kBitNotePowered = 1u << 18,
+            kBitDaylightInverted = 1u << 19,
+            kBitPistonExtended = 1u << 20,
+        };
 
         // kind_of answers the same question for every cell a wire or a torch touches, and
         // it used to cost up to twelve hash probes per call. The tables are fixed once the
@@ -1144,6 +1223,146 @@ namespace terila::world {
             flag_set(states_.immovable, kFlagImmovable);
             flag_set(states_.slime, kFlagSlime);
             flag_set(states_.honey, kFlagHoney);
+
+            const std::size_t size = static_cast<std::size_t>(max_id) + 1;
+            wire_code_lut_.assign(size, -1);
+            for (const auto& [state, code] : states_.wire.code_of) {
+                if (state >= 0 && state <= max_id) {
+                    wire_code_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(code);
+                }
+            }
+            const auto fill_dirs = [&](std::vector<std::int8_t>& lut,
+                const std::unordered_map<std::int32_t, int>& table) {
+                lut.assign(size, -1);
+                for (const auto& [state, dir] : table) {
+                    if (state >= 0 && state <= max_id) {
+                        lut[static_cast<std::size_t>(state)] =
+                            static_cast<std::int8_t>(dir);
+                    }
+                }
+            };
+            fill_dirs(repeater_facing_lut_, states_.repeater_facing);
+            fill_dirs(comparator_facing_lut_, states_.comparator_facing);
+            fill_dirs(observer_facing_lut_, states_.observer_facing);
+            fill_dirs(attachment_lut_, states_.attachment);
+
+            delay_lut_.assign(size, 1);
+            for (const auto& [state, delay] : states_.repeater_delays.delay) {
+                if (state >= 0 && state <= max_id) {
+                    delay_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(delay);
+                }
+            }
+
+            state_bits_.assign(size, 0u);
+            const auto mark_switch = [&](const RedstoneSwitch& table, std::uint32_t bit) {
+                for (const auto& [active, idle] : table.off) {
+                    if (active >= 0 && active <= max_id) {
+                        state_bits_[static_cast<std::size_t>(active)] |= bit;
+                    }
+                }
+            };
+            mark_switch(states_.torch, kBitTorchOn);
+            mark_switch(states_.wall_torch, kBitWallTorchOn);
+            mark_switch(states_.lever, kBitLeverOn);
+            mark_switch(states_.button, kBitButtonOn);
+            mark_switch(states_.repeater_powered, kBitRepeaterPowered);
+            mark_switch(states_.repeater_locked, kBitRepeaterLocked);
+            mark_switch(states_.comparator_powered, kBitComparatorPowered);
+            mark_switch(states_.lamp, kBitLampOn);
+            mark_switch(states_.door, kBitDoorOpen);
+            mark_switch(states_.door_powered, kBitDoorPowered);
+            mark_switch(states_.trapdoor, kBitTrapdoorOpen);
+            mark_switch(states_.trapdoor_powered, kBitTrapdoorPowered);
+            mark_switch(states_.gate, kBitGateOpen);
+            mark_switch(states_.gate_powered, kBitGatePowered);
+            mark_switch(states_.observer_powered, kBitObserverPowered);
+            mark_switch(states_.plate, kBitPlateOn);
+            mark_switch(states_.notes.powered, kBitNotePowered);
+            mark_switch(states_.daylight.inverted, kBitDaylightInverted);
+            mark_switch(states_.pistons.extended, kBitPistonExtended);
+            for (const auto& [subtract, compare] : states_.comparator_mode.to_compare) {
+                if (subtract >= 0 && subtract <= max_id) {
+                    state_bits_[static_cast<std::size_t>(subtract)] |= kBitComparatorSubtract;
+                }
+            }
+            for (const auto& [state, upper] : states_.door_upper) {
+                if (upper && state >= 0 && state <= max_id) {
+                    state_bits_[static_cast<std::size_t>(state)] |= kBitDoorUpper;
+                }
+            }
+
+            weighted_power_lut_.assign(size, -1);
+            for (const auto& [state, level] : states_.weighted_plate.power) {
+                if (state >= 0 && state <= max_id) {
+                    weighted_power_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(level);
+                }
+            }
+            daylight_power_lut_.assign(size, -1);
+            for (const auto& [state, level] : states_.daylight.levels.power) {
+                if (state >= 0 && state <= max_id) {
+                    daylight_power_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(level);
+                }
+            }
+        }
+
+        int weighted_power_of(std::int32_t state) const {
+            if (state < 0 ||
+                static_cast<std::size_t>(state) >= weighted_power_lut_.size()) {
+                return 0;
+            }
+            const int level = weighted_power_lut_[static_cast<std::size_t>(state)];
+            return level < 0 ? 0 : level;
+        }
+
+        int daylight_power_of(std::int32_t state) const {
+            if (state < 0 ||
+                static_cast<std::size_t>(state) >= daylight_power_lut_.size()) {
+                return 0;
+            }
+            const int level = daylight_power_lut_[static_cast<std::size_t>(state)];
+            return level < 0 ? 0 : level;
+        }
+
+        bool state_bit(std::int32_t state, std::uint32_t bit) const {
+            if (state < 0 || static_cast<std::size_t>(state) >= state_bits_.size()) {
+                return false;
+            }
+            return (state_bits_[static_cast<std::size_t>(state)] & bit) != 0;
+        }
+
+        int wire_code_of(std::int32_t state) const {
+            if (state < 0 || static_cast<std::size_t>(state) >= wire_code_lut_.size()) {
+                return -1;
+            }
+            return wire_code_lut_[static_cast<std::size_t>(state)];
+        }
+
+        int repeater_delay_of(std::int32_t state) const {
+            if (state < 0 || static_cast<std::size_t>(state) >= delay_lut_.size()) {
+                return 1;
+            }
+            return delay_lut_[static_cast<std::size_t>(state)];
+        }
+
+        int attachment_of(std::int32_t state) const {
+            if (state < 0 || static_cast<std::size_t>(state) >= attachment_lut_.size()) {
+                return kDirDown;
+            }
+            const int dir = attachment_lut_[static_cast<std::size_t>(state)];
+            return dir < 0 ? kDirDown : dir;
+        }
+
+        int observer_facing_of(std::int32_t state) const {
+            if (state < 0 ||
+                static_cast<std::size_t>(state) >= observer_facing_lut_.size()) {
+                return kDirNorth;
+            }
+            const int dir = observer_facing_lut_[static_cast<std::size_t>(state)];
+            return dir < 0 ? kDirNorth : dir;
         }
 
         Kind kind_of(std::int32_t state) const {
@@ -1178,9 +1397,12 @@ namespace terila::world {
         }
 
         int facing_of(std::int32_t state, bool repeater) const {
-            const auto& table = repeater ? states_.repeater_facing : states_.comparator_facing;
-            const auto it = table.find(state);
-            return it == table.end() ? kDirNorth : it->second;
+            const auto& lut = repeater ? repeater_facing_lut_ : comparator_facing_lut_;
+            if (state < 0 || static_cast<std::size_t>(state) >= lut.size()) {
+                return kDirNorth;
+            }
+            const int dir = lut[static_cast<std::size_t>(state)];
+            return dir < 0 ? kDirNorth : dir;
         }
 
         // The block a source pushes its strong power into, which is the block its own
@@ -1191,14 +1413,12 @@ namespace terila::world {
             case Kind::WallTorch:
                 return BlockPos{ pos.x, pos.y + 1, pos.z };
             case Kind::Lever:
-            case Kind::Button: {
-                const auto it = states_.attachment.find(state);
-                return neighbour(pos, it == states_.attachment.end() ? kDirDown : it->second);
-            }
+            case Kind::Button:
+                return neighbour(pos, attachment_of(state));
             case Kind::Repeater:
-                return neighbour(pos, facing_of(state, true));
+                return neighbour(pos, opposite_direction(facing_of(state, true)));
             case Kind::Comparator:
-                return neighbour(pos, facing_of(state, false));
+                return neighbour(pos, opposite_direction(facing_of(state, false)));
             case Kind::Observer:
                 return neighbour(pos, observer_output(state));
             case Kind::Plate:
@@ -1211,46 +1431,74 @@ namespace terila::world {
 
         // The direction an observer sends its pulse: the side away from the cell it watches.
         int observer_output(std::int32_t state) const {
-            const auto facing = states_.observer_facing.find(state);
-            return opposite_direction(facing == states_.observer_facing.end()
-                ? kDirNorth : facing->second);
+            return opposite_direction(observer_facing_of(state));
         }
 
-        // The signal a component at `src` sends toward `target`.
-        int source_signal(const BlockPos& src, int dir) const {
-            const std::int32_t state = state_at(src);
+        // Whether a wire draws its side toward `dir` in its current shape.
+        bool wire_side_connected(std::int32_t state, int dir) const {
+            const int code = wire_code_of(state);
+            if (code < 0) {
+                return false;
+            }
+            switch (dir) {
+            case kDirEast: return (code / 27) % 3 != 0;
+            case kDirNorth: return (code / 9) % 3 != 0;
+            case kDirSouth: return (code / 3) % 3 != 0;
+            case kDirWest: return code % 3 != 0;
+            default: return false;
+            }
+        }
+
+        // The signal a component in `src` sends toward `target`.
+        int source_signal_of(std::int32_t state, const BlockPos& src, int dir) const {
             switch (kind_of(state)) {
-            case Kind::Wire:
-                return wire_power_of(state);
+            case Kind::Wire: {
+                const int power = wire_power_of(state);
+                if (power == 0) {
+                    return 0;
+                }
+                if (dir == kDirUp) {
+                    return 0;
+                }
+                if (dir == kDirDown) {
+                    return power;
+                }
+                return wire_side_connected(state, dir) ? power : 0;
+            }
             case Kind::Torch:
-                return states_.torch.is_on(state) ? 15 : 0;
+                return state_bit(state, kBitTorchOn) ? 15 : 0;
             case Kind::WallTorch:
-                return states_.wall_torch.is_on(state) ? 15 : 0;
+                return state_bit(state, kBitWallTorchOn) ? 15 : 0;
             case Kind::Lever:
-                return states_.lever.is_on(state) ? 15 : 0;
+                return state_bit(state, kBitLeverOn) ? 15 : 0;
             case Kind::Button:
-                return states_.button.is_on(state) ? 15 : 0;
+                return state_bit(state, kBitButtonOn) ? 15 : 0;
             case Kind::Repeater:
-                return states_.repeater_powered.is_on(state) &&
-                    facing_of(state, true) == dir ? 15 : 0;
+                return state_bit(state, kBitRepeaterPowered) &&
+                    opposite_direction(facing_of(state, true)) == dir ? 15 : 0;
             case Kind::Comparator:
-                return states_.comparator_powered.is_on(state) &&
-                    facing_of(state, false) == dir ? comparator_output(src) : 0;
+                return state_bit(state, kBitComparatorPowered) &&
+                    opposite_direction(facing_of(state, false)) == dir
+                    ? comparator_output(src) : 0;
             case Kind::Observer:
                 // The observer watches the cell it faces and answers out of its back.
-                return states_.observer_powered.is_on(state) && observer_output(state) == dir
+                return state_bit(state, kBitObserverPowered) && observer_output(state) == dir
                     ? 15 : 0;
             case Kind::RedstoneBlock:
                 return 15;
             case Kind::Plate:
-                return states_.plate.is_on(state) ? 15 : 0;
+                return state_bit(state, kBitPlateOn) ? 15 : 0;
             case Kind::WeightedPlate:
-                return states_.weighted_plate.power_of(state);
+                return weighted_power_of(state);
             case Kind::DaylightDetector:
-                return states_.daylight.levels.power_of(state);
+                return daylight_power_of(state);
             default:
                 return 0;
             }
+        }
+
+        int source_signal(const BlockPos& src, int dir) const {
+            return source_signal_of(state_at(src), src, dir);
         }
 
         // Strong power: what a solid block carries and hands to wire on top of it and to
@@ -1260,11 +1508,11 @@ namespace terila::world {
             // A plate powers the block it stands on, so the block asks the cell above it.
             const BlockPos above{ pos.x, pos.y + 1, pos.z };
             const std::int32_t over = state_at(above);
-            if (kind_of(over) == Kind::Plate && states_.plate.is_on(over)) {
+            if (kind_of(over) == Kind::Plate && state_bit(over, kBitPlateOn)) {
                 return 15;
             }
             if (kind_of(over) == Kind::WeightedPlate) {
-                const int carried = states_.weighted_plate.power_of(over);
+                const int carried = weighted_power_of(over);
                 if (carried > 0) {
                     return carried;
                 }
@@ -1272,10 +1520,10 @@ namespace terila::world {
 
             const BlockPos below{ pos.x, pos.y - 1, pos.z };
             const std::int32_t under = state_at(below);
-            if (kind_of(under) == Kind::Torch && states_.torch.is_on(under)) {
+            if (kind_of(under) == Kind::Torch && state_bit(under, kBitTorchOn)) {
                 return 15;
             }
-            if (kind_of(under) == Kind::WallTorch && states_.wall_torch.is_on(under)) {
+            if (kind_of(under) == Kind::WallTorch && state_bit(under, kBitWallTorchOn)) {
                 return 15;
             }
 
@@ -1285,35 +1533,31 @@ namespace terila::world {
                 const Kind kind = kind_of(state);
                 const int toward = opposite_direction(dir);
                 if (kind == Kind::Lever) {
-                    const auto it = states_.attachment.find(state);
-                    if (states_.lever.is_on(state) &&
-                        it != states_.attachment.end() && it->second == toward) {
+                    if (state_bit(state, kBitLeverOn) && attachment_of(state) == toward) {
                         return 15;
                     }
                 }
                 else if (kind == Kind::Button) {
-                    const auto it = states_.attachment.find(state);
-                    if (states_.button.is_on(state) &&
-                        it != states_.attachment.end() && it->second == toward) {
+                    if (state_bit(state, kBitButtonOn) && attachment_of(state) == toward) {
                         return 15;
                     }
                 }
                 else if (kind == Kind::Repeater) {
-                    if (states_.repeater_powered.is_on(state) &&
-                        facing_of(state, true) == toward) {
+                    if (state_bit(state, kBitRepeaterPowered) &&
+                        opposite_direction(facing_of(state, true)) == toward) {
                         return 15;
                     }
                 }
                 else if (kind == Kind::Comparator) {
-                    if (states_.comparator_powered.is_on(state) &&
-                        facing_of(state, false) == toward) {
+                    if (state_bit(state, kBitComparatorPowered) &&
+                        opposite_direction(facing_of(state, false)) == toward) {
                         return 15;
                     }
                 }
                 else if (kind == Kind::Observer) {
                     // A powered observer strongly powers the block behind it, so dust on top
                     // of that block and a mechanism touching it both read the pulse.
-                    if (states_.observer_powered.is_on(state) &&
+                    if (state_bit(state, kBitObserverPowered) &&
                         observer_output(state) == toward) {
                         return 15;
                     }
@@ -1331,11 +1575,12 @@ namespace terila::world {
             int best = strong_power_at(pos);
             for (int dir = 0; dir < 6; ++dir) {
                 const BlockPos side = neighbour(pos, dir);
-                const int signal = source_signal(side, opposite_direction(dir));
+                const std::int32_t beside = state_at(side);
+                const int signal = source_signal_of(beside, side, opposite_direction(dir));
                 if (signal > best) {
                     best = signal;
                 }
-                if (has_flag(state_at(side), kFlagSolid)) {
+                if (has_flag(beside, kFlagSolid)) {
                     const int carried = strong_power_at(side);
                     if (carried > best) {
                         best = carried;
@@ -1363,7 +1608,7 @@ namespace terila::world {
             case Kind::Plate:
             case Kind::WeightedPlate:
             case Kind::DaylightDetector:
-                return source_signal(pos, toward);
+                return source_signal_of(state, pos, toward);
             default:
                 return strong_power_at(pos);
             }
@@ -1389,7 +1634,8 @@ namespace terila::world {
             }
             ++probe_depth_;
             const int facing = facing_of(state, false);
-            const int back = input_signal(neighbour(pos, opposite_direction(facing)), facing);
+            const int back = input_signal(neighbour(pos, facing),
+                opposite_direction(facing));
             const int left_dir = side_of(facing, true);
             const int right_dir = side_of(facing, false);
             const int left = input_signal(neighbour(pos, left_dir),
@@ -1398,7 +1644,7 @@ namespace terila::world {
                 opposite_direction(right_dir));
             --probe_depth_;
             const int side = left > right ? left : right;
-            if (states_.comparator_mode.subtracting(state)) {
+            if (state_bit(state, kBitComparatorSubtract)) {
                 return back > side ? back - side : 0;
             }
             return back >= side ? back : 0;
@@ -1466,6 +1712,7 @@ namespace terila::world {
                 return false;
             }
             world_->set(pos, state);
+            invalidate_cells();
             if (sink_) {
                 sink_(pos, state);
             }
@@ -1662,7 +1909,7 @@ namespace terila::world {
 
         void step_piston(const BlockPos& pos, std::int32_t state) {
             const bool powered = weak_power_at(pos) > 0;
-            const bool extended = states_.pistons.extended.is_on(state);
+            const bool extended = state_bit(state, kBitPistonExtended);
             if (powered == extended) {
                 return;
             }
@@ -1678,9 +1925,7 @@ namespace terila::world {
         // swallow the change that arrived before the observer was ever evaluated, which is
         // what a block placed in the same tick as the observer does.
         void remember_observer(const BlockPos& pos, std::int32_t state) {
-            const auto facing = states_.observer_facing.find(state);
-            const int watched = facing == states_.observer_facing.end()
-                ? kDirNorth : facing->second;
+            const int watched = observer_facing_of(state);
             const auto key = key_of(pos);
             const auto known = watched_facing_.find(key);
             if (known != watched_facing_.end() && known->second == watched) {
@@ -1694,11 +1939,9 @@ namespace terila::world {
         // ticks out of the back. A second change during the pulse holds it on.
         void step_observer(const BlockPos& pos, std::int32_t state) {
             const auto key = key_of(pos);
-            const auto facing = states_.observer_facing.find(state);
-            const int watched = facing == states_.observer_facing.end()
-                ? kDirNorth : facing->second;
+            const int watched = observer_facing_of(state);
             const std::int32_t seen = state_at(neighbour(pos, watched));
-            const bool powered = states_.observer_powered.is_on(state);
+            const bool powered = state_bit(state, kBitObserverPowered);
 
             const auto memory = observer_seen_.find(key);
             const auto known = watched_facing_.find(key);
@@ -1787,8 +2030,8 @@ namespace terila::world {
             const auto load = plate_load_.find(key);
             const int signal = plate_signal(state, load == plate_load_.end() ? 0 : load->second);
             const bool weighted = kind_of(state) == Kind::WeightedPlate;
-            const int active = weighted ? states_.weighted_plate.power_of(state)
-                : (states_.plate.is_on(state) ? 15 : 0);
+            const int active = weighted ? weighted_power_of(state)
+                : (state_bit(state, kBitPlateOn) ? 15 : 0);
             const int hold = weighted ? kWeightedPlateHold : kPlateHold;
 
             if (signal > 0) {
@@ -1833,7 +2076,7 @@ namespace terila::world {
         // A note block answers power rising with its note; it never plays when the power
         // leaves it. A click cycles the note and plays it right away.
         void step_note(const BlockPos& pos, std::int32_t state) {
-            const bool powered = states_.notes.powered.is_on(state);
+            const bool powered = state_bit(state, kBitNotePowered);
             const bool want = weak_power_at(pos) > 0;
             if (want == powered) {
                 return;
@@ -1867,14 +2110,14 @@ namespace terila::world {
                 const double raw = 15.0 * std::cos(angle);
                 brightness = std::clamp(static_cast<int>(std::llround(raw)), 0, 15);
             }
-            if (states_.daylight.inverted.is_on(state)) {
+            if (state_bit(state, kBitDaylightInverted)) {
                 brightness = 15 - brightness;
             }
             return brightness;
         }
 
         void step_daylight(const BlockPos& pos, std::int32_t state) {
-            const int current = states_.daylight.levels.power_of(state);
+            const int current = daylight_power_of(state);
             const int target = daylight_signal(pos, state);
             if (target == current) {
                 return;
@@ -1942,49 +2185,75 @@ namespace terila::world {
         }
 
         void step_wire(const BlockPos& pos, std::int32_t state) {
-            int target = 0;
+            int block = 0;
 
             // Wire sitting on a strongly powered block takes its full strength.
             const int support = strong_power_at(
                 BlockPos{ pos.x, pos.y - 1, pos.z });
-            if (support > target) {
-                target = support;
+            if (support > block) {
+                block = support;
             }
 
+            // A wire itself does not count as a block source; other wire feeds it
+            // through the horizontal climb below.
             for (int dir = 0; dir < 6; ++dir) {
                 const BlockPos side = neighbour(pos, dir);
                 const std::int32_t beside = state_at(side);
                 if (kind_of(beside) == Kind::Wire) {
-                    const int carried = wire_power_of(beside) - 1;
-                    if (carried > target) {
-                        target = carried;
-                    }
                     continue;
                 }
-                const int signal = source_signal(side, opposite_direction(dir));
-                if (signal > target) {
-                    target = signal;
+                const int signal = source_signal_of(beside, side, opposite_direction(dir));
+                if (signal > block) {
+                    block = signal;
                 }
-                // Dust beside a strongly powered solid block takes that block's strength,
-                // as it does from the block it stands on. A block that only has dust
-                // running into it never carries power this way.
                 if (has_flag(beside, kFlagSolid)) {
                     const int carried = strong_power_at(side);
-                    if (carried > target) {
-                        target = carried;
+                    if (carried > block) {
+                        block = carried;
                     }
                 }
             }
 
-            if (target < 0) {
-                target = 0;
+            // Dust only receives from dust beside it, or from dust on top of a solid
+            // block beside it, or below a loose block beside it. Vertical dust never
+            // feeds across the gap directly.
+            int incoming = 0;
+            const bool open_above = !has_flag(
+                state_at(BlockPos{ pos.x, pos.y + 1, pos.z }), kFlagSolid);
+            static constexpr int kHorizontal[4] = {
+                kDirNorth, kDirSouth, kDirWest, kDirEast };
+            for (const int dir : kHorizontal) {
+                const BlockPos side = neighbour(pos, dir);
+                const std::int32_t beside = state_at(side);
+                const int flat = wire_power_of(beside);
+                if (flat > incoming) {
+                    incoming = flat;
+                }
+                if (has_flag(beside, kFlagSolid)) {
+                    if (open_above) {
+                        const BlockPos up{ side.x, side.y + 1, side.z };
+                        const int climbed = wire_power_of(state_at(up));
+                        if (climbed > incoming) {
+                            incoming = climbed;
+                        }
+                    }
+                }
+                else {
+                    const BlockPos down{ side.x, side.y - 1, side.z };
+                    const int dropped = wire_power_of(state_at(down));
+                    if (dropped > incoming) {
+                        incoming = dropped;
+                    }
+                }
             }
+            incoming = incoming > 0 ? incoming - 1 : 0;
+            int target = block == 15 ? 15 : (block > incoming ? block : incoming);
             if (target > 15) {
                 target = 15;
             }
-            // The painted connections follow the neighbours, so a wire redraws its sides
-            // as one is placed or removed and keeps its power level.
-            std::int32_t next = states_.wire.state_for(wire_shape(pos), target);
+
+            const int code = wire_connection_code(pos, state);
+            std::int32_t next = states_.wire.state_for(code, target);
             if (next < 0) {
                 next = states_.wire.with_power(state, target);
             }
@@ -2032,45 +2301,58 @@ namespace terila::world {
             }
         }
 
-        // A wire runs along the four horizontal directions. It joins a source or another
-        // wire, and it climbs the side of a full block when a wire sits on that block. A
-        // wire one level lower may also reach a block that is not full. A solid block above
-        // the wire stops the climb, as it does in the game.
         // The four sides of the wire as one number, the same code wire_face_code reads off a
-        // shape key: none, a side connection or a climb up the block beside it.
-        int wire_shape(const BlockPos& pos) const {
-            const BlockPos overhead{ pos.x, pos.y + 1, pos.z };
-            const bool can_rise = !has_flag(state_at(overhead), kFlagSolid);
-            const auto value = [&](int dir) -> int {
+        // shape key: none, a side connection or a climb up the block beside it. A single
+        // dust keeps its dot only when it was already a dot; otherwise a shape with no
+        // crossing pair fills its missing opposite sides until it has one.
+        int wire_connection_code(const BlockPos& pos, std::int32_t state) const {
+            const bool can_rise = !has_flag(
+                state_at(BlockPos{ pos.x, pos.y + 1, pos.z }), kFlagSolid);
+            const auto raw = [&](int dir) -> int {
                 const BlockPos side = neighbour(pos, dir);
-                const std::int32_t state = state_at(side);
-                if (wire_joins(dir, state)) {
-                    return 1;
-                }
-                const bool full = has_flag(state, kFlagSolid);
-                if (can_rise && full) {
+                const std::int32_t beside = state_at(side);
+                if (can_rise && has_flag(beside, kFlagSolid)) {
                     const BlockPos above{ side.x, side.y + 1, side.z };
-                    return kind_of(state_at(above)) == Kind::Wire ? 2 : 0;
-                }
-                if (!full) {
-                    const BlockPos below{ side.x, side.y - 1, side.z };
-                    if (kind_of(state_at(below)) == Kind::Wire) {
-                        return 1;
+                    if (kind_of(state_at(above)) == Kind::Wire) {
+                        return 2;
                     }
                 }
-                return 0;
+                if (!wire_joins(dir, beside) && (has_flag(beside, kFlagSolid) ||
+                    kind_of(state_at(BlockPos{ side.x, side.y - 1, side.z })) != Kind::Wire)) {
+                    return 0;
+                }
+                return 1;
             };
 
-            const int east = value(kDirEast);
-            const int north = value(kDirNorth);
-            const int south = value(kDirSouth);
-            const int west = value(kDirWest);
+            int east = raw(kDirEast);
+            int north = raw(kDirNorth);
+            int south = raw(kDirSouth);
+            int west = raw(kDirWest);
+
+            const bool was_dot = wire_code_of(state) == 0;
+            const bool raw_dot = east == 0 && north == 0 && south == 0 && west == 0;
+            if (!(was_dot && raw_dot)) {
+                const bool north_south_empty = north == 0 && south == 0;
+                const bool east_west_empty = east == 0 && west == 0;
+                if (west == 0 && north_south_empty) {
+                    west = 1;
+                }
+                if (east == 0 && north_south_empty) {
+                    east = 1;
+                }
+                if (north == 0 && east_west_empty) {
+                    north = 1;
+                }
+                if (south == 0 && east_west_empty) {
+                    south = 1;
+                }
+            }
             return ((east * 3 + north) * 3 + south) * 3 + west;
         }
 
         void step_torch(const BlockPos& pos, std::int32_t state, std::int64_t changed_at) {
             const bool floor = kind_of(state) == Kind::Torch;
-            const bool lit = floor ? states_.torch.is_on(state) : states_.wall_torch.is_on(state);
+            const bool lit = state_bit(state, floor ? kBitTorchOn : kBitWallTorchOn);
             const auto attachment = states_.attachment.find(state);
             const int dir = attachment == states_.attachment.end() ? kDirDown
                 : attachment->second;
@@ -2164,12 +2446,12 @@ namespace terila::world {
                 const std::int32_t state = state_at(side);
                 const Kind kind = kind_of(state);
                 const int toward = opposite_direction(dir);
-                if (kind == Kind::Repeater && states_.repeater_powered.is_on(state) &&
-                    facing_of(state, true) == toward) {
+                if (kind == Kind::Repeater && state_bit(state, kBitRepeaterPowered) &&
+                    opposite_direction(facing_of(state, true)) == toward) {
                     return true;
                 }
-                if (kind == Kind::Comparator && states_.comparator_powered.is_on(state) &&
-                    facing_of(state, false) == toward) {
+                if (kind == Kind::Comparator && state_bit(state, kBitComparatorPowered) &&
+                    opposite_direction(facing_of(state, false)) == toward) {
                     return true;
                 }
             }
@@ -2177,7 +2459,7 @@ namespace terila::world {
         }
 
         void step_repeater(const BlockPos& pos, std::int32_t state) {
-            const bool locked = states_.repeater_locked.is_on(state);
+            const bool locked = state_bit(state, kBitRepeaterLocked);
             const bool should_lock = repeater_locked(pos);
             if (locked != should_lock) {
                 const std::int32_t next = should_lock
@@ -2194,15 +2476,15 @@ namespace terila::world {
             }
 
             const int facing = facing_of(state, true);
-            const bool want = input_signal(neighbour(pos, opposite_direction(facing)),
-                facing) > 0;
-            const bool powered = states_.repeater_powered.is_on(state);
+            const bool want = input_signal(neighbour(pos, facing),
+                opposite_direction(facing)) > 0;
+            const bool powered = state_bit(state, kBitRepeaterPowered);
             if (want == powered) {
                 pending_.erase(key);
                 return;
             }
 
-            const int delay = 2 * states_.repeater_delays.delay[state];
+            const int delay = 2 * repeater_delay_of(state);
             auto pending = pending_.find(key);
             if (pending == pending_.end() || pending->second.powered != want) {
                 pending_[key] = PendingPower{ want, now_ + delay };
@@ -2223,7 +2505,7 @@ namespace terila::world {
 
         void step_comparator(const BlockPos& pos, std::int32_t state) {
             const int output = comparator_output(pos);
-            const bool powered = states_.comparator_powered.is_on(state);
+            const bool powered = state_bit(state, kBitComparatorPowered);
             if ((output > 0) == powered) {
                 return;
             }
@@ -2238,7 +2520,7 @@ namespace terila::world {
             switch (kind_of(state)) {
             case Kind::Lamp: {
                 // A lamp lights at once and goes dark four ticks after the power leaves it.
-                const bool lit = states_.lamp.is_on(state);
+                const bool lit = state_bit(state, kBitLampOn);
                 const auto key = key_of(pos);
                 if (powered) {
                     lamp_timer_.erase(key);
@@ -2267,7 +2549,7 @@ namespace terila::world {
                 return;
             }
             case Kind::Trapdoor: {
-                if (states_.trapdoor.is_on(state) == powered) {
+                if (state_bit(state, kBitTrapdoorOpen) == powered) {
                     return;
                 }
                 std::int32_t next = powered ? states_.trapdoor.turned_on(state)
@@ -2284,7 +2566,7 @@ namespace terila::world {
                 return;
             }
             case Kind::Gate: {
-                if (states_.gate.is_on(state) == powered) {
+                if (state_bit(state, kBitGateOpen) == powered) {
                     return;
                 }
                 std::int32_t next = powered ? states_.gate.turned_on(state)
@@ -2304,7 +2586,7 @@ namespace terila::world {
                 // Either half can be the one a source touches, so the door reads both.
                 bool door_power = powered;
                 const BlockPos other = other_half(pos, state);
-                if (inside(other) && states_.door.contains(state_at(other))) {
+                if (inside(other) && kind_of(state_at(other)) == Kind::Door) {
                     door_power = door_power || weak_power_at(other) > 0;
                 }
                 apply_door(pos, state, door_power);
@@ -2317,8 +2599,7 @@ namespace terila::world {
 
         // The other half is the cell above or below, depending on which half this one is.
         BlockPos other_half(const BlockPos& pos, std::int32_t state) const {
-            const auto upper = states_.door_upper.find(state);
-            const bool is_upper = upper != states_.door_upper.end() && upper->second;
+            const bool is_upper = state_bit(state, kBitDoorUpper);
             return BlockPos{ pos.x, is_upper ? pos.y - 1 : pos.y + 1, pos.z };
         }
 
@@ -2327,15 +2608,18 @@ namespace terila::world {
         void apply_door(const BlockPos& pos, std::int32_t state, bool open) {
             set_door_half(pos, state, open, true);
             const BlockPos other = other_half(pos, state);
-            if (inside(other) && states_.door.contains(state_at(other))) {
-                set_door_half(other, state_at(other), open, true);
+            if (inside(other)) {
+                const std::int32_t other_state = state_at(other);
+                if (kind_of(other_state) == Kind::Door) {
+                    set_door_half(other, other_state, open, true);
+                }
             }
         }
 
         void set_door_half(const BlockPos& pos, std::int32_t state, bool open,
             bool update_powered) {
             std::int32_t next = state;
-            if (states_.door.is_on(next) != open) {
+            if (state_bit(next, kBitDoorOpen) != open) {
                 next = open ? states_.door.turned_on(next) : states_.door.turned_off(next);
             }
             if (update_powered) {
@@ -2350,11 +2634,14 @@ namespace terila::world {
         }
 
         bool toggle_door(const BlockPos& pos, std::int32_t state) {
-            const bool open = states_.door.is_on(state);
+            const bool open = state_bit(state, kBitDoorOpen);
             set_door_half(pos, state, !open, false);
             const BlockPos other = other_half(pos, state);
-            if (inside(other) && states_.door.contains(state_at(other))) {
-                set_door_half(other, state_at(other), !open, false);
+            if (inside(other)) {
+                const std::int32_t other_state = state_at(other);
+                if (kind_of(other_state) == Kind::Door) {
+                    set_door_half(other, other_state, !open, false);
+                }
             }
             return true;
         }
@@ -2392,10 +2679,25 @@ namespace terila::world {
         std::int64_t time_of_day_ = 6000;
         bool ticking_ = false;
         mutable int probe_depth_ = 0;
+        std::vector<Job> batch_;
+        std::vector<Job> keep_;
         // State id tables flattened once per set_states call, so a lookup is one array read.
         std::vector<std::uint8_t> kind_lut_;
         std::vector<std::int8_t> wire_power_lut_;
         std::vector<std::uint8_t> flags_lut_;
+        std::vector<std::int8_t> wire_code_lut_;
+        std::vector<std::int8_t> repeater_facing_lut_;
+        std::vector<std::int8_t> comparator_facing_lut_;
+        std::vector<std::int8_t> observer_facing_lut_;
+        std::vector<std::int8_t> attachment_lut_;
+        std::vector<std::int8_t> delay_lut_;
+        std::vector<std::int8_t> weighted_power_lut_;
+        std::vector<std::int8_t> daylight_power_lut_;
+        std::vector<std::uint32_t> state_bits_;
+        mutable std::array<std::uint64_t, kCellCacheSize> cache_keys_{};
+        mutable std::array<std::int32_t, kCellCacheSize> cache_states_{};
+        mutable std::array<std::uint32_t, kCellCacheSize> cache_epochs_{};
+        mutable std::uint32_t cell_epoch_ = 1;
     };
 
 } // namespace terila::world

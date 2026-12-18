@@ -67,6 +67,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Changed
 
+- Redstone simulation does far less work per tick. Hot per-state lookups (component
+  toggles, diode and observer facing, lever and button attachment, repeater delay, wire
+  shape code and plate and daylight levels) are flat arrays built once with the state
+  tables instead of hash probes. Cell reads ask the edit overlay first and keep repeated
+  reads in a small direct-mapped cache that a write or an external change invalidates at
+  once, so the terrain callback only runs for untouched cells. The tick queue reuses its
+  scratch buffers instead of allocating on every drain, and each component reads a
+  neighbour's state once.
 - Features rooted in a neighbouring chunk can read the carved terrain of the eight chunks
   around it, so veins and vegetation patches that cross a chunk border land on the same cave
   floor as vanilla. The terrain of chunks farther than one chunk away is no longer built for
