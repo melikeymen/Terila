@@ -56,7 +56,11 @@ namespace terila::data {
         std::vector<std::uint8_t> advancement_payload;
         std::vector<std::uint8_t> command_tree_payload;
 
-        std::unordered_map<std::string, std::int32_t> block_state_ids;
+        // Transparent hash/equality so lookups take a string_view without a temporary
+        // std::string allocation.
+        using BlockStateIds = std::unordered_map<std::string, std::int32_t,
+            std::hash<std::string_view>, std::equal_to<>>;
+        BlockStateIds block_state_ids;
         std::unordered_map<std::string, std::vector<BlockStateInfo>> block_states;
         // Per state: light emission, light dampening and the collision answer.
         std::unordered_map<std::int32_t, BlockLightInfo> block_light;
