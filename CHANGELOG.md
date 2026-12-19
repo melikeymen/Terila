@@ -7,6 +7,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The decoration pass now keeps the writes of every origin in its 3x3 ring, including the
+  cells of neighbouring chunks, and lets later origins read them back. The write guard is
+  now the game's write zone check around the origin chunk instead of the target chunk.
+  Before, a feature in a neighbour origin read raw terrain for a border cell that another
+  feature had already changed, which shifted later placements and their random streams.
+  The nine chunk sample fell from 16361 to 16171 mismatched blocks and the kelp/seagrass
+  mismatch pairs fell from 533 to 361.
 - Sea-floor vegetation is now placed by the data-driven decoration pass instead of the old
   coordinate hash. Kelp and the seven seagrass feature types are parsed from the 26.4
   worldgen data with their placement modifiers (`noise_based_count`, `count`, `in_square`,

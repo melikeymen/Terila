@@ -508,3 +508,6 @@ Ordered roughly by risk-of-silent-divergence:
   the water filter and the weighted selector for short and tall plants.
 - Both write through the same pass as ores, disks and patches, so neighbor origins reach
   across the chunk border and later block reads see the placed states.
+- The pass keeps the writes of all origins in the 3x3 ring, including cells outside the
+  target chunk, and only accepts a write within one chunk of its origin chunk, matching the
+  game's feature write zone. Later origins can read those cells back instead of raw terrain.

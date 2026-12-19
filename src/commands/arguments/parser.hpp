@@ -55,7 +55,7 @@ namespace terila::commands {
         // The block tables /setblock and /fill resolve their state against.
         const std::unordered_map<std::string, std::vector<data::BlockStateInfo>>* block_states =
             nullptr;
-        const std::unordered_map<std::string, std::int32_t>* block_state_ids = nullptr;
+        const data::RegistryData::BlockStateIds* block_state_ids = nullptr;
 
         static Parser integer(std::int64_t min, bool has_max = false, std::int64_t max = 0) {
             Parser parser;

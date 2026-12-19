@@ -277,6 +277,9 @@ namespace terila::world::worldgen {
             std::int32_t origin_z = 0;
             const std::unordered_set<std::int32_t>* floor_tag = nullptr;
             std::vector<std::pair<std::uint64_t, int>> height_cache;
+            // Writes from every origin in the ring, including the cells of neighbouring
+            // chunks that a later origin can read again.
+            std::unordered_map<std::uint64_t, std::int32_t> region;
         };
 
         // Every step of the decoration order for one chunk origin, seeded the way the game
@@ -2094,7 +2097,7 @@ namespace terila::world::worldgen {
                         state = index < layer.variant_states.size()
                             ? layer.variant_states[index] : layer.fallback;
                     }
-                    if (inside(pass, x, place_y, z) && place_y >= pass.view->min_y &&
+                    if (writable(pass, x, place_y, z) && place_y >= pass.view->min_y &&
                         place_y < pass.view->world_top) {
                         write(pass, x, place_y, z, state);
                     }
@@ -2150,15 +2153,15 @@ namespace terila::world::worldgen {
                 if (above != pass.view->air && above != pass.view->water) {
                     return;
                 }
-                if (inside(pass, x, y, z)) {
+                if (writable(pass, x, y, z)) {
                     write(pass, x, y, z, chosen->lower);
                 }
-                if (inside(pass, x, y + 1, z)) {
+                if (writable(pass, x, y + 1, z)) {
                     write(pass, x, y + 1, z, chosen->upper);
                 }
                 return;
             }
-            if (inside(pass, x, y, z)) {
+            if (writable(pass, x, y, z)) {
                 write(pass, x, y, z, chosen->lower);
             }
         }
@@ -2186,7 +2189,7 @@ namespace terila::world::worldgen {
                             continue;
                         }
                         const std::int32_t state = disk_state(pass, feature, random, x, y, z);
-                        if (state < 0 || !inside(pass, x, y, z)) {
+                        if (state < 0 || !writable(pass, x, y, z)) {
                             continue;
                         }
                         write(pass, x, y, z, state);
@@ -2236,7 +2239,7 @@ namespace terila::world::worldgen {
                     if (body.replaceable.find(below) == body.replaceable.end()) {
                         return i != 0;
                     }
-                    if (inside(pass, x, y, z)) {
+                    if (writable(pass, x, y, z)) {
                         write(pass, x, y, z, body.ground);
                     }
                     y += step;
@@ -2313,7 +2316,7 @@ namespace terila::world::worldgen {
                 }
             }
             for (const auto& pos : flooded) {
-                if (inside(pass, pos[0], pos[1], pos[2])) {
+                if (writable(pass, pos[0], pos[1], pos[2])) {
                     write(pass, pos[0], pos[1], pos[2], pass.view->water);
                 }
             }
@@ -2480,14 +2483,21 @@ namespace terila::world::worldgen {
 
         // One cell inside the vein's box: the first target whose rule accepts the block under
         // it wins, and a target that rolls against air exposure may still drop the cell.
-        static bool inside(const Pass& pass, int x, int y, int z) {
-            return x >= pass.view->cx * 16 && x < pass.view->cx * 16 + 16 &&
-                z >= pass.view->cz * 16 && z < pass.view->cz * 16 + 16;
+        // Whether a write at this position passes the game's write zone check: the
+        // position has to stay inside the origin chunk or one chunk around it.
+        static bool writable(const Pass& pass, int x, int y, int z) {
+            if (y < pass.view->min_y || y >= pass.view->world_top) {
+                return false;
+            }
+            const int chunk_x = x >> 4;
+            const int chunk_z = z >> 4;
+            return std::abs(chunk_x - (pass.origin_x >> 4)) <= 1 &&
+                std::abs(chunk_z - (pass.origin_z >> 4)) <= 1;
         }
 
         void apply(Pass& pass, const OreFeature& feature, RandomSource& random, int x, int y,
             int z) const {
-            if (!inside(pass, x, y, z)) {
+            if (!writable(pass, x, y, z)) {
                 return;
             }
             const std::int32_t state = current(pass, x, y, z);
@@ -2571,6 +2581,12 @@ namespace terila::world::worldgen {
                     static_cast<std::size_t>(y - view.min_y) * 256 +
                     static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)];
             }
+            if (std::abs(chunk_x - view.cx) <= 2 && std::abs(chunk_z - view.cz) <= 2) {
+                const auto placed = pass.region.find(region_key(x, y, z));
+                if (placed != pass.region.end()) {
+                    return placed->second;
+                }
+            }
             if (std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1 &&
                 view.terrain_at) {
                 const std::int32_t state = view.terrain_at(x, y, z);
@@ -2593,10 +2609,22 @@ namespace terila::world::worldgen {
                 is_air_at(x, y, z + 1) || is_air_at(x, y, z - 1);
         }
 
-        static void write(const Pass& pass, int x, int y, int z, std::int32_t state) {
-            (*pass.view->blocks)[static_cast<std::size_t>(y - pass.view->min_y) * 256 +
-                static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)] = state;
-            (*pass.overlay)[pack(x, y, z)] = state;
+        static void write(Pass& pass, int x, int y, int z, std::int32_t state) {
+            const DecorationView& view = *pass.view;
+            if ((x >> 4) == view.cx && (z >> 4) == view.cz) {
+                (*view.blocks)[static_cast<std::size_t>(y - view.min_y) * 256 +
+                    static_cast<std::size_t>(z & 15) * 16 +
+                    static_cast<std::size_t>(x & 15)] = state;
+                (*pass.overlay)[pack(x, y, z)] = state;
+                return;
+            }
+            pass.region[region_key(x, y, z)] = state;
+        }
+
+        static std::uint64_t region_key(int x, int y, int z) {
+            return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x) & 0x3FFFFFFu) << 38) |
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(z) & 0x3FFFFFFu) << 12) |
+                static_cast<std::uint64_t>(static_cast<std::uint32_t>(y + 1024) & 0xFFFu);
         }
 
         static std::uint64_t pack(int x, int y, int z) {
