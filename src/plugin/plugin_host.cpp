@@ -441,8 +441,8 @@ namespace terila::plugin {
 
         // A plugin that asked for a store gets its own file before the entry point runs, so a
         // read from terila_main already sees what the previous run left there.
-        if (std::find(plugin.effective.begin(), plugin.effective.end(),
-                std::string("storage.kv")) != plugin.effective.end()) {
+        if (std::find_if(plugin.effective.begin(), plugin.effective.end(),
+                    [](const std::string& capability) { return capability == "storage.kv"; }) != plugin.effective.end()) {
             StorageStore store;
             store.path = storage_root() / plugin.manifest.id / "kv.bin";
             read_storage(store, plugin.manifest.id);
@@ -637,10 +637,11 @@ namespace terila::plugin {
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
         // iterating is its own.
         std::vector<std::string> listeners;
+        listeners.reserve(plugins_.size());
         for (const Plugin& plugin : plugins_) {
             if (!plugin.enabled) continue;
-            if (std::find(plugin.effective.begin(), plugin.effective.end(),
-                    std::string("chat.receive")) != plugin.effective.end()) {
+            if (std::find_if(plugin.effective.begin(), plugin.effective.end(),
+                    [](const std::string& capability) { return capability == "chat.receive"; }) != plugin.effective.end()) {
                 listeners.push_back(plugin.manifest.id);
             }
         }
@@ -845,10 +846,11 @@ namespace terila::plugin {
         // News rather than a claim: every holder hears it, and there is nothing to answer. The
         // ids are collected first because a plugin that traps is released mid-loop.
         std::vector<std::string> listeners;
+        listeners.reserve(plugins_.size());
         for (const Plugin& plugin : plugins_) {
             if (!plugin.enabled) continue;
-            if (std::find(plugin.effective.begin(), plugin.effective.end(),
-                    std::string("player.events")) != plugin.effective.end()) {
+            if (std::find_if(plugin.effective.begin(), plugin.effective.end(),
+                    [](const std::string& capability) { return capability == "player.events"; }) != plugin.effective.end()) {
                 listeners.push_back(plugin.manifest.id);
             }
         }
@@ -883,10 +885,11 @@ namespace terila::plugin {
         std::int32_t z, std::int32_t state, bool placed) {
 #if defined(TERILA_HAVE_WASMTIME)
         std::vector<std::string> listeners;
+        listeners.reserve(plugins_.size());
         for (const Plugin& plugin : plugins_) {
             if (!plugin.enabled) continue;
-            if (std::find(plugin.effective.begin(), plugin.effective.end(),
-                    std::string("block.events")) != plugin.effective.end()) {
+            if (std::find_if(plugin.effective.begin(), plugin.effective.end(),
+                    [](const std::string& capability) { return capability == "block.events"; }) != plugin.effective.end()) {
                 listeners.push_back(plugin.manifest.id);
             }
         }
