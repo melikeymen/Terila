@@ -7,6 +7,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Lush cave moss patches now grow the vegetation named by their `vegetation_feature`.
+  The weighted `moss_vegetation` list is read from the 26.4 data for short grass, tall
+  grass, ferns, moss carpet and azaleas; each plant is placed with its survival support
+  tag and double plants write both halves. Patch surface columns are visited in the
+  game's `HashSet` order, so the per-column chance rolls match the game's stream. The
+  nine chunk parity sample went from 16171 to 16159 mismatched blocks; the remaining
+  difference comes from patch ground positions that already differ where the cave floor
+  terrain differs.
 - Block state lookups by string_view now compile with the GCC standard library too. The
   transparent block state hash carries the `is_transparent` marker the library checks, and
   `template_state_id` accepts any default-state table instead of one fixed map type. The

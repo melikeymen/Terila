@@ -514,6 +514,21 @@ namespace terila::world::worldgen {
             bool uniform = false;
         };
 
+        // One branch of a patch's vegetation feature: the block it places, the support
+        // set its survival test reads, and the upper half when the block is a double plant.
+        struct PatchPlant {
+            int weight = 0;
+            int support = 0;
+            bool double_height = false;
+            std::int32_t state = -1;
+            std::int32_t upper = -1;
+        };
+
+        struct PatchVegetation {
+            std::vector<PatchPlant> choices;
+            int total_weight = 0;
+        };
+
         struct PatchBody {
             bool waterlogged = false;
             bool ceiling = false;
@@ -525,6 +540,7 @@ namespace terila::world::worldgen {
             float extra_bottom = 0.0f;
             float extra_edge = 0.0f;
             float vegetation_chance = 0.0f;
+            PatchVegetation vegetation;
         };
 
         struct PatchFeature {
@@ -1048,7 +1064,105 @@ namespace terila::world::worldgen {
             body.extra_bottom = config.value("extra_bottom_block_chance", 0.0f);
             body.extra_edge = config.value("extra_edge_column_chance", 0.0f);
             body.vegetation_chance = config.value("vegetation_chance", 0.0f);
+            if (config.contains("vegetation_feature") &&
+                !parse_patch_vegetation(config["vegetation_feature"], body)) {
+                body.vegetation = PatchVegetation{};
+            }
             return true;
+        }
+
+        // The vegetation a patch grows on its ground: a simple block feature with a weighted
+        // list of plants. Each plant keeps the support set its survival test reads. A feature
+        // with a block this pass does not grow leaves the patch ground-only.
+        bool parse_patch_vegetation(const Json& placed, PatchBody& body) const {
+            if (!placed.is_object()) {
+                return false;
+            }
+            const Json& feature = placed.value("feature", Json());
+            if (!feature.is_string()) {
+                return false;
+            }
+            const auto found = configured_.find(feature.get<std::string>());
+            if (found == configured_.end()) {
+                return false;
+            }
+            const Json& config = found->second;
+            if (config.value("type", std::string()) != "minecraft:simple_block") {
+                return false;
+            }
+            const Json& to_place = config.value("to_place", Json());
+            if (!to_place.is_object()) {
+                return false;
+            }
+            const auto add_choice = [&](const Json& data, int weight) -> bool {
+                if (weight <= 0) {
+                    return false;
+                }
+                StateSpec spec;
+                if (!parse_state_spec(data, spec)) {
+                    return false;
+                }
+                PatchPlant plant;
+                plant.weight = weight;
+                if (spec.block == "minecraft:short_grass" || spec.block == "minecraft:fern") {
+                    plant.support = 0;
+                    plant.state = resolve_state(spec.block, spec.properties);
+                }
+                else if (spec.block == "minecraft:azalea" ||
+                    spec.block == "minecraft:flowering_azalea") {
+                    plant.support = 1;
+                    plant.state = resolve_state(spec.block, spec.properties);
+                }
+                else if (spec.block == "minecraft:moss_carpet") {
+                    plant.support = 2;
+                    plant.state = resolve_state(spec.block, spec.properties);
+                }
+                else if (spec.block == "minecraft:tall_grass" ||
+                    spec.block == "minecraft:large_fern") {
+                    plant.support = 0;
+                    plant.double_height = true;
+                    plant.state = resolve_state(spec.block, { { "half", "lower" } });
+                    plant.upper = resolve_state(spec.block, { { "half", "upper" } });
+                    if (plant.upper < 0) {
+                        return false;
+                    }
+                }
+                else {
+                    return false;
+                }
+                if (plant.state < 0) {
+                    return false;
+                }
+                body.vegetation.total_weight += plant.weight;
+                body.vegetation.choices.push_back(plant);
+                return true;
+            };
+            const std::string provider = to_place.value("type", std::string());
+            if (provider == "minecraft:weighted") {
+                const Json& entries = to_place.value("entries", Json());
+                if (!entries.is_array()) {
+                    return false;
+                }
+                for (const auto& entry : entries) {
+                    if (!entry.is_object()) {
+                        return false;
+                    }
+                    const int weight = entry.value("weight", 1);
+                    const Json& data = entry.value("data", Json());
+                    if (!add_choice(data, weight)) {
+                        return false;
+                    }
+                }
+            }
+            else if (to_place.contains("id")) {
+                if (!add_choice(to_place, 1)) {
+                    return false;
+                }
+            }
+            else {
+                return false;
+            }
+            return !body.vegetation.choices.empty() && body.vegetation.total_weight > 0;
         }
 
         static Modifier::Anchor parse_anchor(const Json& value) {
@@ -2248,6 +2362,85 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        // The game keeps a patch's surface positions in a HashSet and plants in that set's
+        // iteration order: bucket order of the position hash, with equal buckets keeping their
+        // insertion order. Reproducing it keeps the chance rolls on the same columns.
+        static void java_hashset_order(std::vector<std::array<int, 3>>& cells) {
+            std::size_t capacity = 16;
+            while (cells.size() > capacity * 3 / 4) {
+                capacity <<= 1;
+            }
+            std::stable_sort(cells.begin(), cells.end(),
+                [capacity](const std::array<int, 3>& a, const std::array<int, 3>& b) {
+                    const auto bucket = [capacity](const std::array<int, 3>& cell) {
+                        std::uint32_t hash = static_cast<std::uint32_t>(cell[1]) +
+                            static_cast<std::uint32_t>(cell[2]) * 31u;
+                        hash = hash * 31u + static_cast<std::uint32_t>(cell[0]);
+                        hash ^= hash >> 16;
+                        return hash & static_cast<std::uint32_t>(capacity - 1);
+                    };
+                    return bucket(a) < bucket(b);
+                });
+        }
+
+        bool patch_plant_survives(const Pass& pass, const PatchPlant& plant, int x, int y,
+            int z) const {
+            const std::int32_t below = current(pass, x, y - 1, z);
+            if (below < 0) {
+                return false;
+            }
+            if (plant.support == 2) {
+                return below != pass.view->air && below != pass.view->water &&
+                    below != pass.view->lava;
+            }
+            const auto tag = tags_.find(plant.support == 1 ? "minecraft:supports_azalea"
+                                                           : "minecraft:supports_vegetation");
+            return tag != tags_.end() && tag->second.find(below) != tag->second.end();
+        }
+
+        void patch_vegetation(Pass& pass, const PatchBody& body, RandomSource& random,
+            const std::vector<std::array<int, 3>>& surface) const {
+            if (body.vegetation_chance <= 0.0f || body.vegetation.choices.empty()) {
+                return;
+            }
+            const int direction = body.ceiling ? -1 : 1;
+            for (const auto& cell : surface) {
+                if (!(random.next_legacy_float() < body.vegetation_chance)) {
+                    continue;
+                }
+                int roll = random.next_legacy_int(body.vegetation.total_weight);
+                const PatchPlant* chosen = nullptr;
+                for (const PatchPlant& plant : body.vegetation.choices) {
+                    roll -= plant.weight;
+                    if (roll < 0) {
+                        chosen = &plant;
+                        break;
+                    }
+                }
+                if (chosen == nullptr) {
+                    continue;
+                }
+                const int x = cell[0];
+                const int z = cell[2];
+                const int y = cell[1] + direction;
+                if (!writable(pass, x, y, z) || !patch_plant_survives(pass, *chosen, x, y, z)) {
+                    continue;
+                }
+                if (chosen->double_height) {
+                    if (current(pass, x, y + 1, z) != pass.view->air) {
+                        continue;
+                    }
+                    write(pass, x, y, z, chosen->state);
+                    if (writable(pass, x, y + 1, z)) {
+                        write(pass, x, y + 1, z, chosen->upper);
+                    }
+                }
+                else {
+                    write(pass, x, y, z, chosen->state);
+                }
+            }
+        }
+
         // A vegetation patch: for every column of a round patch around the anchor, scan to the
         // nearest cave surface and paint the ground state into the replaceable blocks below it.
         // A waterlogged patch first turns the enclosed ground columns into water.
@@ -2302,6 +2495,8 @@ namespace terila::world::worldgen {
                 }
             }
             if (!body.waterlogged) {
+                java_hashset_order(surface);
+                patch_vegetation(pass, body, random, surface);
                 return;
             }
             const auto exposed = [&](int x, int y, int z) {

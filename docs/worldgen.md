@@ -491,6 +491,11 @@ Ordered roughly by risk-of-silent-divergence:
   and run in the ore decoration pass. Moss and clay ground replacement, the
   `environment_scan` change, and enclosed-cell flooding match the game on the chunk
   interior.
+- Moss patches grow the vegetation of their `vegetation_feature` too. The weighted
+  `moss_vegetation` list is read for short grass, tall grass, ferns, moss carpet and
+  azaleas, each plant is tested against its support tag, and tall plants write both
+  halves. The patch surface is walked in the game's `HashSet` iteration order so the
+  chance rolls land on the same ground columns.
 - The feature pass walks the 3x3 chunk origins around the chunk being generated and
   writes only into the current chunk, the same reach the game's feature write radius
   gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after
