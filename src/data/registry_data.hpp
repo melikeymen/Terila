@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -56,7 +57,19 @@ namespace terila::data {
         std::vector<std::uint8_t> advancement_payload;
         std::vector<std::uint8_t> command_tree_payload;
 
-        std::unordered_map<std::string, std::int32_t> block_state_ids;
+        // Transparent hash and equality so lookups take a string_view without a temporary
+        // std::string allocation. The nested marker is what the standard library checks
+        // before it enables a heterogeneous find.
+        struct BlockStateHash {
+            using is_transparent = void;
+
+            std::size_t operator()(std::string_view text) const noexcept {
+                return std::hash<std::string_view>{}(text);
+            }
+        };
+        using BlockStateIds = std::unordered_map<std::string, std::int32_t,
+            BlockStateHash, std::equal_to<>>;
+        BlockStateIds block_state_ids;
         std::unordered_map<std::string, std::vector<BlockStateInfo>> block_states;
         // Per state: light emission, light dampening and the collision answer.
         std::unordered_map<std::int32_t, BlockLightInfo> block_light;

@@ -7,6 +7,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "data/registry_data.hpp"
+
 namespace terila::data {
 
     // One slot of a recipe: the items it accepts. Tag ingredients are expanded at load
@@ -50,7 +52,7 @@ namespace terila::data {
         // Both paths are relative to the input root and are read through the input store.
         bool load(const std::string& recipes_path, const std::string& item_tags_path,
             const std::unordered_map<std::string, std::int32_t>& item_ids,
-            const std::unordered_map<std::string, std::int32_t>& block_state_ids);
+            const RegistryData::BlockStateIds& block_state_ids);
 
         // grid holds nine item ids (3x3, row major) and returns the crafted stack.
         std::optional<CraftResult> match_crafting(const std::array<std::int32_t, 9>& grid) const;

@@ -7,6 +7,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Block state lookups by string_view now compile with the GCC standard library too. The
+  transparent block state hash carries the `is_transparent` marker the library checks, and
+  `template_state_id` accepts any default-state table instead of one fixed map type. The
+  command parser pointer and the worldgen tools use the same `BlockStateIds` type.
 - The decoration pass now keeps the writes of every origin in its 3x3 ring, including the
   cells of neighbouring chunks, and lets later origins read them back. The write guard is
   now the game's write zone check around the origin chunk instead of the target chunk.
