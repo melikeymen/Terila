@@ -4,8 +4,10 @@
 #include "world/block_break.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -57,9 +59,16 @@ namespace terila::data {
         std::vector<std::uint8_t> command_tree_payload;
 
         // Transparent hash/equality so lookups take a string_view without a temporary
-        // std::string allocation.
+        // std::string allocation. std::hash<std::string_view> is not reliably transparent
+        // across standard libraries, so the map carries its own.
+        struct BlockStateHash {
+            using is_transparent = void;
+            std::size_t operator()(std::string_view value) const noexcept {
+                return std::hash<std::string_view>{}(value);
+            }
+        };
         using BlockStateIds = std::unordered_map<std::string, std::int32_t,
-            std::hash<std::string_view>, std::equal_to<>>;
+            BlockStateHash, std::equal_to<>>;
         BlockStateIds block_state_ids;
         std::unordered_map<std::string, std::vector<BlockStateInfo>> block_states;
         // Per state: light emission, light dampening and the collision answer.

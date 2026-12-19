@@ -47,7 +47,7 @@ namespace terila::world::worldgen {
     // state and, when even that is missing, to air.
     inline std::int32_t template_state_id(std::string_view text,
         const std::unordered_map<std::string, std::vector<data::BlockStateInfo>>& block_states,
-        const std::unordered_map<std::string, std::int32_t>& defaults) {
+        const data::RegistryData::BlockStateIds& defaults) {
         const std::size_t bracket = text.find('[');
         const std::string_view name =
             bracket == std::string_view::npos ? text : text.substr(0, bracket);
