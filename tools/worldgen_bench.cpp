@@ -15,6 +15,7 @@
 #include "world/chunk.hpp"
 #include "world/world_generator.hpp"
 #include "world/worldgen/dimension.hpp"
+#include "world/worldgen/structures/template.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -144,10 +145,14 @@ int main(int argc, char** argv) {
             : std::optional<std::int32_t>(hit->second);
     };
 
+    const auto state_text = [&data](std::string_view text) {
+        return terila::world::worldgen::template_state_id(text, data.block_states,
+            data.block_state_ids);
+    };
     const auto type = terila::world::worldgen::dimension_type_of(*kind);
     terila::world::WorldGenerator generator;
     if (!generator.init(terila::world::WorldType::Terrain, type.min_y, type.height / 16,
-        options.seed, block_id, biome_id, {}, *kind)) {
+        options.seed, block_id, biome_id, state_text, *kind)) {
         std::fprintf(stderr, "generator init failed for input '%s'\n", options.input.c_str());
         return 2;
     }

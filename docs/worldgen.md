@@ -497,3 +497,14 @@ Ordered roughly by risk-of-silent-divergence:
   the carvers.
 - The feature biome test uses the block-resolution zoomed biome (the 26.4 chunk biome
   container) instead of the raw quart-cell biome.
+
+## 10. Underwater vegetation
+
+- Kelp (`kelp_cold`, `kelp_warm`) and seagrass features are parsed from the 26.4
+  features/placed_features data and run in step 9 of the decoration order.
+- Kelp uses the noise count with the legacy biome-info noise, samples a layer height,
+  checks the water and floor predicate chain, and grows body blocks with one randomized
+  age at the tip. Seagrass uses in-square, count, trapezoid offset, ocean-floor heightmap,
+  the water filter and the weighted selector for short and tall plants.
+- Both write through the same pass as ores, disks and patches, so neighbor origins reach
+  across the chunk border and later block reads see the placed states.

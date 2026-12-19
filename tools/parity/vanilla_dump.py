@@ -179,9 +179,17 @@ def main(argv):
             elif "" in entry and len(entry) == 1:
                 name = entry[""]
                 properties = ()
+            elif "id" in entry:
+                # 26.4 stores each palette entry as an id plus its block properties.
+                name = entry.get("id", "minecraft:air")
+                raw = entry.get("properties") or {}
+                properties = tuple(sorted((str(key), str(value).lower()
+                    if isinstance(value, bool) else str(value)) for key, value in raw.items()))
             else:
                 name = entry.get("Name", "minecraft:air")
-                properties = tuple(sorted((entry.get("Properties") or {}).items()))
+                raw = entry.get("Properties") or {}
+                properties = tuple(sorted((str(key), str(value).lower()
+                    if isinstance(value, bool) else str(value)) for key, value in raw.items()))
             if (name, properties) in states:
                 resolved.append(states[(name, properties)])
             elif (name, ()) in states:

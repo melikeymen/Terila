@@ -211,7 +211,7 @@ namespace terila::world::worldgen {
             }
             if (kind_ == DimensionKind::Overworld) {
                 ores_.init(static_cast<std::uint64_t>(seed_), min_y_, world_top_ - 1, blocks_,
-                    block);
+                    block, state);
                 structures_.init(static_cast<std::uint64_t>(seed_), block,
                     [this](std::string_view name) -> int {
                         // The data names the full registry, not the smaller table this build
@@ -427,8 +427,10 @@ namespace terila::world::worldgen {
             if (state == blocks_.air) {
                 state = ground_plant(x, y, z, col);
             }
-            if (state == fluid_) {
-                state = underwater_plant(x, y, z, col);
+            if (state == fluid_ && kind_ == DimensionKind::Overworld) {
+                if (const std::int32_t placed = ores_.vein_at(x, y, z); placed != 0) {
+                    state = placed;
+                }
             }
             return state;
         }
@@ -517,8 +519,9 @@ namespace terila::world::worldgen {
                             return painted_at(x, y, z, column, stone_above, stone_below,
                                 water_height, false);
                         },
-                        [&](std::int32_t x, int y, std::int32_t z, const Column& column) {
-                            return underwater_plant(x, y, z, column);
+                        [this](std::int32_t, int, std::int32_t, const Column&) {
+                            // Sea-floor vegetation is a decoration feature, not terrain.
+                            return blocks_.air;
                         },
                         [&](const Column& column, int y) { return frozen_at(column, y); });
 
@@ -616,7 +619,8 @@ namespace terila::world::worldgen {
                         return (*terrain)[static_cast<std::size_t>(y - min_y_) * 256 +
                             static_cast<std::size_t>(z & 15) * 16 +
                             static_cast<std::size_t>(x & 15)];
-                    });
+                    },
+                    [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); });
             }
 
             // Trees and cacti first, so a canopy that leans into a neighbouring column keeps
@@ -1315,8 +1319,9 @@ namespace terila::world::worldgen {
                             return painted_at(x, y, z, column, stone_above, stone_below,
                                 water_height, false);
                         },
-                        [&](std::int32_t x, int y, std::int32_t z, const Column& column) {
-                            return underwater_plant(x, y, z, column);
+                        [this](std::int32_t, int, std::int32_t, const Column&) {
+                            // Sea-floor vegetation is a decoration feature, not terrain.
+                            return blocks_.air;
                         },
                         [&](const Column& column, int y) { return frozen_at(column, y); });
                     const int top = std::max(col.height + 1, sea_level_);
@@ -1604,50 +1609,12 @@ namespace terila::world::worldgen {
             if (state == blocks_.air) {
                 state = ground_plant(x, y, z, col);
             }
-            if (state == fluid_) {
-                state = underwater_plant(x, y, z, col);
+            if (state == fluid_ && kind_ == DimensionKind::Overworld) {
+                if (const std::int32_t placed = ores_.vein_at(x, y, z); placed != 0) {
+                    state = placed;
+                }
             }
             return state;
-        }
-
-        // What grows under the sea: a patch of seagrass on the floor, or a kelp stalk that
-        // climbs towards the surface. Which one, and how tall, comes from the column's own
-        // coordinates, and the chunk fill and a single block read both ask this, so the ocean
-        // looks the same whether it is streamed or read block by block.
-        std::int32_t underwater_plant(std::int32_t x, std::int32_t y, std::int32_t z,
-            const Column& col) const {
-            if (kind_ != DimensionKind::Overworld || blocks_.seagrass == blocks_.air) {
-                return blocks_.air;
-            }
-            if (col.biome != static_cast<int>(terrain::kDeepOcean) &&
-                col.biome != static_cast<int>(terrain::kOcean) &&
-                col.biome != static_cast<int>(terrain::kFrozenOcean)) {
-                return blocks_.air;
-            }
-            // The floor has to be under the surface with at least one block of water over it.
-            const int bottom = col.height + 1;
-            if (bottom >= sea_level_ || y < bottom || y >= sea_level_) {
-                return blocks_.air;
-            }
-            // Some columns carry a kelp stalk, most simply stand in a patch of seagrass.
-            constexpr std::uint32_t kKelpSeed = 0x0CE1A9u;
-            constexpr std::uint32_t kGrassSeed = 0x5EA6A55u;
-            const std::uint32_t kelp = terrain::detail::hash3(x, z, kKelpSeed);
-            if (kelp % 12 == 0 && blocks_.kelp != blocks_.air &&
-                blocks_.kelp_plant != blocks_.air) {
-                const int room = sea_level_ - bottom;
-                const int height = 1 + static_cast<int>(kelp / 12 % static_cast<std::uint32_t>(room));
-                const int top = bottom + height - 1;
-                if (y > top) {
-                    return blocks_.air;
-                }
-                // The last block of the stalk is the tip the client draws differently.
-                return y == top ? blocks_.kelp : blocks_.kelp_plant;
-            }
-            if (y == bottom && terrain::detail::hash3(x, z, kGrassSeed) % 6 == 0) {
-                return blocks_.seagrass;
-            }
-            return blocks_.air;
         }
 
         // The ground plant of a column, in the cell above its surface. The chunk fill and a

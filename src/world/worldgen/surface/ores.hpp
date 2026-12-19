@@ -28,7 +28,8 @@ namespace terila::world::worldgen {
     class OreBlobs {
     public:
         void init(std::uint64_t seed, int min_y, int max_y, const terrain::Blocks& blocks,
-            const terrain::IdResolver& block) {
+            const terrain::IdResolver& block,
+            const std::function<std::int32_t(std::string_view)>& state = {}) {
             seed_ = seed;
             min_y_ = min_y;
             max_y_ = max_y;
@@ -37,7 +38,7 @@ namespace terila::world::worldgen {
             water_ = blocks.water;
             lava_ = blocks.lava;
             placements_.clear();
-            decoration_.load(seed, block);
+            decoration_.load(seed, block, state);
             std::unique_lock lock(store_->mutex);
             for (Layer& layer : store_->layers) {
                 layer.owner = nullptr;
@@ -54,8 +55,8 @@ namespace terila::world::worldgen {
         void decorate(std::int32_t cx, std::int32_t cz, std::vector<std::int32_t>& blocks,
             int sea_level,
             const std::function<int(std::int32_t, int, std::int32_t)>& biome_at,
-            const std::function<std::int32_t(std::int32_t, int, std::int32_t)>& terrain_at =
-                {}) const {
+            const std::function<std::int32_t(std::int32_t, int, std::int32_t)>& terrain_at = {},
+            const std::function<int(std::int32_t, std::int32_t)>& column_top = {}) const {
             if (!decoration_.loaded()) {
                 return;
             }
@@ -71,6 +72,8 @@ namespace terila::world::worldgen {
             view.lava = lava_;
             view.biome_at = biome_at;
             view.terrain_at = terrain_at;
+            view.solid = blocks_.stone;
+            view.column_top = column_top;
 
             OreDecoration::Overlay overlay;
             decoration_.decorate(view, overlay);

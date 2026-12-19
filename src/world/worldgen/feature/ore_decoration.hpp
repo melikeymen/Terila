@@ -9,9 +9,10 @@
 // itself, so a vein lands on the block it lands on in the game instead of wherever a hash puts
 // it.
 //
-// Only `minecraft:ore` is grown here. Every other feature keeps its own hash-based shortcut in
-// the rest of the generator; they still take part in the feature order, because that order is
-// what decides a feature's index and therefore its seed.
+// Ores, disks, cave patches and the sea-floor vegetation (kelp and seagrass) are grown here.
+// Every other feature keeps its own shortcut in the rest of the generator; they still take
+// part in the feature order, because that order decides a feature's index and therefore its
+// seed.
 
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
@@ -53,7 +54,131 @@ namespace terila::world::worldgen {
         // The blocks of a chunk outside the one being generated, or -1 when the pass has
         // none: a feature rooted in a neighbour chunk still sees the cave it grows in.
         std::function<std::int32_t(std::int32_t, int, std::int32_t)> terrain_at;
+        std::int32_t solid = 0;
+        // The top solid block of a column outside the neighbour ring: the density walk the
+        // generator already makes, used only to keep a feature stream in step for a position
+        // that cannot write into this chunk anyway.
+        std::function<int(std::int32_t, std::int32_t)> column_top;
     };
+
+    namespace detail {
+        // The game's old LCG stream: the biome info noise is seeded through it.
+        class LegacyLcg {
+        public:
+            explicit LegacyLcg(std::int64_t seed) {
+                seed_ = (static_cast<std::uint64_t>(seed) ^ 25214903917ull) &
+                    ((1ull << 48) - 1);
+            }
+
+            int next(int bits) {
+                seed_ = (seed_ * 25214903917ull + 11ull) & ((1ull << 48) - 1);
+                return static_cast<int>(seed_ >> (48 - bits));
+            }
+
+            int next_int(int bound) {
+                if ((bound & -bound) == bound) {
+                    return static_cast<int>((static_cast<std::int64_t>(bound) * next(31)) >> 31);
+                }
+                int value = 0;
+                int remainder = 0;
+                do {
+                    value = next(31);
+                    remainder = value % bound;
+                } while (value - remainder + (bound - 1) < 0);
+                return remainder;
+            }
+
+            double next_double() {
+                const std::int64_t high = static_cast<std::int64_t>(next(26)) << 27;
+                const std::int64_t low = next(27);
+                return static_cast<double>(high + low) * 1.1102230246251565e-16;
+            }
+
+        private:
+            std::uint64_t seed_ = 0;
+        };
+
+        // The 2D simplex noise the kelp density reads. The permutation table comes from the
+        // old LCG seeded at 2345 and the offset is discarded, so the field is fixed for the
+        // whole process.
+        class BiomeInfoNoise {
+        public:
+            BiomeInfoNoise() {
+                LegacyLcg random(2345);
+                (void)random.next_double();
+                (void)random.next_double();
+                (void)random.next_double();
+                for (int i = 0; i < 256; ++i) {
+                    perms_[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i);
+                }
+                for (int i = 0; i < 256; ++i) {
+                    const int offset = random.next_int(256 - i);
+                    const std::uint8_t temporary = perms_[static_cast<std::size_t>(i)];
+                    perms_[static_cast<std::size_t>(i)] =
+                        perms_[static_cast<std::size_t>(offset + i)];
+                    perms_[static_cast<std::size_t>(offset + i)] = temporary;
+                }
+            }
+
+            float get(double x_in, double y_in) const {
+                constexpr double kSqrt3 = 1.7320508075688772;
+                constexpr double kF2 = 0.5 * (kSqrt3 - 1.0);
+                constexpr double kG2 = (3.0 - kSqrt3) / 6.0;
+                const double s = (x_in + y_in) * kF2;
+                const int i = static_cast<int>(std::floor(x_in + s));
+                const int j = static_cast<int>(std::floor(y_in + s));
+                const double t = static_cast<double>(i + j) * kG2;
+                const double x0 = x_in - (static_cast<double>(i) - t);
+                const double y0 = y_in - (static_cast<double>(j) - t);
+                int i1 = 0;
+                int j1 = 0;
+                if (x0 > y0) {
+                    i1 = 1;
+                }
+                else {
+                    j1 = 1;
+                }
+                const double x1 = x0 - static_cast<double>(i1) + kG2;
+                const double y1 = y0 - static_cast<double>(j1) + kG2;
+                const double x2 = x0 - 1.0 + 2.0 * kG2;
+                const double y2 = y0 - 1.0 + 2.0 * kG2;
+                const int ii = i & 0xFF;
+                const int jj = j & 0xFF;
+                const int gi0 = permute(ii + permute(jj)) % 12;
+                const int gi1 = permute(ii + i1 + permute(jj + j1)) % 12;
+                const int gi2 = permute(ii + 1 + permute(jj + 1)) % 12;
+                const double n0 = corner(gi0, x0, y0);
+                const double n1 = corner(gi1, x1, y1);
+                const double n2 = corner(gi2, x2, y2);
+                return static_cast<float>(70.0 * (n0 + n1 + n2));
+            }
+
+        private:
+            int permute(int x) const {
+                return perms_[static_cast<std::size_t>(x & 0xFF)];
+            }
+
+            static double corner(int index, double x, double y) {
+                double t = 0.5 - x * x - y * y;
+                if (t < 0.0) {
+                    return 0.0;
+                }
+                t *= t;
+                t *= t;
+                static constexpr int kGradients[12][2] = {
+                    { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 },
+                    { 1, 0 }, { -1, 0 }, { 1, 0 }, { -1, 0 },
+                    { 0, 1 }, { 0, -1 }, { 0, 1 }, { 0, -1 },
+                };
+                const int gradient = index & 15;
+                const int gx = kGradients[gradient][0];
+                const int gy = kGradients[gradient][1];
+                return t * (static_cast<double>(gx) * x + static_cast<double>(gy) * y);
+            }
+
+            std::uint8_t perms_[256]{};
+        };
+    } // namespace detail
 
     class OreDecoration {
     public:
@@ -79,9 +204,11 @@ namespace terila::world::worldgen {
             }
         }
 
-        bool load(std::uint64_t seed, const terrain::IdResolver& block) {
+        bool load(std::uint64_t seed, const terrain::IdResolver& block,
+            const std::function<std::int32_t(std::string_view)>& state = {}) {
             seed_ = seed;
             block_ = block;
+            state_ = state;
             configured_doc_ = read_json("worldgen/features.json");
             placed_doc_ = read_json("worldgen/placed_features.json");
             biome_doc_ = read_json("worldgen/biomes.json");
@@ -94,6 +221,10 @@ namespace terila::world::worldgen {
             }
             build_biomes();
             load_tags();
+            const auto floor = tags_.find("minecraft:blocks_motion_in_heightmap");
+            if (floor != tags_.end()) {
+                floor_tag_ = floor->second;
+            }
             build_features();
             build_order();
             loaded_ = !features_.empty() && !steps_.empty();
@@ -122,12 +253,12 @@ namespace terila::world::worldgen {
             pass.view = &view;
             pass.overlay = &overlay;
             pass.heights.resize(256);
+            pass.floor_tag = &floor_tag_;
+            pass.height_cache.assign(2048, std::make_pair(0ull, 0));
 
-            // A vein is centred in its own chunk but its body reaches across the border, and
-            // the game lets the features of the surrounding chunks write into the one being
-            // generated. The same walk runs for that ring here; every pass writes only the
-            // cells that belong to this chunk, so a vein from a neighbour lands where it
-            // would have landed had the world generated that neighbour first.
+            // Features can write past their own chunk, so blocks from a surrounding
+            // origin can land here. Walk the ring in chunk order and keep the cells
+            // that belong to this chunk.
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {
                     decorate_from(pass, (view.cx + dx) * 16, (view.cz + dz) * 16);
@@ -142,18 +273,28 @@ namespace terila::world::worldgen {
             const DecorationView* view = nullptr;
             Overlay* overlay = nullptr;
             std::vector<int> heights;
+            std::int32_t origin_x = 0;
+            std::int32_t origin_z = 0;
+            const std::unordered_set<std::int32_t>* floor_tag = nullptr;
+            std::vector<std::pair<std::uint64_t, int>> height_cache;
         };
 
         // Every step of the decoration order for one chunk origin, seeded the way the game
-        // seeds a chunk's features so the same seed always grows the same veins.
+        // seeds a chunk's features so the same seed always grows the same blocks.
         void decorate_from(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
+            pass.origin_x = origin_x;
+            pass.origin_z = origin_z;
+            for (auto& slot : pass.height_cache) {
+                slot.second = 0;
+            }
             fill_heights(pass, origin_x, origin_z);
             const std::int64_t decoration = decoration_seed(origin_x, origin_z);
             for (std::size_t step = 0; step < steps_.size(); ++step) {
                 const std::vector<Entry>& order = steps_[step];
                 for (std::size_t position = 0; position < order.size(); ++position) {
                     const Entry& entry = order[position];
-                    if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0) {
+                    if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0 &&
+                        entry.kelp < 0 && entry.seagrass < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -163,7 +304,7 @@ namespace terila::world::worldgen {
                         const OreFeature& feature = features_[static_cast<std::size_t>(
                             entry.ore)];
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
-                            origin_z, ore_reach(feature), [&](int x, int y, int z) {
+                            origin_z, [&](int x, int y, int z) {
                                 vein(pass, feature, random, x, y, z);
                             });
                     }
@@ -171,20 +312,32 @@ namespace terila::world::worldgen {
                         const DiskFeature& feature = disks_[static_cast<std::size_t>(
                             entry.disk)];
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
-                            origin_z, feature.radius_max, [&](int x, int y, int z) {
+                            origin_z, [&](int x, int y, int z) {
                                 disk(pass, feature, random, x, y, z);
                             });
                     }
-                    else {
+                    else if (entry.patch >= 0) {
                         const PatchFeature& feature = patches_[static_cast<std::size_t>(
                             entry.patch)];
-                        int reach = 0;
-                        for (const PatchBody& body : feature.bodies) {
-                            reach = std::max(reach, body.radius.max + 1);
-                        }
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
-                            origin_z, reach, [&](int x, int y, int z) {
+                            origin_z, [&](int x, int y, int z) {
                                 patch(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.kelp >= 0) {
+                        const KelpFeature& feature = kelps_[static_cast<std::size_t>(
+                            entry.kelp)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                kelp_column(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else {
+                        const SeagrassFeature& feature = seagrasses_[static_cast<std::size_t>(
+                            entry.seagrass)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                seagrass_column(pass, feature, random, x, y, z);
                             });
                     }
                 }
@@ -241,7 +394,9 @@ namespace terila::world::worldgen {
         // vein target, plus the offset every read can carry and the fluid and solid tests a
         // disk asks about.
         struct BlockPredicate {
-            enum class Kind : std::uint8_t { Never, Block, Fluid, Solid, Tag, Always, All, Any, Not };
+            enum class Kind : std::uint8_t {
+                Never, Block, Fluid, Solid, Tag, Always, All, Any, Not, SturdyFace,
+            };
 
             Kind kind = Kind::Never;
             std::unordered_set<std::int32_t> states;
@@ -258,7 +413,7 @@ namespace terila::world::worldgen {
         struct Modifier {
             enum class Kind : std::uint8_t {
                 Count, Rarity, InSquare, HeightRange, Biome, Heightmap, Filter, Offset,
-                EnvironmentScan,
+                EnvironmentScan, NoiseBasedCount,
             };
 
             struct Anchor {
@@ -267,16 +422,52 @@ namespace terila::world::worldgen {
                 int value = 0;
             };
 
+            // The integer ranges the placement data carries: one value, a uniform range or a
+            // trapezoid distribution. Every sample draws the way the game's provider draws.
+            struct IntProvider {
+                enum class Kind : std::uint8_t { Constant, Uniform, Trapezoid };
+                Kind kind = Kind::Constant;
+                int min = 0;
+                int max = 0;
+                int plateau = 0;
+
+                int sample(RandomSource& random) const {
+                    switch (kind) {
+                    case Kind::Uniform:
+                        return max <= min ? min
+                            : min + random.next_legacy_int(max - min + 1);
+                    case Kind::Trapezoid: {
+                        if (plateau == 0 && max == -min) {
+                            return random.next_legacy_int(max + 1) -
+                                random.next_legacy_int(max + 1);
+                        }
+                        const int range = max - min;
+                        if (plateau == range) {
+                            return min + random.next_legacy_int(range + 1);
+                        }
+                        const int plateau_start = (range - plateau) / 2;
+                        const int plateau_end = range - plateau_start;
+                        return min + random.next_legacy_int(plateau_end + 1) +
+                            random.next_legacy_int(plateau_start + 1);
+                    }
+                    case Kind::Constant:
+                    default:
+                        return min;
+                    }
+                }
+            };
+
             Kind kind = Kind::Count;
             int chance = 1;
-            bool count_uniform = false;
-            int count_min = 1;
-            int count_max = 1;
+            IntProvider count;
             bool trapezoid = false;
             int plateau = 0;
-            int dx = 0;
-            int dy = 0;
-            int dz = 0;
+            IntProvider offset_x;
+            IntProvider offset_y;
+            IntProvider offset_z;
+            double noise_factor = 80.0;
+            double noise_to_count_ratio = 0.0;
+            double noise_offset = 0.0;
             BlockPredicate filter;
             BlockPredicate target;
             BlockPredicate allowed;
@@ -341,6 +532,49 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // One layer of a block column: a height and the provider of the blocks it writes.
+        // A provider is either one fixed state or the tip whose integer property is rolled
+        // over a range, with every possible state resolved once while the data is read.
+        struct KelpLayer {
+            Modifier::IntProvider height;
+            std::int32_t state = -1;
+            bool randomize = false;
+            Modifier::IntProvider values;
+            int value_min = 0;
+            std::vector<std::int32_t> variant_states;
+            std::int32_t fallback = -1;
+        };
+
+        // The kelp stalk: a column of body blocks under one tip, truncated when the water
+        // above it ends.
+        struct KelpFeature {
+            std::string name;
+            std::vector<KelpLayer> layers;
+            BlockPredicate allowed;
+            bool prioritize_tip = false;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // One branch of the weighted selector a sea-grass patch rolls: the single block it
+        // places, or both halves of a tall plant, with the inner filters that gate it.
+        struct SeagrassBranch {
+            int weight = 0;
+            bool tall = false;
+            bool valid = false;
+            std::int32_t lower = -1;
+            std::int32_t upper = -1;
+            std::vector<Modifier> inner;
+        };
+
+        struct SeagrassFeature {
+            std::string name;
+            std::vector<SeagrassBranch> branches;
+            int total_weight = 0;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -348,6 +582,8 @@ namespace terila::world::worldgen {
             int ore = -1;
             int disk = -1;
             int patch = -1;
+            int kelp = -1;
+            int seagrass = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -416,6 +652,103 @@ namespace terila::world::worldgen {
                     }
                 }
             }
+        }
+
+        static std::string property_key(const std::string& block,
+            const std::vector<std::pair<std::string, std::string>>& properties) {
+            if (properties.empty()) {
+                return block;
+            }
+            std::string text = block + "[";
+            for (std::size_t i = 0; i < properties.size(); ++i) {
+                if (i != 0) {
+                    text.push_back(',');
+                }
+                text += properties[i].first;
+                text.push_back('=');
+                text += properties[i].second;
+            }
+            text.push_back(']');
+            return text;
+        }
+
+        // The state id of a block with its properties: the registry's own table answers
+        // through the caller's resolver; a caller without one keeps the default state.
+        std::int32_t resolve_state(const std::string& name,
+            const std::vector<std::pair<std::string, std::string>>& properties) const {
+            if (properties.empty()) {
+                const auto state = block_(name);
+                return state ? *state : -1;
+            }
+            if (state_) {
+                const std::int32_t id = state_(property_key(name, properties));
+                if (id > 0) {
+                    return id;
+                }
+            }
+            const auto base = block_(name);
+            return base ? *base : -1;
+        }
+
+        struct StateSpec {
+            std::string block;
+            std::vector<std::pair<std::string, std::string>> properties;
+        };
+
+        static bool parse_state_spec(const Json& value, StateSpec& out) {
+            if (value.is_string()) {
+                out.block = value.get<std::string>();
+                return !out.block.empty();
+            }
+            if (!value.is_object()) {
+                return false;
+            }
+            out.block = value.value("id", std::string());
+            if (out.block.empty()) {
+                return false;
+            }
+            if (value.contains("properties") && value["properties"].is_object()) {
+                for (const auto& [key, property] : value["properties"].members()) {
+                    if (property.is_string()) {
+                        out.properties.emplace_back(key, property.get<std::string>());
+                    }
+                }
+            }
+            return true;
+        }
+
+        static bool parse_int_provider(const Json& value, Modifier::IntProvider& out) {
+            if (value.is_number()) {
+                out = Modifier::IntProvider{};
+                out.min = out.max = static_cast<int>(value.get<double>());
+                return true;
+            }
+            if (!value.is_object()) {
+                return false;
+            }
+            const std::string type = value.value("type", std::string());
+            if (type == "minecraft:constant") {
+                out = Modifier::IntProvider{};
+                out.min = out.max = value.value("value", 0);
+                return true;
+            }
+            if (type == "minecraft:uniform") {
+                out = Modifier::IntProvider{};
+                out.kind = Modifier::IntProvider::Kind::Uniform;
+                out.min = value.value("min_inclusive", 0);
+                out.max = value.value("max_inclusive", 0);
+                return out.max >= out.min;
+            }
+            if (type == "minecraft:trapezoid") {
+                out = Modifier::IntProvider{};
+                out.kind = Modifier::IntProvider::Kind::Trapezoid;
+                out.min = value.value("min", 0);
+                out.max = value.value("max", 0);
+                out.plateau = value.value("plateau", 0);
+                return out.max >= out.min && out.plateau >= 0 &&
+                    out.plateau <= out.max - out.min;
+            }
+            return false;
         }
 
         Predicate parse_predicate(const Json& value) const {
@@ -529,6 +862,9 @@ namespace terila::world::worldgen {
             }
             else if (type == "minecraft:solid") {
                 predicate.kind = BlockPredicate::Kind::Solid;
+            }
+            else if (type == "minecraft:has_sturdy_face") {
+                predicate.kind = BlockPredicate::Kind::SturdyFace;
             }
             else if (type == "minecraft:matching_block_tag") {
                 const auto found = tags_.find(value.value("tag", std::string()));
@@ -766,18 +1102,19 @@ namespace terila::world::worldgen {
                 Modifier modifier;
                 if (type == "minecraft:count") {
                     modifier.kind = Modifier::Kind::Count;
-                    const Json& count = entry.value("count", Json());
-                    if (count.is_number()) {
-                        modifier.count_min = count.get<int>();
-                        modifier.count_max = modifier.count_min;
+                    if (!parse_int_provider(entry.value("count", Json()), modifier.count)) {
+                        return false;
                     }
-                    else if (count.is_object() &&
-                        count.value("type", std::string()) == "minecraft:uniform") {
-                        modifier.count_uniform = true;
-                        modifier.count_min = count.value("min_inclusive", 0);
-                        modifier.count_max = count.value("max_inclusive", 0);
-                    }
-                    else {
+                }
+                else if (type == "minecraft:noise_based_count") {
+                    modifier.kind = Modifier::Kind::NoiseBasedCount;
+                    modifier.noise_factor =
+                        static_cast<double>(entry.value("noise_factor", 80.0));
+                    modifier.noise_to_count_ratio =
+                        static_cast<double>(entry.value("noise_to_count_ratio", 0));
+                    modifier.noise_offset =
+                        static_cast<double>(entry.value("noise_offset", 0.0));
+                    if (modifier.noise_factor == 0.0) {
                         return false;
                     }
                 }
@@ -815,9 +1152,16 @@ namespace terila::world::worldgen {
                 }
                 else if (type == "minecraft:offset") {
                     modifier.kind = Modifier::Kind::Offset;
-                    modifier.dx = entry.value("x", 0);
-                    modifier.dy = entry.value("y", 0);
-                    modifier.dz = entry.value("z", 0);
+                    for (const auto& [name, provider] : {
+                        std::pair{ "x", &modifier.offset_x },
+                        std::pair{ "y", &modifier.offset_y },
+                        std::pair{ "z", &modifier.offset_z } }) {
+                        *provider = Modifier::IntProvider{};
+                        if (entry.contains(name) &&
+                            !parse_int_provider(entry[name], *provider)) {
+                            return false;
+                        }
+                    }
                 }
                 else if (type == "minecraft:block_predicate_filter") {
                     modifier.kind = Modifier::Kind::Filter;
@@ -853,9 +1197,170 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        // The kelp column: only the stalk the ocean grows is read here, so the columns of
+        // sugar cane, cactus and the cave vines keep their own existing rules.
+        bool parse_kelp_feature(const Json& config, KelpFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:block_column" ||
+                config.value("direction", std::string()) != "up") {
+                return false;
+            }
+            if (!config.contains("layers") || !config["layers"].is_array()) {
+                return false;
+            }
+            feature.allowed = parse_block_predicate(config.value("allowed_placement", Json()));
+            if (feature.allowed.kind == BlockPredicate::Kind::Never) {
+                return false;
+            }
+            feature.prioritize_tip = config.value("prioritize_tip", false);
+            bool kelp_only = true;
+            for (const auto& layer : config["layers"]) {
+                if (!layer.is_object()) {
+                    return false;
+                }
+                KelpLayer parsed;
+                if (!parse_int_provider(layer.value("height", Json()), parsed.height)) {
+                    return false;
+                }
+                const Json& provider = layer.value("provider", Json());
+                if (!provider.is_object()) {
+                    return false;
+                }
+                const std::string ptype = provider.value("type", std::string());
+                if (ptype == "minecraft:randomized_int" ||
+                    ptype == "minecraft:randomized_int_state_provider") {
+                    StateSpec source;
+                    if (!parse_state_spec(provider.value("source", Json()), source)) {
+                        return false;
+                    }
+                    if (source.block != "minecraft:kelp") {
+                        kelp_only = false;
+                    }
+                    const std::string property = provider.value("property", std::string());
+                    if (property.empty() ||
+                        !parse_int_provider(provider.value("values", Json()), parsed.values)) {
+                        return false;
+                    }
+                    parsed.randomize = true;
+                    parsed.value_min = parsed.values.min;
+                    parsed.fallback = resolve_state(source.block, source.properties);
+                    if (parsed.fallback < 0) {
+                        return false;
+                    }
+                    const int span = parsed.values.max - parsed.values.min;
+                    if (span < 0 || span > 64) {
+                        return false;
+                    }
+                    parsed.variant_states.assign(
+                        static_cast<std::size_t>(span) + 1, parsed.fallback);
+                    for (int i = 0; i <= span; ++i) {
+                        const std::int32_t id = resolve_state(source.block,
+                            { { property, std::to_string(parsed.values.min + i) } });
+                        if (id > 0) {
+                            parsed.variant_states[static_cast<std::size_t>(i)] = id;
+                        }
+                    }
+                }
+                else {
+                    StateSpec single;
+                    if (!parse_state_spec(provider, single)) {
+                        return false;
+                    }
+                    if (single.block != "minecraft:kelp_plant" &&
+                        single.block != "minecraft:kelp") {
+                        kelp_only = false;
+                    }
+                    parsed.state = resolve_state(single.block, single.properties);
+                    if (parsed.state < 0) {
+                        return false;
+                    }
+                }
+                feature.layers.push_back(std::move(parsed));
+            }
+            return kelp_only && !feature.layers.empty();
+        }
+
+        // The weighted selector of a sea-grass patch: every branch places a single block or
+        // a tall plant from an inline placed feature. The branch weights stay in the list
+        // even when a branch's state is missing from a small registry, so the roll keeps the
+        // stream of the feature in step.
+        bool parse_seagrass_feature(const Json& config, SeagrassFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:weighted_random_selector" ||
+                !config.contains("features") || !config["features"].is_array()) {
+                return false;
+            }
+            bool seagrass_only = false;
+            for (const auto& entry : config["features"]) {
+                if (!entry.is_object()) {
+                    return false;
+                }
+                const Json& data = entry.contains("data") ? entry["data"] : entry;
+                if (!data.is_object()) {
+                    return false;
+                }
+                const int weight = entry.value("weight", 1);
+                if (weight <= 0) {
+                    return false;
+                }
+                SeagrassBranch branch;
+                branch.weight = weight;
+                const Json& inner_feature = data.value("feature", Json());
+                if (!inner_feature.is_object()) {
+                    return false;
+                }
+                const Json& configured = inner_feature.contains("feature")
+                    ? inner_feature["feature"] : inner_feature;
+                if (!configured.is_object() ||
+                    configured.value("type", std::string()) != "minecraft:simple_block") {
+                    return false;
+                }
+                StateSpec spec;
+                if (!parse_state_spec(configured.value("to_place", Json()), spec)) {
+                    return false;
+                }
+                if (spec.block != "minecraft:tall_seagrass" &&
+                    spec.block != "minecraft:seagrass") {
+                    return false;
+                }
+                seagrass_only = true;
+                if (!parse_modifiers(data.value("placement", Json()), branch.inner)) {
+                    return false;
+                }
+                for (const Modifier& modifier : branch.inner) {
+                    if (modifier.kind != Modifier::Kind::Filter) {
+                        return false;
+                    }
+                }
+                std::string half;
+                for (const auto& [key, value] : spec.properties) {
+                    if (key == "half") {
+                        half = value;
+                    }
+                }
+                if (spec.block == "minecraft:tall_seagrass" || !half.empty()) {
+                    if (spec.block != "minecraft:tall_seagrass" ||
+                        (!half.empty() && half != "lower")) {
+                        return false;
+                    }
+                    branch.tall = true;
+                    branch.lower = resolve_state(spec.block, { { "half", "lower" } });
+                    branch.upper = resolve_state(spec.block, { { "half", "upper" } });
+                    branch.valid = branch.lower > 0 && branch.upper > 0;
+                }
+                else {
+                    branch.lower = resolve_state(spec.block, spec.properties);
+                    branch.valid = branch.lower > 0;
+                }
+                feature.total_weight += weight;
+                feature.branches.push_back(std::move(branch));
+            }
+            return seagrass_only && !feature.branches.empty() && feature.total_weight > 0;
+        }
+
         void build_features() {
             std::unordered_map<std::string, int> index_of;
             std::unordered_map<std::string, int> disk_index_of;
+            std::unordered_map<std::string, int> kelp_index_of;
+            std::unordered_map<std::string, int> seagrass_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -887,7 +1392,32 @@ namespace terila::world::worldgen {
                     disks_.push_back(std::move(disk));
                     continue;
                 }
-                if (config.value("type", std::string()) != "minecraft:ore") {
+                const std::string configured_type = config.value("type", std::string());
+                if (configured_type == "minecraft:block_column") {
+                    KelpFeature kelp;
+                    kelp.name = id;
+                    if (!parse_kelp_feature(config, kelp) ||
+                        !parse_modifiers(data["placement"], kelp.modifiers)) {
+                        continue;
+                    }
+                    kelp.biomes.assign(biome_names_.size(), 0);
+                    kelp_index_of[id] = static_cast<int>(kelps_.size());
+                    kelps_.push_back(std::move(kelp));
+                    continue;
+                }
+                if (configured_type == "minecraft:weighted_random_selector") {
+                    SeagrassFeature seagrass;
+                    seagrass.name = id;
+                    if (!parse_seagrass_feature(config, seagrass) ||
+                        !parse_modifiers(data["placement"], seagrass.modifiers)) {
+                        continue;
+                    }
+                    seagrass.biomes.assign(biome_names_.size(), 0);
+                    seagrass_index_of[id] = static_cast<int>(seagrasses_.size());
+                    seagrasses_.push_back(std::move(seagrass));
+                    continue;
+                }
+                if (configured_type != "minecraft:ore") {
                     continue;
                 }
                 OreFeature feature;
@@ -1023,6 +1553,22 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto kelp = kelp_index_of.find(entry.get<std::string>());
+                        if (kelp != kelp_index_of.end()) {
+                            KelpFeature& feature = kelps_[static_cast<std::size_t>(
+                                kelp->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto seagrass = seagrass_index_of.find(entry.get<std::string>());
+                        if (seagrass != seagrass_index_of.end()) {
+                            SeagrassFeature& feature = seagrasses_[static_cast<std::size_t>(
+                                seagrass->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -1041,6 +1587,8 @@ namespace terila::world::worldgen {
             int ore = -1;
             int disk = -1;
             int patch = -1;
+            int kelp = -1;
+            int seagrass = -1;
         };
 
         void build_order() {
@@ -1081,6 +1629,8 @@ namespace terila::world::worldgen {
                                 node.ore = find_ore(name);
                                 node.disk = find_disk(name);
                                 node.patch = find_patch(name);
+                                node.kelp = find_kelp(name);
+                                node.seagrass = find_seagrass(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -1170,7 +1720,7 @@ namespace terila::world::worldgen {
             for (int node : post) {
                 const Node& entry = nodes[static_cast<std::size_t>(node)];
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
-                    entry.ore, entry.disk, entry.patch });
+                    entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass });
             }
         }
 
@@ -1195,6 +1745,24 @@ namespace terila::world::worldgen {
         int find_patch(const std::string& name) const {
             for (std::size_t index = 0; index < patches_.size(); ++index) {
                 if (patches_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_kelp(const std::string& name) const {
+            for (std::size_t index = 0; index < kelps_.size(); ++index) {
+                if (kelps_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_seagrass(const std::string& name) const {
+            for (std::size_t index = 0; index < seagrasses_.size(); ++index) {
+                if (seagrasses_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -1247,16 +1815,6 @@ namespace terila::world::worldgen {
             return static_cast<std::int64_t>(mixed ^ seed_);
         }
 
-        // How far a vein body can reach horizontally from its origin, the box the body walk
-        // builds from the feature's size.
-        static int ore_reach(const OreFeature& feature) {
-            const float spread = static_cast<float>(feature.size) / 8.0f;
-            const int reach = static_cast<int>(std::ceil(spread));
-            const int max_radius = static_cast<int>(std::ceil(
-                (static_cast<float>(feature.size) / 16.0f * 2.0f + 1.0f) / 2.0f));
-            return reach + max_radius;
-        }
-
         // The game's sine lookup table over 65536 steps, used by the vein radius curve.
         static double mth_sin(double value) {
             const int index = static_cast<int>(value * 10430.378f) & 65535;
@@ -1264,145 +1822,344 @@ namespace terila::world::worldgen {
                 std::sin(static_cast<double>(index) * 9.587379924285257e-5)));
         }
 
-        // The modifier chain: a number of starts, each moved inside the chunk, dropped on a
-        // height and filtered by its biome, then the vein body. Every start draws its square
-        // and its height before the body runs, in the order the data lists the modifiers.
+        static const detail::BiomeInfoNoise& biome_info_noise() {
+            static const detail::BiomeInfoNoise noise;
+            return noise;
+        }
+
+        // Whether a block counts as a motion-blocking floor block for the ocean-floor
+        // heightmap the kelp and sea-grass features are placed on.
+        bool is_floor_state(std::int32_t state) const {
+            return floor_tag_.find(state) != floor_tag_.end();
+        }
+
+        // The top floor block of a column: the origin chunk's snapshot, a scanned column of
+        // the neighbour ring, or the generator's cheap density top far outside the ring.
+        int floor_height(Pass& pass, int x, int z) const {
+            const DecorationView& view = *pass.view;
+            if (x >= pass.origin_x && x < pass.origin_x + 16 && z >= pass.origin_z &&
+                z < pass.origin_z + 16) {
+                return pass.heights[static_cast<std::size_t>(z & 15) * 16 +
+                    static_cast<std::size_t>(x & 15)];
+            }
+            const std::uint64_t key = (static_cast<std::uint64_t>(
+                static_cast<std::uint32_t>(x)) << 32) |
+                static_cast<std::uint32_t>(z);
+            const std::size_t mask = pass.height_cache.size() - 1;
+            const std::size_t slot = static_cast<std::size_t>(key) & mask;
+            for (std::size_t probe = 0; probe <= mask; ++probe) {
+                const auto& entry = pass.height_cache[(slot + probe) & mask];
+                if (entry.second == 0) {
+                    break;
+                }
+                if (entry.first == key) {
+                    return entry.second - 2;
+                }
+            }
+            int height = view.min_y - 1;
+            const int chunk_x = x >> 4;
+            const int chunk_z = z >> 4;
+            if (view.terrain_at && std::abs(chunk_x - view.cx) <= 1 &&
+                std::abs(chunk_z - view.cz) <= 1) {
+                for (int y = view.world_top - 1; y >= view.min_y; --y) {
+                    const std::int32_t state = view.terrain_at(x, y, z);
+                    if (state >= 0 && is_floor_state(state)) {
+                        height = y;
+                        break;
+                    }
+                }
+            }
+            else if (view.column_top) {
+                height = view.column_top(x, z);
+            }
+            for (std::size_t probe = 0; probe <= mask; ++probe) {
+                auto& entry = pass.height_cache[(slot + probe) & mask];
+                if (entry.second == 0) {
+                    entry.first = key;
+                    entry.second = height + 2;
+                    break;
+                }
+                if (entry.first == key) {
+                    break;
+                }
+            }
+            return height;
+        }
+
+        // The modifier chain, walked the way the game walks it: one pending position is taken
+        // at a time, the next modifier turns it into zero or more positions, and every
+        // resulting position runs through the rest of the chain before the next one is taken.
         template <typename Body>
         void place_feature(Pass& pass, const std::vector<Modifier>& modifiers,
             const std::vector<std::uint8_t>& biomes, RandomSource& random,
-            std::int32_t origin_x, std::int32_t origin_z, int horizontal_reach, Body&& body) const {
-            int count = 1;
-            for (const Modifier& modifier : modifiers) {
-                if (modifier.kind == Modifier::Kind::Count) {
-                    count = modifier.count_uniform
-                        ? modifier.count_min + random.next_legacy_int(
-                            std::max(1, modifier.count_max - modifier.count_min + 1))
-                        : modifier.count_min;
-                }
+            std::int32_t origin_x, std::int32_t origin_z, Body&& body) const {
+            struct Pending {
+                std::int32_t x = 0;
+                std::int32_t y = 0;
+                std::int32_t z = 0;
+                std::size_t modifier = 0;
+            };
+            if (modifiers.empty()) {
+                body(origin_x, pass.view->min_y, origin_z);
+                return;
             }
-            const int chunk_x0 = pass.view->cx * 16;
-            const int chunk_z0 = pass.view->cz * 16;
-            for (int start = 0; start < count; ++start) {
-                std::int32_t x = origin_x;
-                std::int32_t z = origin_z;
-                std::int32_t y = pass.view->min_y;
-                bool drop = false;
-                for (std::size_t index = 0; index < modifiers.size(); ++index) {
-                    const Modifier& modifier = modifiers[index];
-                    switch (modifier.kind) {
-                    case Modifier::Kind::Count:
-                        break;
-                    case Modifier::Kind::Rarity:
-                        if (!(random.next_legacy_float() < 1.0f / static_cast<float>(modifier.chance))) {
-                            drop = true;
-                        }
-                        break;
-                    case Modifier::Kind::InSquare:
-                        x += random.next_legacy_int(16);
-                        z += random.next_legacy_int(16);
-                        break;
-                    case Modifier::Kind::HeightRange: {
-                        const int low = resolve(modifier.min_anchor, *pass.view);
-                        const int high = resolve(modifier.max_anchor, *pass.view);
-                        if (low > high) {
-                            y = low;
-                        }
-                        else if (modifier.trapezoid) {
-                            const int range = high - low;
-                            if (modifier.plateau >= range) {
-                                y = low + random.next_legacy_int(range + 1);
-                            }
-                            else {
-                                const int plateau_start = (range - modifier.plateau) / 2;
-                                const int plateau_end = range - plateau_start;
-                                y = low + random.next_legacy_int(plateau_end + 1) +
-                                    random.next_legacy_int(plateau_start + 1);
-                            }
+            std::vector<Pending> stack;
+            std::vector<Pending> produced;
+            stack.reserve(128);
+            produced.reserve(128);
+            stack.push_back({ origin_x, pass.view->min_y, origin_z, 0 });
+            while (!stack.empty()) {
+                const Pending current_pos = stack.back();
+                stack.pop_back();
+                const Modifier& modifier = modifiers[current_pos.modifier];
+                produced.clear();
+                switch (modifier.kind) {
+                case Modifier::Kind::Count: {
+                    const int count = modifier.count.sample(random);
+                    for (int i = 0; i < count; ++i) {
+                        produced.push_back(current_pos);
+                    }
+                    break;
+                }
+                case Modifier::Kind::NoiseBasedCount: {
+                    const double noise = static_cast<double>(biome_info_noise().get(
+                        static_cast<double>(current_pos.x) / modifier.noise_factor,
+                        static_cast<double>(current_pos.z) / modifier.noise_factor));
+                    const int count = static_cast<int>(std::ceil(
+                        (noise + modifier.noise_offset) * modifier.noise_to_count_ratio));
+                    for (int i = 0; i < count; ++i) {
+                        produced.push_back(current_pos);
+                    }
+                    break;
+                }
+                case Modifier::Kind::Rarity:
+                    if (random.next_legacy_float() <
+                        1.0f / static_cast<float>(modifier.chance)) {
+                        produced.push_back(current_pos);
+                    }
+                    break;
+                case Modifier::Kind::InSquare: {
+                    Pending next = current_pos;
+                    next.x += random.next_legacy_int(16);
+                    next.z += random.next_legacy_int(16);
+                    produced.push_back(next);
+                    break;
+                }
+                case Modifier::Kind::HeightRange: {
+                    Pending next = current_pos;
+                    const int low = resolve(modifier.min_anchor, *pass.view);
+                    const int high = resolve(modifier.max_anchor, *pass.view);
+                    if (low > high) {
+                        next.y = low;
+                    }
+                    else if (modifier.trapezoid) {
+                        const int range = high - low;
+                        if (modifier.plateau >= range) {
+                            next.y = low + random.next_legacy_int(range + 1);
                         }
                         else {
-                            y = low + random.next_legacy_int(high - low + 1);
+                            const int plateau_start = (range - modifier.plateau) / 2;
+                            const int plateau_end = range - plateau_start;
+                            next.y = low + random.next_legacy_int(plateau_end + 1) +
+                                random.next_legacy_int(plateau_start + 1);
                         }
-                        break;
                     }
-                    case Modifier::Kind::Biome: {
-                        // A start whose body box (after any offset still to come) misses this
-                        // chunk cannot write into it, so its biome is never named here. The
-                        // later modifiers and the body still run, because their random draws
-                        // belong to the feature's stream and the next start depends on them.
-                        int slack_x = horizontal_reach;
-                        int slack_z = horizontal_reach;
-                        for (std::size_t later = index + 1; later < modifiers.size(); ++later) {
-                            if (modifiers[later].kind == Modifier::Kind::Offset) {
-                                slack_x += std::abs(modifiers[later].dx);
-                                slack_z += std::abs(modifiers[later].dz);
-                            }
-                        }
-                        const bool reaches =
-                            x + slack_x >= chunk_x0 && x - slack_x <= chunk_x0 + 15 &&
-                            z + slack_z >= chunk_z0 && z - slack_z <= chunk_z0 + 15;
-                        if (reaches && pass.view->biome_at) {
-                            const int biome = pass.view->biome_at(x, y, z);
-                            if (biome < 0 ||
-                                static_cast<std::size_t>(biome) >= biomes.size() ||
-                                biomes[static_cast<std::size_t>(biome)] == 0) {
-                                drop = true;
-                            }
-                        }
-                        break;
+                    else {
+                        next.y = low + random.next_legacy_int(high - low + 1);
                     }
-                    case Modifier::Kind::Heightmap: {
-                        // The heightmap answers the cell above the topmost solid block, so a
-                        // disk dropped on the sea floor starts at the water.
-                        const std::size_t column = static_cast<std::size_t>(z & 15) * 16 +
-                            static_cast<std::size_t>(x & 15);
-                        y = pass.heights[column] + 1;
-                        if (y <= pass.view->min_y) {
-                            drop = true;
-                        }
-                        break;
+                    produced.push_back(next);
+                    break;
+                }
+                case Modifier::Kind::Biome: {
+                    bool allowed_here = true;
+                    if (pass.view->biome_at) {
+                        const int biome = pass.view->biome_at(current_pos.x,
+                            current_pos.y, current_pos.z);
+                        allowed_here = biome >= 0 &&
+                            static_cast<std::size_t>(biome) < biomes.size() &&
+                            biomes[static_cast<std::size_t>(biome)] != 0;
                     }
-                    case Modifier::Kind::Filter:
-                        if (!modifier.filter.matches(pass, x, y, z)) {
-                            drop = true;
-                        }
-                        break;
-                    case Modifier::Kind::Offset:
-                        x += modifier.dx;
-                        y += modifier.dy;
-                        z += modifier.dz;
-                        break;
-                    case Modifier::Kind::EnvironmentScan: {
-                        bool found = false;
-                        if (modifier.allowed.matches(pass, x, y, z)) {
-                            for (int step = 0; step < modifier.max_steps; ++step) {
-                                if (modifier.target.matches(pass, x, y, z)) {
-                                    found = true;
-                                    break;
-                                }
-                                y += modifier.step_y;
-                                if (y < pass.view->min_y || y >= pass.view->world_top) {
-                                    drop = true;
-                                    break;
-                                }
-                                if (!modifier.allowed.matches(pass, x, y, z)) {
-                                    break;
-                                }
-                            }
-                            if (!drop && !found && modifier.target.matches(pass, x, y, z)) {
+                    if (allowed_here) {
+                        produced.push_back(current_pos);
+                    }
+                    break;
+                }
+                case Modifier::Kind::Heightmap: {
+                    Pending next = current_pos;
+                    next.y = floor_height(pass, current_pos.x, current_pos.z) + 1;
+                    if (next.y > pass.view->min_y) {
+                        produced.push_back(next);
+                    }
+                    break;
+                }
+                case Modifier::Kind::Filter:
+                    if (modifier.filter.matches(pass, current_pos.x, current_pos.y,
+                        current_pos.z)) {
+                        produced.push_back(current_pos);
+                    }
+                    break;
+                case Modifier::Kind::Offset: {
+                    Pending next = current_pos;
+                    next.x += modifier.offset_x.sample(random);
+                    next.y += modifier.offset_y.sample(random);
+                    next.z += modifier.offset_z.sample(random);
+                    produced.push_back(next);
+                    break;
+                }
+                case Modifier::Kind::EnvironmentScan: {
+                    Pending next = current_pos;
+                    bool found = false;
+                    bool out_of_world = false;
+                    if (modifier.allowed.matches(pass, next.x, next.y, next.z)) {
+                        for (int step = 0; step < modifier.max_steps; ++step) {
+                            if (modifier.target.matches(pass, next.x, next.y, next.z)) {
                                 found = true;
+                                break;
+                            }
+                            next.y += modifier.step_y;
+                            if (next.y < pass.view->min_y || next.y >= pass.view->world_top) {
+                                out_of_world = true;
+                                break;
+                            }
+                            if (!modifier.allowed.matches(pass, next.x, next.y, next.z)) {
+                                break;
                             }
                         }
-                        if (!found) {
-                            drop = true;
+                        if (!out_of_world && !found &&
+                            modifier.target.matches(pass, next.x, next.y, next.z)) {
+                            found = true;
                         }
-                        break;
                     }
+                    if (found) {
+                        produced.push_back(next);
+                    }
+                    break;
+                }
+                }
+                if (current_pos.modifier + 1 < modifiers.size()) {
+                    for (auto it = produced.rbegin(); it != produced.rend(); ++it) {
+                        Pending next = *it;
+                        next.modifier = current_pos.modifier + 1;
+                        stack.push_back(next);
                     }
                 }
-                if (drop) {
-                    continue;
+                else {
+                    for (const Pending& next : produced) {
+                        body(next.x, next.y, next.z);
+                    }
                 }
-                body(x, y, z);
+            }
+        }
+
+        // A kelp stalk: sample the layer heights, trim the layers where the water stops and
+        // write the body and tip upward. The dice are rolled for the states even when the
+        // column lies outside this chunk, so a later start of the feature keeps its stream.
+        void kelp_column(Pass& pass, const KelpFeature& feature, RandomSource& random,
+            std::int32_t x, std::int32_t y, std::int32_t z) const {
+            std::vector<int> heights(feature.layers.size(), 0);
+            int total = 0;
+            for (std::size_t i = 0; i < feature.layers.size(); ++i) {
+                heights[i] = feature.layers[i].height.sample(random);
+                total += heights[i];
+            }
+            if (total == 0) {
+                return;
+            }
+            std::int32_t next_y = y + 1;
+            for (int i = 0; i < total; ++i) {
+                if (!feature.allowed.matches(pass, x, next_y, z)) {
+                    int remove = total - i;
+                    for (std::size_t layer = 0; layer < heights.size() && remove > 0;
+                        ++layer) {
+                        const std::size_t at = feature.prioritize_tip
+                            ? layer : heights.size() - 1 - layer;
+                        const int take = std::min(heights[at], remove);
+                        heights[at] -= take;
+                        remove -= take;
+                    }
+                    break;
+                }
+                ++next_y;
+            }
+            std::int32_t place_y = y;
+            for (std::size_t i = 0; i < feature.layers.size(); ++i) {
+                const KelpLayer& layer = feature.layers[i];
+                const int count = heights[i];
+                for (int k = 0; k < count; ++k) {
+                    std::int32_t state = layer.state;
+                    if (layer.randomize) {
+                        const int value = layer.values.sample(random);
+                        const std::size_t index =
+                            static_cast<std::size_t>(value - layer.value_min);
+                        state = index < layer.variant_states.size()
+                            ? layer.variant_states[index] : layer.fallback;
+                    }
+                    if (inside(pass, x, place_y, z) && place_y >= pass.view->min_y &&
+                        place_y < pass.view->world_top) {
+                        write(pass, x, place_y, z, state);
+                    }
+                    ++place_y;
+                }
+            }
+        }
+
+        bool seagrass_support(Pass& pass, int x, int y, int z) const {
+            const std::int32_t below = current(pass, x, y - 1, z);
+            if (below < 0 || !is_floor_state(below)) {
+                return false;
+            }
+            const auto support_tag = tags_.find("minecraft:cannot_support_seagrass");
+            if (support_tag != tags_.end() &&
+                support_tag->second.find(below) != support_tag->second.end()) {
+                return false;
+            }
+            return true;
+        }
+
+        // A sea-grass patch: roll one branch of the weighted selector, run its inner filter
+        // and place the single block or both halves of the tall plant.
+        void seagrass_column(Pass& pass, const SeagrassFeature& feature, RandomSource& random,
+            std::int32_t x, std::int32_t y, std::int32_t z) const {
+            if (feature.branches.empty() || feature.total_weight <= 0) {
+                return;
+            }
+            int selection = random.next_legacy_int(feature.total_weight);
+            const SeagrassBranch* chosen = nullptr;
+            for (const SeagrassBranch& branch : feature.branches) {
+                selection -= branch.weight;
+                if (selection < 0) {
+                    chosen = &branch;
+                    break;
+                }
+            }
+            if (chosen == nullptr || !chosen->valid) {
+                return;
+            }
+            for (const Modifier& modifier : chosen->inner) {
+                if (modifier.kind == Modifier::Kind::Filter &&
+                    !modifier.filter.matches(pass, x, y, z)) {
+                    return;
+                }
+            }
+            if (!seagrass_support(pass, x, y, z) ||
+                current(pass, x, y, z) != pass.view->water) {
+                return;
+            }
+            if (chosen->tall) {
+                const std::int32_t above = current(pass, x, y + 1, z);
+                if (above != pass.view->air && above != pass.view->water) {
+                    return;
+                }
+                if (inside(pass, x, y, z)) {
+                    write(pass, x, y, z, chosen->lower);
+                }
+                if (inside(pass, x, y + 1, z)) {
+                    write(pass, x, y + 1, z, chosen->upper);
+                }
+                return;
+            }
+            if (inside(pass, x, y, z)) {
+                write(pass, x, y, z, chosen->lower);
             }
         }
 
@@ -1774,8 +2531,7 @@ namespace terila::world::worldgen {
                                 static_cast<std::size_t>(z & 15) * 16 +
                                 static_cast<std::size_t>(x & 15)];
                         }
-                        if (state >= 0 && state != view.air && state != view.water &&
-                            state != view.lava) {
+                        if (state >= 0 && is_floor_state(state)) {
                             height = y;
                             break;
                         }
@@ -1786,26 +2542,43 @@ namespace terila::world::worldgen {
             }
         }
 
-        static std::int32_t current(const Pass& pass, int x, int y, int z) {
-            const int cx0 = pass.view->cx * 16;
-            const int cz0 = pass.view->cz * 16;
-            if (x >= cx0 && x < cx0 + 16 && z >= cz0 && z < cz0 + 16) {
-                if (y < pass.view->min_y || y >= pass.view->world_top) {
-                    return -1;
-                }
-                // Every write of this pass lands in the chunk array as well, so the array is
-                // the state of the chunk and a hash lookup on the overlay would only repeat it.
-                return (*pass.view->blocks)[
-                    static_cast<std::size_t>(y - pass.view->min_y) * 256 +
-                    static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)];
-            }
-            if (y < pass.view->min_y || y >= pass.view->world_top) {
+        // The approximate block of a column outside the neighbour ring: the terrain there is
+        // only used to keep the stream of a feature in step for positions that cannot write
+        // into this chunk, so the density top and the sea level answer it.
+        static std::int32_t far_state(const Pass& pass, int x, int y, int z) {
+            const DecorationView& view = *pass.view;
+            if (!view.column_top) {
                 return -1;
             }
-            if (pass.view->terrain_at) {
-                return pass.view->terrain_at(x, y, z);
+            const int top = view.column_top(x, z);
+            if (y > top) {
+                return y < view.sea_level ? view.water : view.air;
             }
-            return -1;
+            return view.solid;
+        }
+
+        static std::int32_t current(const Pass& pass, int x, int y, int z) {
+            const DecorationView& view = *pass.view;
+            if (y < view.min_y || y >= view.world_top) {
+                return -1;
+            }
+            const int chunk_x = x >> 4;
+            const int chunk_z = z >> 4;
+            if (chunk_x == view.cx && chunk_z == view.cz) {
+                // Every write of this pass lands in the chunk array as well, so the array is
+                // the state of the chunk and a hash lookup on the overlay would only repeat it.
+                return (*view.blocks)[
+                    static_cast<std::size_t>(y - view.min_y) * 256 +
+                    static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)];
+            }
+            if (std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1 &&
+                view.terrain_at) {
+                const std::int32_t state = view.terrain_at(x, y, z);
+                if (state >= 0) {
+                    return state;
+                }
+            }
+            return far_state(pass, x, y, z);
         }
 
         static bool touches_air(const Pass& pass, int x, int y, int z) {
@@ -1847,6 +2620,7 @@ namespace terila::world::worldgen {
         }
 
         terrain::IdResolver block_;
+        std::function<std::int32_t(std::string_view)> state_;
         std::uint64_t seed_ = 0;
         Json configured_doc_;
         Json placed_doc_;
@@ -1862,6 +2636,9 @@ namespace terila::world::worldgen {
         std::vector<OreFeature> features_;
         std::vector<DiskFeature> disks_;
         std::vector<PatchFeature> patches_;
+        std::vector<KelpFeature> kelps_;
+        std::vector<SeagrassFeature> seagrasses_;
+        std::unordered_set<std::int32_t> floor_tag_;
         std::vector<std::vector<Entry>> steps_;
         bool loaded_ = false;
     };
@@ -1884,6 +2661,15 @@ namespace terila::world::worldgen {
             const std::int32_t state = OreDecoration::current(pass, px, py, pz);
             return state >= 0 && state != pass.view->air && state != pass.view->water &&
                 state != pass.view->lava;
+        }
+        case Kind::SturdyFace: {
+            const std::int32_t state = OreDecoration::current(pass, px, py, pz);
+            if (state < 0 || state == pass.view->air || state == pass.view->water ||
+                state == pass.view->lava) {
+                return false;
+            }
+            return pass.floor_tag != nullptr &&
+                pass.floor_tag->find(state) != pass.floor_tag->end();
         }
         case Kind::All:
             for (const auto& child : children) {
