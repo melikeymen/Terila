@@ -11,6 +11,7 @@
 #include "world/chunk.hpp"
 #include "world/block_world.hpp"
 #include "world/terrain_generator.hpp"
+#include "world/worldgen/structures/template.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -50,8 +51,13 @@ int main(int argc, char** argv) {
             : std::optional<std::int32_t>(hit->second);
     };
 
+    const auto state_text = [&data](std::string_view text) {
+        return terila::world::worldgen::template_state_id(text, data.block_states,
+            data.block_state_ids);
+    };
     terila::world::terrain::Generator generator;
-    if (!generator.init(dimension.min_y, dimension.height / 16, seed, block_id, biome_id)) {
+    if (!generator.init(dimension.min_y, dimension.height / 16, seed, block_id, biome_id,
+        state_text)) {
         std::fprintf(stderr, "generator.init failed\n");
         return 3;
     }

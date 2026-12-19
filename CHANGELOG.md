@@ -7,6 +7,16 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Sea-floor vegetation is now placed by the data-driven decoration pass instead of the old
+  coordinate hash. Kelp and the seven seagrass feature types are parsed from the 26.4
+  worldgen data with their placement modifiers (`noise_based_count`, `count`, `in_square`,
+  `offset`, `heightmap`, `block_predicate_filter`, `biome`), and the pass grows kelp columns
+  and weighted short or tall seagrass in feature order. The terrain-time `underwater_plant`
+  hash is removed; block reads return the decorated cells through the overlay. The nine
+  chunk parity sample went from 22834 to 16361 mismatched blocks.
+- The vanilla parity dump tool now reads the 26.4 palette entry shape with `id` and
+  `properties` keys, so non-default block states such as kelp tips and tall seagrass halves
+  are no longer decoded as air. Older name/properties and string palette entries still parse.
 - Chunk section biome containers are now filled at full block resolution. The section
   container keeps one biome per 16x16x16 block cell, so the generator builds the corner
   quart grid with a one cell margin, precomputes each corner's fiddle offsets once, and
