@@ -2033,7 +2033,10 @@ namespace terila::world::worldgen {
         };
 
         void build_order() {
-            const std::vector<std::string> sources = biome_order();
+            std::vector<std::string> sources = overworld_biome_order();
+            if (sources.empty()) {
+                sources = biome_order();
+            }
             std::unordered_map<std::string, int> feature_index;
             std::unordered_map<std::string, int> node_index;
             std::vector<Node> nodes;
@@ -2163,6 +2166,99 @@ namespace terila::world::worldgen {
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
                     entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass });
             }
+
+            // The features only the other dimensions place still need a slot in the
+            // pass. They are scheduled after the overworld order, so the position each
+            // overworld feature already holds — and with it the stream it draws from —
+            // stays exactly where it was.
+            std::unordered_set<std::string> overworld_set(sources.begin(), sources.end());
+            std::vector<std::string> others;
+            std::unordered_set<std::string> scheduled_keys;
+            for (const auto& [key, index] : node_index) {
+                (void)index;
+                scheduled_keys.insert(key);
+            }
+            std::unordered_set<std::string> seen_biome;
+            const auto add_biome = [&others, &seen_biome, &overworld_set](
+                const std::string& name) {
+                if (!overworld_set.count(name) && seen_biome.insert(name).second) {
+                    others.push_back(name);
+                }
+            };
+            for (const std::string& name : biome_order()) {
+                add_biome(name);
+            }
+            std::vector<std::string> leftover;
+            for (const auto& [name, data] : biomes_) {
+                (void)data;
+                if (!overworld_set.count(name) && !seen_biome.count(name)) {
+                    leftover.push_back(name);
+                }
+            }
+            std::sort(leftover.begin(), leftover.end());
+            for (const std::string& name : leftover) {
+                add_biome(name);
+            }
+
+            std::vector<int> extra;
+            for (const std::string& biome : others) {
+                const auto found = biomes_.find(biome);
+                if (found == biomes_.end() || !found->second.contains("features") ||
+                    !(found->second)["features"].is_array()) {
+                    continue;
+                }
+                int step = 0;
+                for (const auto& bucket : (found->second)["features"]) {
+                    if (bucket.is_array()) {
+                        for (const auto& entry : bucket) {
+                            if (!entry.is_string()) {
+                                continue;
+                            }
+                            const std::string name = entry.get<std::string>();
+                            const std::string key = name + "#" + std::to_string(step);
+                            if (!scheduled_keys.insert(key).second) {
+                                continue;
+                            }
+                            auto feature = feature_index.find(name);
+                            if (feature == feature_index.end()) {
+                                feature = feature_index.emplace(name,
+                                    static_cast<int>(feature_index.size())).first;
+                            }
+                            Node node;
+                            node.step = step;
+                            node.feature = feature->second;
+                            node.name = name;
+                            node.ore = find_ore(name);
+                            node.disk = find_disk(name);
+                            node.patch = find_patch(name);
+                            node.kelp = find_kelp(name);
+                            node.seagrass = find_seagrass(name);
+                            extra.push_back(static_cast<int>(nodes.size()));
+                            nodes.push_back(std::move(node));
+                        }
+                    }
+                    ++step;
+                }
+            }
+            if (!extra.empty()) {
+                std::stable_sort(extra.begin(), extra.end(),
+                    [&nodes](int a, int b) {
+                        return nodes[static_cast<std::size_t>(a)].step <
+                            nodes[static_cast<std::size_t>(b)].step;
+                    });
+                for (const int index : extra) {
+                    const Node& node = nodes[static_cast<std::size_t>(index)];
+                    if (node.ore < 0 && node.disk < 0 && node.patch < 0 &&
+                        node.kelp < 0 && node.seagrass < 0) {
+                        continue;
+                    }
+                    if (steps_.size() <= static_cast<std::size_t>(node.step)) {
+                        steps_.resize(static_cast<std::size_t>(node.step) + 1);
+                    }
+                    steps_[static_cast<std::size_t>(node.step)].push_back({ node.name,
+                        node.ore, node.disk, node.patch, node.kelp, node.seagrass });
+                }
+            }
         }
 
         int find_ore(const std::string& name) const {
@@ -2212,7 +2308,9 @@ namespace terila::world::worldgen {
 
         // The order the biome source hands its biomes to the sorter. The parameter list of the
         // source is that order; a checkout without it falls back to the registry order.
-        std::vector<std::string> biome_order() const {
+        // The overworld biome list on its own, the way the pass has always read it: the
+        // feature order built from it must not move when the other dimensions join.
+        std::vector<std::string> overworld_biome_order() const {
             std::vector<std::string> out;
             Json overworld;
             if (parameter_doc_["data"].is_object()) {
@@ -2229,6 +2327,38 @@ namespace terila::world::worldgen {
                     const std::string name = entry.value("biome", std::string());
                     if (!name.empty()) {
                         out.push_back(name);
+                    }
+                }
+            }
+            return out;
+        }
+
+        std::vector<std::string> biome_order() const {
+            std::vector<std::string> out;
+            std::unordered_set<std::string> seen;
+            const auto add_from = [&out, &seen](const Json& parameters) {
+                if (parameters["values"].contains("biomes") &&
+                    parameters["values"]["biomes"].is_array()) {
+                    for (const auto& entry : parameters["values"]["biomes"]) {
+                        const std::string name = entry.value("biome", std::string());
+                        if (!name.empty() && seen.insert(name).second) {
+                            out.push_back(name);
+                        }
+                    }
+                }
+            };
+            if (parameter_doc_["data"].is_object()) {
+                Json overworld;
+                for (const auto& [key, value] : parameter_doc_["data"].members()) {
+                    if (key.find("overworld") != std::string::npos) {
+                        overworld = value;
+                        break;
+                    }
+                }
+                add_from(overworld);
+                for (const auto& [key, value] : parameter_doc_["data"].members()) {
+                    if (key.find("overworld") == std::string::npos) {
+                        add_from(value);
                     }
                 }
             }
