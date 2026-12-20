@@ -77,6 +77,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The worldgen feature tests now also cover deepslate ore variants, the extra gold veins of
+  the badlands, the absence of nether ores in the overworld, cold ocean kelp columns, the
+  absence of kelp and seagrass in dry biomes, the absence of moss patches outside lush
+  caves, and the untouched terrain of the end biomes. The stone and nether ore counts and
+  the ocean disk case were updated to the current 26.4 data and to scan chunks for the clay
+  disk.
 - Lush cave ceiling patches now hang `cave_vines_in_moss` block columns. The patch
   vegetation parser reads `block_column` features with weighted height lists and the
   `block_state_provider` registry dump, rolls a weighted body state or a randomized head

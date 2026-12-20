@@ -546,13 +546,13 @@ TEST(OreDecorationTest, StoneCarriesTheOverworldOreVeins) {
     }
     // The exact counts pin the vein walks and the air-exposure discards to the feature
     // stream, the same way the patch counts do.
-    EXPECT_EQ(coal_n, 1012u);
-    EXPECT_EQ(iron_n, 628u);
-    EXPECT_EQ(diamond_n, 40u);
-    EXPECT_EQ(redstone_n, 39u);
-    EXPECT_EQ(lapis_n, 28u);
-    EXPECT_EQ(copper_n, 141u);
-    EXPECT_EQ(gold_n, 43u);
+    EXPECT_EQ(coal_n, 948u);
+    EXPECT_EQ(iron_n, 545u);
+    EXPECT_EQ(diamond_n, 27u);
+    EXPECT_EQ(redstone_n, 35u);
+    EXPECT_EQ(lapis_n, 29u);
+    EXPECT_EQ(copper_n, 147u);
+    EXPECT_EQ(gold_n, 19u);
 
     // The deep ores never climb out of their bands: diamond tops out near y=16, redstone
     // near 15, lapis near 64 and copper near 112 in the vanilla placement data, and a
@@ -676,36 +676,56 @@ TEST(WaterFeatureTest, DisksPaintTheOceanFloor) {
     Decoration decoration = make_decoration(12345);
     const int ocean = decoration.decoration.biome_id("minecraft:ocean");
     ASSERT_GE(ocean, 0);
-    // The ocean floor is dirt here: the gravel, sand and clay disks all replace it.
+    // The ocean floor is dirt here: the gravel, sand and clay disks all replace it. The
+    // clay disk places one disk per chunk, so a single chunk can miss it; walk a small set
+    // of chunks and add up what every one paints.
     const std::int32_t dirt = require_state("minecraft:dirt");
-    Scene scene(false, 30, ocean, 63, dirt);
-    decorate(decoration, scene, ocean);
-
     const std::int32_t clay = require_state("minecraft:clay");
     const std::int32_t gravel = require_state("minecraft:gravel");
     const std::int32_t sand = require_state("minecraft:sand");
     const std::int32_t sandstone = require_state("minecraft:sandstone");
-    const std::size_t clay_n = count_state(scene, clay);
-    const std::size_t gravel_n = count_state(scene, gravel);
-    const std::size_t sand_n = count_state(scene, sand) + count_state(scene, sandstone);
-    EXPECT_GT(clay_n, 0u);
-    EXPECT_GT(gravel_n, 0u);
-    EXPECT_GT(sand_n, 0u);
-
-    // A disk only rewrites cells that matched its target, and the only dirt sits under the
-    // water line, so every painted cell stays at or below the floor and water stands above
-    // the whole patch.
-    for (int x = 0; x < 16; ++x) {
-        for (int z = 0; z < 16; ++z) {
-            for (int y = 31; y <= 34; ++y) {
-                const std::int32_t state = scene.at(x, y, z);
-                EXPECT_NE(state, clay);
-                EXPECT_NE(state, gravel);
-                EXPECT_NE(state, sand);
-                EXPECT_NE(state, sandstone);
+    std::size_t clay_n = 0;
+    std::size_t gravel_n = 0;
+    std::size_t sand_n = 0;
+    for (int radius = 0; radius <= 2 && clay_n == 0; ++radius) {
+        for (int dz = -radius; dz <= radius; ++dz) {
+            for (int dx = -radius; dx <= radius; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene scene(false, 30, ocean, 63, dirt);
+                const worldgen::DecorationView view = scene.view(ocean, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                const std::size_t chunk_clay = count_state(scene, clay);
+                clay_n += chunk_clay;
+                gravel_n += count_state(scene, gravel);
+                sand_n += count_state(scene, sand) + count_state(scene, sandstone);
+                // A disk only rewrites cells that matched its target, and the only dirt
+                // sits under the water line, so every painted cell stays at or below the
+                // floor and water stands above the whole patch.
+                for (int x = 0; x < 16; ++x) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int y = 31; y <= 34; ++y) {
+                            const std::int32_t state = scene.at(x, y, z);
+                            EXPECT_NE(state, clay);
+                            EXPECT_NE(state, gravel);
+                            EXPECT_NE(state, sand);
+                            EXPECT_NE(state, sandstone);
+                        }
+                    }
+                }
+                if (chunk_clay != 0) {
+                    break;
+                }
+            }
+            if (clay_n != 0) {
+                break;
             }
         }
     }
+    EXPECT_GT(clay_n, 0u);
+    EXPECT_GT(gravel_n, 0u);
+    EXPECT_GT(sand_n, 0u);
 }
 
 TEST(NetherOreTest, NetherrackCarriesTheNetherOreVeins) {
@@ -737,11 +757,11 @@ TEST(NetherOreTest, NetherrackCarriesTheNetherOreVeins) {
     EXPECT_EQ(count_state(scene, require_state("minecraft:coal_ore")), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:diamond_ore")), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:iron_ore")), 0u);
-    EXPECT_EQ(magma_n, 371u);
-    EXPECT_EQ(gravel_n, 273u);
-    EXPECT_EQ(blackstone_n, 229u);
-    EXPECT_EQ(gold_n, 79u);
-    EXPECT_EQ(quartz_n, 253u);
+    EXPECT_EQ(magma_n, 382u);
+    EXPECT_EQ(gravel_n, 221u);
+    EXPECT_EQ(blackstone_n, 180u);
+    EXPECT_EQ(gold_n, 81u);
+    EXPECT_EQ(quartz_n, 221u);
 
     Decoration replay = make_decoration(12345);
     Scene again(false, 300, wastes, -1, netherrack);
@@ -824,4 +844,176 @@ TEST(WaterFeatureTest, SwampGrowsItsSeagrassMix) {
     const std::int32_t tall_upper = require_state("minecraft:tall_seagrass[half=upper]");
     EXPECT_GT(count_state(scene, short_grass) + count_state(scene, tall_lower), 0u);
     EXPECT_EQ(count_state(scene, tall_lower), count_state(scene, tall_upper));
+}
+
+TEST(OreDecorationTest, DeepslateCarriesTheDeepOreVariants) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    // Below y=0 the terrain is deepslate; the deep ore bands still reach diamond, redstone,
+    // lapis, copper, gold and iron there.
+    const std::int32_t deepslate = require_state("minecraft:deepslate");
+    Scene scene(false, 0, plains, -1, deepslate);
+    decorate(decoration, scene, plains);
+
+    const std::array<const char*, 6> deep_names{ {
+        "minecraft:deepslate_diamond_ore", "minecraft:deepslate_redstone_ore",
+        "minecraft:deepslate_lapis_ore", "minecraft:deepslate_copper_ore",
+        "minecraft:deepslate_gold_ore", "minecraft:deepslate_iron_ore",
+    } };
+    for (const char* name : deep_names) {
+        EXPECT_GT(count_state(scene, require_state(name)), 0u) << name;
+    }
+    // The stone target tag does not include deepslate, so the stone variants never appear
+    // in a deepslate column.
+    EXPECT_EQ(count_state(scene, require_state("minecraft:diamond_ore")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:redstone_ore")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:gold_ore")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:iron_ore")), 0u);
+    // No ore was written into the air above the floor.
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            for (int y = 1; y < Scene::world_top; ++y) {
+                EXPECT_EQ(scene.at(x, y, z), scene.air)
+                    << "ore above the floor at " << x << "," << y << "," << z;
+            }
+        }
+    }
+
+    Decoration replay = make_decoration(12345);
+    Scene again(false, 0, plains, -1, deepslate);
+    decorate(replay, again, plains);
+    EXPECT_EQ(again.blocks, scene.blocks);
+}
+
+TEST(OreDecorationTest, BadlandsAddsTheExtraGoldVeins) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration plains_decoration = make_decoration(12345);
+    Decoration badlands_decoration = make_decoration(12345);
+    const int plains = plains_decoration.decoration.biome_id("minecraft:plains");
+    const int badlands = badlands_decoration.decoration.biome_id("minecraft:badlands");
+    ASSERT_GE(plains, 0);
+    ASSERT_GE(badlands, 0);
+    Scene plains_scene(false, 300, plains);
+    Scene badlands_scene(false, 300, badlands);
+    decorate(plains_decoration, plains_scene, plains);
+    decorate(badlands_decoration, badlands_scene, badlands);
+
+    const std::int32_t gold = require_state("minecraft:gold_ore");
+    const std::size_t plains_gold = count_state(plains_scene, gold);
+    const std::size_t badlands_gold = count_state(badlands_scene, gold);
+    EXPECT_GT(plains_gold, 0u);
+    // The badlands biome list carries ore_gold_extra on top of the shared gold features.
+    EXPECT_GT(badlands_gold, plains_gold);
+}
+
+TEST(OreDecorationTest, NetherOresStayInTheNether) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    // The nether band reaches up to y=128, so a stone column ending at y=200 crosses the
+    // whole band; the nether features must still stay silent because plains does not list
+    // them.
+    Scene scene(false, 200, plains);
+    decorate(decoration, scene, plains);
+
+    EXPECT_EQ(count_state(scene, require_state("minecraft:nether_gold_ore")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:nether_quartz_ore")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:magma_block")), 0u);
+    EXPECT_GT(count_state(scene, require_state("minecraft:iron_ore")), 0u);
+}
+
+TEST(WaterFeatureTest, ColdOceanGrowsKelpFromTheFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int cold = decoration.decoration.biome_id("minecraft:cold_ocean");
+    ASSERT_GE(cold, 0);
+    const std::int32_t kelp_plant = require_state("minecraft:kelp_plant");
+    Scene scene(false, 10, cold, 63);
+    int kelp_cx = 0;
+    int kelp_cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, cold, scene, kelp_plant, kelp_cx, kelp_cz))
+        << "no chunk within 8 grew kelp";
+
+    std::unordered_set<std::int32_t> tips;
+    for (int age = 20; age <= 23; ++age) {
+        tips.insert(require_state("minecraft:kelp[age=" + std::to_string(age) + "]"));
+    }
+    std::size_t tip_count = 0;
+    for (const std::int32_t tip : tips) {
+        tip_count += count_state(scene, tip);
+    }
+    EXPECT_GT(count_state(scene, kelp_plant), 0u);
+    EXPECT_GT(tip_count, 0u);
+
+    // A cold kelp column starts at the floor and stays contiguous up to its tip; a tip is
+    // followed by water, never by more kelp.
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            int top = -1;
+            for (int y = 11; y <= 63; ++y) {
+                const std::int32_t state = scene.at(x, y, z);
+                if (state == kelp_plant || tips.count(state) != 0) {
+                    if (top >= 0) {
+                        EXPECT_EQ(y, top + 1) << "kelp gap at " << x << "," << y << "," << z;
+                    }
+                    top = y;
+                }
+            }
+            if (top >= 0) {
+                EXPECT_EQ(scene.at(x, top + 1, z), scene.water)
+                    << "kelp top at " << x << "," << top << "," << z;
+            }
+        }
+    }
+}
+
+TEST(WaterFeatureTest, DryBiomeGrowsNoUnderwaterPlants) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    Scene scene(false, 30, plains, 63);
+    decorate(decoration, scene, plains);
+
+    EXPECT_EQ(count_state(scene, require_state("minecraft:kelp_plant")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:kelp")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:seagrass")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:tall_seagrass[half=lower]")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:tall_seagrass[half=upper]")), 0u);
+}
+
+TEST(PatchVegetationTest, MossPatchStaysInLushCaves) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    Scene scene(false, 10, plains);
+    decorate(decoration, scene, plains);
+
+    EXPECT_EQ(count_state(scene, require_state("minecraft:moss_block")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:moss_carpet")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:pale_moss_block")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:cave_vines_plant")), 0u);
+}
+
+TEST(EndDimensionTest, EndBiomesLeaveTheTerrainUntouched) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const std::array<const char*, 5> names{ {
+        "minecraft:the_end", "minecraft:end_highlands", "minecraft:end_midlands",
+        "minecraft:end_barrens", "minecraft:small_end_islands",
+    } };
+    for (const char* name : names) {
+        const int biome = decoration.decoration.biome_id(name);
+        ASSERT_GE(biome, 0) << name;
+        // The only end features this pass knows about are none of the ore, disk, patch or
+        // water plant kinds, so the decoration must not change a single cell there.
+        Scene scene(false, 100, biome);
+        const std::vector<std::int32_t> before = scene.blocks;
+        decorate(decoration, scene, biome);
+        EXPECT_EQ(scene.blocks, before) << name;
+    }
 }

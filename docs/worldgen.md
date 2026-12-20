@@ -505,7 +505,11 @@ Ordered roughly by risk-of-silent-divergence:
 - `worldgen_tests` decorates synthetic chunks with the real feature data: a moss floor,
   a moss ceiling, a pale garden floor and a clay pool. The cases check plant support,
   paired tall halves, carpet wall masks, cave vine age and body states, flooding, the
-  Java `HashSet` bucket order, and pinned per-seed counts.
+  Java `HashSet` bucket order, and pinned per-seed counts. Ore cases check the overworld
+  and nether vein counts, deepslate-only deep ore variants, the extra badlands gold and
+  that nether ores stay out of the overworld. Water cases check cold ocean kelp, seagrass
+  mixes per biome and that dry biomes grow no underwater plants. Further cases check that
+  moss patches stay in lush caves and that the end biomes leave the terrain untouched.
 - The feature pass walks the 3x3 chunk origins around the chunk being generated and
   writes only into the current chunk, the same reach the game's feature write radius
   gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after
