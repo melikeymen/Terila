@@ -297,6 +297,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }}
+          # The fold below walks from the base sha the status jobs recorded, which sits
+          # behind the report commits they pushed; a shallow clone does not have it.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
