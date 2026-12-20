@@ -4,6 +4,7 @@
 #include "world/block_break.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
