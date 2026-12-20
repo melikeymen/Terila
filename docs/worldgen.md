@@ -526,6 +526,10 @@ Ordered roughly by risk-of-silent-divergence:
   the carvers.
 - The feature biome test uses the block-resolution zoomed biome (the 26.4 chunk biome
   container) instead of the raw quart-cell biome.
+- The `environment_scan` solid predicate in the lush cave patch and cave-vine features
+  now sees blocks without collision as air: it reads the motion-blocking tag, so plants
+  and glow lichen are not solid. The pinned moss floor and cave vine counts follow the
+  vanilla scan.
 
 ## 10. Underwater vegetation
 
@@ -540,3 +544,21 @@ Ordered roughly by risk-of-silent-divergence:
 - The pass keeps the writes of all origins in the 3x3 ring, including cells outside the
   target chunk, and only accepts a write within one chunk of its origin chunk, matching the
   game's feature write zone. Later origins can read those cells back instead of raw terrain.
+
+## 11. Multiface growth
+
+- Glow lichen (`minecraft:glow_lichen`, a `minecraft:multiface_growth` feature) is read
+  from the 26.4 features and placed features data and runs in step 9 of the decoration
+  order. The new `surface_relative_threshold_filter` modifier compares the candidate
+  height against the heightmap top plus one (the game's `getHeight` answer) plus the
+  configured bounds.
+- All 64 face masks of the block state are resolved at load for both waterlogged states,
+  following the direction order down, up, north, south, west, east. Placement rolls the
+  valid directions (ceiling, floor, wall from the data) with the game's shuffle, picks
+  the first direction whose neighbour is in the host list, and writes the face mask.
+- Spreading follows the default spreader: after the spread chance roll, it shuffles the
+  six directions and tries the same block, same plane and wrap-around steps from the
+  placed face, adding a face to an air, water source or existing growth cell whose host
+  face is full. Writes outside the origin's write zone do not stop the spread search.
+- Sculk vein keeps its feature order slot so later seeds do not move, but its feature is
+  not placed: it uses its own spreader with sculk replacement rules.

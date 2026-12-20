@@ -338,11 +338,11 @@ TEST(PatchVegetationTest, MossFloorGrowsTheWeightedPlants) {
     EXPECT_EQ(tall, tall_heads) << "every tall grass lower half has its upper half";
     // The exact counts pin the per-column chance rolls and the weighted selection to the
     // feature stream: a change in the HashSet walk or the roll order moves them.
-    EXPECT_EQ(ground, 66u);
-    EXPECT_EQ(grass, 34u);
-    EXPECT_EQ(carpet, 20u);
-    EXPECT_EQ(bushes, 4u);
-    EXPECT_EQ(tall, 5u);
+    EXPECT_EQ(ground, 55u);
+    EXPECT_EQ(grass, 25u);
+    EXPECT_EQ(carpet, 15u);
+    EXPECT_EQ(bushes, 2u);
+    EXPECT_EQ(tall, 4u);
 
     // Every plant of the moss list stands on the moss the patch laid down, and both halves
     // of a tall plant sit in one column.
@@ -1334,7 +1334,7 @@ TEST(PatchVegetationTest, CaveVinesHangInContiguousChains) {
     // The pinned counts tie the vine heights, the body weights and the head age range to
     // the patch feature stream.
     EXPECT_EQ(body_count, 99u);
-    EXPECT_EQ(head_count, 5u);
+    EXPECT_EQ(head_count, 9u);
 }
 
 TEST(PatchVegetationTest, ClayPoolWaterIsEnclosedByClay) {
