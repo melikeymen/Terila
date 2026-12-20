@@ -505,7 +505,21 @@ Ordered roughly by risk-of-silent-divergence:
 - `worldgen_tests` decorates synthetic chunks with the real feature data: a moss floor,
   a moss ceiling, a pale garden floor and a clay pool. The cases check plant support,
   paired tall halves, carpet wall masks, cave vine age and body states, flooding, the
-  Java `HashSet` bucket order, and pinned per-seed counts.
+  Java `HashSet` bucket order, and pinned per-seed counts. Ore cases check the overworld
+  and nether vein counts, deepslate-only deep ore variants, the extra badlands gold and
+  that nether ores stay out of the overworld. Water cases check cold ocean kelp, seagrass
+  mixes per biome and that dry biomes grow no underwater plants. Further cases check that
+  moss patches stay in lush caves and that the end biomes leave the terrain untouched.
+  Later cases pin the template state resolver (default state, property order, unknown
+  block, fallback), the `HashSet` order boundary sizes, ore target tags, stone blob ores,
+  the lush cave clay ore, seed sensitivity, dry ocean floors, the disk sandstone rule,
+  short-only seagrass in shallow water, kelp roots, bedrock floors, cave vine counts and
+  the clay pool water enclosure. The latest batch adds the template path helper, empty
+  and partial property lists, unknown biomes, unloaded and null decorations, chunk-offset
+  replay, template rotator turns for stairs, signs and jigsaw orientations, meadow emerald veins on stone and deepslate, soul sand valley veins, the ice
+  spikes packed ice disk, the mangrove grass disk on dry and flooded mud, mud outside the
+  mangrove, warm and frozen ocean plant gating, deep ocean kelp, shallow-water kelp
+  rejection, lush floor and ceiling separation, pale garden plants and clay depth.
 - The feature pass walks the 3x3 chunk origins around the chunk being generated and
   writes only into the current chunk, the same reach the game's feature write radius
   gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after

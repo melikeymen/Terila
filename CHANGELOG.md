@@ -7,6 +7,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A jigsaw block orientation now turns both of its faces. `up_north` and `down_west`
+  keep a vertical front face, so a quarter turn moves the horizontal top face; before the
+  rotator only turned the first half and left every `up_*` and `down_*` orientation still.
+  Sign and banner rotations also turn on every quarter turn now instead of only on odd
+  quarters.
+- The decoration pass now reads the heightmap kind of each placement modifier. The
+  ocean-floor heightmaps still ignore fluids, while `MOTION_BLOCKING` and
+  `MOTION_BLOCKING_NO_LEAVES` count a water or lava surface as the top of the column.
+  Before every heightmap used the ocean-floor rule, so an ice patch placed over water on
+  the wrong height and the pale moss patch ignored flooded columns.
+
 - Lush cave moss patches now grow the vegetation named by their `vegetation_feature`.
   The weighted `moss_vegetation` list is read from the 26.4 data for short grass, tall
   grass, ferns, moss carpet and azaleas; each plant is placed with its survival support
@@ -77,6 +88,38 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The worldgen feature tests grow from 67 to 84 cases. New cases cover the template
+  rotator for stairs facing and corner shape, sign rotation steps, both faces of jigsaw
+  orientations, identity and unknown states, the upper limits of the ore bands, the
+  decoration overlay against the written chunk cells, the base stone blobs in deepslate,
+  the large copper veins of dripstone caves, lukewarm and deep ocean plants,
+  the cold ocean gravel disk, the clay disk water gate, ice patches under water and on
+  stone, the mangrove grass disk on a grass floor, an obsidian floor in lush caves, and
+  cave vines with both berry states.
+
+- The worldgen feature tests grow from 41 to 67 cases. New cases cover the template path
+  helper, empty and partial property lists in the state resolver, unknown biomes and
+  unloaded or null-chunk decorations, replay at a fixed chunk offset, emerald veins in
+  meadow with their deepslate variant, soul sand veins in the soul sand valley, the
+  packed ice disk of the ice spikes and its snow filter, the mangrove grass disk on dry
+  mud and under water, mud left alone outside the mangrove, warm and frozen ocean plant
+  gating, deep cold and deep lukewarm ocean kelp with seagrass, no kelp in shallow water,
+  floor and ceiling patch separation in lush caves, pale garden hanging no lush plants,
+  and clay spreading below the lush cave floor.
+- The worldgen feature tests grow from 22 to 41 cases. New cases cover the template state
+  resolver (default state, property order, unknown block, fallback on a mismatched
+  property list), the `HashSet` order on empty, single and large position sets, ore target
+  tags on netherrack, the stone blob ores, the lush cave clay ore, reusing one decoration,
+  seed sensitivity, dry ocean floors, the disk sandstone rule under air pockets, disks on
+  a netherrack floor, short-only seagrass in shallow water, kelp roots on the floor,
+  bedrock floors in lush and pale garden patches, pinned cave vine counts, and the enclosed
+  water of the clay pool.
+- The worldgen feature tests now also cover deepslate ore variants, the extra gold veins of
+  the badlands, the absence of nether ores in the overworld, cold ocean kelp columns, the
+  absence of kelp and seagrass in dry biomes, the absence of moss patches outside lush
+  caves, and the untouched terrain of the end biomes. The stone and nether ore counts and
+  the ocean disk case were updated to the current 26.4 data and to scan chunks for the clay
+  disk.
 - Lush cave ceiling patches now hang `cave_vines_in_moss` block columns. The patch
   vegetation parser reads `block_column` features with weighted height lists and the
   `block_state_provider` registry dump, rolls a weighted body state or a randomized head

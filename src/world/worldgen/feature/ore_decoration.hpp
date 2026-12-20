@@ -228,6 +228,10 @@ namespace terila::world::worldgen {
             if (floor != tags_.end()) {
                 floor_tag_ = floor->second;
             }
+            const auto no_leaves = tags_.find("minecraft:blocks_motion_in_heightmap_no_leaves");
+            if (no_leaves != tags_.end()) {
+                no_leaves_tag_ = no_leaves->second;
+            }
             build_features();
             build_order();
             loaded_ = !features_.empty() && !steps_.empty();
@@ -256,8 +260,13 @@ namespace terila::world::worldgen {
             pass.view = &view;
             pass.overlay = &overlay;
             pass.heights.resize(256);
+            pass.motion_heights.resize(256);
+            pass.no_leaves_heights.resize(256);
             pass.floor_tag = &floor_tag_;
-            pass.height_cache.assign(2048, std::make_pair(0ull, 0));
+            pass.no_leaves_tag = &no_leaves_tag_;
+            for (auto& cache : pass.height_cache) {
+                cache.assign(2048, std::make_pair(0ull, 0));
+            }
 
             // Features can write past their own chunk, so blocks from a surrounding
             // origin can land here. Walk the ring in chunk order and keep the cells
@@ -276,10 +285,13 @@ namespace terila::world::worldgen {
             const DecorationView* view = nullptr;
             Overlay* overlay = nullptr;
             std::vector<int> heights;
+            std::vector<int> motion_heights;
+            std::vector<int> no_leaves_heights;
             std::int32_t origin_x = 0;
             std::int32_t origin_z = 0;
             const std::unordered_set<std::int32_t>* floor_tag = nullptr;
-            std::vector<std::pair<std::uint64_t, int>> height_cache;
+            const std::unordered_set<std::int32_t>* no_leaves_tag = nullptr;
+            std::array<std::vector<std::pair<std::uint64_t, int>>, 3> height_cache;
             // Writes from every origin in the ring, including the cells of neighbouring
             // chunks that a later origin can read again.
             std::unordered_map<std::uint64_t, std::int32_t> region;
@@ -290,8 +302,10 @@ namespace terila::world::worldgen {
         void decorate_from(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
             pass.origin_x = origin_x;
             pass.origin_z = origin_z;
-            for (auto& slot : pass.height_cache) {
-                slot.second = 0;
+            for (auto& cache : pass.height_cache) {
+                for (auto& slot : cache) {
+                    slot.second = 0;
+                }
             }
             fill_heights(pass, origin_x, origin_z);
             const std::int64_t decoration = decoration_seed(origin_x, origin_z);
@@ -464,6 +478,7 @@ namespace terila::world::worldgen {
             };
 
             Kind kind = Kind::Count;
+            int heightmap = 0;
             int chance = 1;
             IntProvider count;
             bool trapezoid = false;
@@ -1587,9 +1602,20 @@ namespace terila::world::worldgen {
                     modifier.kind = Modifier::Kind::Biome;
                 }
                 else if (type == "minecraft:heightmap") {
-                    // Every heightmap the overworld places features on counts the same
-                    // blocks: the first cell above the sea floor.
+                    // The ocean-floor heightmaps ignore fluids; the motion-blocking ones
+                    // count a fluid cell as the top of the column.
                     modifier.kind = Modifier::Kind::Heightmap;
+                    const std::string heightmap =
+                        entry.value("heightmap", std::string("MOTION_BLOCKING"));
+                    if (heightmap == "MOTION_BLOCKING") {
+                        modifier.heightmap = 1;
+                    }
+                    else if (heightmap == "MOTION_BLOCKING_NO_LEAVES") {
+                        modifier.heightmap = 2;
+                    }
+                    else {
+                        modifier.heightmap = 0;
+                    }
                 }
                 else if (type == "minecraft:offset") {
                     modifier.kind = Modifier::Kind::Offset;
@@ -2404,22 +2430,29 @@ namespace terila::world::worldgen {
             return floor_tag_.find(state) != floor_tag_.end();
         }
 
-        // The top floor block of a column: the origin chunk's snapshot, a scanned column of
-        // the neighbour ring, or the generator's cheap density top far outside the ring.
-        int floor_height(Pass& pass, int x, int z) const {
+        // The top floor block of a column for one heightmap kind: 0 is the ocean floor
+        // without fluids, 1 is motion blocking with fluids, 2 is the no-leaves variant.
+        // Reads come from the origin chunk's snapshot, a scanned column of the neighbour
+        // ring, or the generator's cheap density top far outside the ring.
+        int floor_height(Pass& pass, int x, int z, int kind) const {
             const DecorationView& view = *pass.view;
+            const std::size_t kind_index = static_cast<std::size_t>(std::clamp(kind, 0, 2));
             if (x >= pass.origin_x && x < pass.origin_x + 16 && z >= pass.origin_z &&
                 z < pass.origin_z + 16) {
-                return pass.heights[static_cast<std::size_t>(z & 15) * 16 +
+                const std::vector<int>& table = kind_index == 1 ? pass.motion_heights
+                    : kind_index == 2 ? pass.no_leaves_heights : pass.heights;
+                return table[static_cast<std::size_t>(z & 15) * 16 +
                     static_cast<std::size_t>(x & 15)];
             }
             const std::uint64_t key = (static_cast<std::uint64_t>(
                 static_cast<std::uint32_t>(x)) << 32) |
                 static_cast<std::uint32_t>(z);
-            const std::size_t mask = pass.height_cache.size() - 1;
+            std::vector<std::pair<std::uint64_t, int>>& cache =
+                pass.height_cache[kind_index];
+            const std::size_t mask = cache.size() - 1;
             const std::size_t slot = static_cast<std::size_t>(key) & mask;
             for (std::size_t probe = 0; probe <= mask; ++probe) {
-                const auto& entry = pass.height_cache[(slot + probe) & mask];
+                const auto& entry = cache[(slot + probe) & mask];
                 if (entry.second == 0) {
                     break;
                 }
@@ -2432,9 +2465,16 @@ namespace terila::world::worldgen {
             const int chunk_z = z >> 4;
             if (view.terrain_at && std::abs(chunk_x - view.cx) <= 1 &&
                 std::abs(chunk_z - view.cz) <= 1) {
+                const bool fluids = kind_index != 0;
+                const std::unordered_set<std::int32_t>& tag =
+                    kind_index == 2 && !no_leaves_tag_.empty() ? no_leaves_tag_ : floor_tag_;
                 for (int y = view.world_top - 1; y >= view.min_y; --y) {
                     const std::int32_t state = view.terrain_at(x, y, z);
-                    if (state >= 0 && is_floor_state(state)) {
+                    if (state < 0) {
+                        continue;
+                    }
+                    if (tag.find(state) != tag.end() ||
+                        (fluids && (state == view.water || state == view.lava))) {
                         height = y;
                         break;
                     }
@@ -2444,7 +2484,7 @@ namespace terila::world::worldgen {
                 height = view.column_top(x, z);
             }
             for (std::size_t probe = 0; probe <= mask; ++probe) {
-                auto& entry = pass.height_cache[(slot + probe) & mask];
+                auto& entry = cache[(slot + probe) & mask];
                 if (entry.second == 0) {
                     entry.first = key;
                     entry.second = height + 2;
@@ -2557,7 +2597,8 @@ namespace terila::world::worldgen {
                 }
                 case Modifier::Kind::Heightmap: {
                     Pending next = current_pos;
-                    next.y = floor_height(pass, current_pos.x, current_pos.z) + 1;
+                    next.y = floor_height(pass, current_pos.x, current_pos.z,
+                        modifier.heightmap) + 1;
                     if (next.y > pass.view->min_y) {
                         produced.push_back(next);
                     }
@@ -3308,7 +3349,10 @@ namespace terila::world::worldgen {
                 for (int lx = 0; lx < 16; ++lx) {
                     const std::int32_t x = origin_x + lx;
                     const std::int32_t z = origin_z + lz;
-                    int height = view.min_y - 1;
+                    const int empty = view.min_y - 1;
+                    int floor = empty;
+                    int motion = empty;
+                    int no_leaves = empty;
                     for (int y = view.world_top - 1; y >= view.min_y; --y) {
                         std::int32_t state = -1;
                         if (view.terrain_at) {
@@ -3320,13 +3364,31 @@ namespace terila::world::worldgen {
                                 static_cast<std::size_t>(z & 15) * 16 +
                                 static_cast<std::size_t>(x & 15)];
                         }
-                        if (state >= 0 && is_floor_state(state)) {
-                            height = y;
+                        if (state < 0) {
+                            continue;
+                        }
+                        const bool floor_hit = is_floor_state(state);
+                        const bool fluid = state == view.water || state == view.lava;
+                        const bool leafless = !no_leaves_tag_.empty() &&
+                            no_leaves_tag_.find(state) != no_leaves_tag_.end();
+                        if (floor == empty && floor_hit) {
+                            floor = y;
+                        }
+                        if (motion == empty && (floor_hit || fluid)) {
+                            motion = y;
+                        }
+                        if (no_leaves == empty && (leafless || fluid)) {
+                            no_leaves = y;
+                        }
+                        if (floor != empty && motion != empty && no_leaves != empty) {
                             break;
                         }
                     }
-                    pass.heights[static_cast<std::size_t>(lz) * 16 +
-                        static_cast<std::size_t>(lx)] = height;
+                    const std::size_t index = static_cast<std::size_t>(lz) * 16 +
+                        static_cast<std::size_t>(lx);
+                    pass.heights[index] = floor;
+                    pass.motion_heights[index] = motion;
+                    pass.no_leaves_heights[index] = no_leaves;
                 }
             }
         }
@@ -3448,6 +3510,7 @@ namespace terila::world::worldgen {
         std::vector<KelpFeature> kelps_;
         std::vector<SeagrassFeature> seagrasses_;
         std::unordered_set<std::int32_t> floor_tag_;
+        std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;
         bool loaded_ = false;
     };
