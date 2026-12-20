@@ -77,6 +77,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The worldgen feature tests grow from 22 to 41 cases. New cases cover the template state
+  resolver (default state, property order, unknown block, fallback on a mismatched
+  property list), the `HashSet` order on empty, single and large position sets, ore target
+  tags on netherrack, the stone blob ores, the lush cave clay ore, reusing one decoration,
+  seed sensitivity, dry ocean floors, the disk sandstone rule under air pockets, disks on
+  a netherrack floor, short-only seagrass in shallow water, kelp roots on the floor,
+  bedrock floors in lush and pale garden patches, pinned cave vine counts, and the enclosed
+  water of the clay pool.
 - The worldgen feature tests now also cover deepslate ore variants, the extra gold veins of
   the badlands, the absence of nether ores in the overworld, cold ocean kelp columns, the
   absence of kelp and seagrass in dry biomes, the absence of moss patches outside lush

@@ -510,6 +510,11 @@ Ordered roughly by risk-of-silent-divergence:
   that nether ores stay out of the overworld. Water cases check cold ocean kelp, seagrass
   mixes per biome and that dry biomes grow no underwater plants. Further cases check that
   moss patches stay in lush caves and that the end biomes leave the terrain untouched.
+  Later cases pin the template state resolver (default state, property order, unknown
+  block, fallback), the `HashSet` order boundary sizes, ore target tags, stone blob ores,
+  the lush cave clay ore, seed sensitivity, dry ocean floors, the disk sandstone rule,
+  short-only seagrass in shallow water, kelp roots, bedrock floors, cave vine counts and
+  the clay pool water enclosure.
 - The feature pass walks the 3x3 chunk origins around the chunk being generated and
   writes only into the current chunk, the same reach the game's feature write radius
   gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after

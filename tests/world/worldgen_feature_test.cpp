@@ -1017,3 +1017,352 @@ TEST(EndDimensionTest, EndBiomesLeaveTheTerrainUntouched) {
         EXPECT_EQ(scene.blocks, before) << name;
     }
 }
+
+TEST(TemplateStateTest, DefaultStateMatchesTheBareName) {
+    REQUIRE_WORLDGEN_DATA();
+    EXPECT_EQ(state_id("minecraft:oak_log"), state_id("minecraft:oak_log[axis=y]"));
+    EXPECT_GT(state_id("minecraft:oak_log"), 0);
+}
+
+TEST(TemplateStateTest, PropertyOrderDoesNotChangeTheAnswer) {
+    REQUIRE_WORLDGEN_DATA();
+    const std::int32_t forward = require_state(
+        "minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]");
+    const std::int32_t reversed = state_id(
+        "minecraft:oak_stairs[waterlogged=false,shape=straight,half=bottom,facing=east]");
+    EXPECT_EQ(reversed, forward);
+}
+
+TEST(TemplateStateTest, UnknownBlockAnswersZeroAndUnknownPropertyFallsBack) {
+    REQUIRE_WORLDGEN_DATA();
+    EXPECT_EQ(state_id("minecraft:not_a_real_block"), 0);
+    // A property list that matches no variant answers with the block default state.
+    EXPECT_EQ(state_id("minecraft:oak_log[axis=sideways]"), state_id("minecraft:oak_log"));
+    EXPECT_EQ(state_id("minecraft:stone[bogus=1]"), state_id("minecraft:stone"));
+    EXPECT_EQ(state_id("minecraft:oak_log[axis=y,foo=bar]"), state_id("minecraft:oak_log"));
+}
+
+TEST(PatchVegetationOrderTest, HandlesEmptyAndSingleCells) {
+    std::vector<std::array<int, 3>> empty;
+    worldgen::OreDecoration::java_hashset_order(empty);
+    EXPECT_TRUE(empty.empty());
+    std::vector<std::array<int, 3>> single{ { -7, 40, 19 } };
+    worldgen::OreDecoration::java_hashset_order(single);
+    ASSERT_EQ(single.size(), 1u);
+    EXPECT_EQ(single[0], (std::array<int, 3>{ -7, 40, 19 }));
+}
+
+TEST(PatchVegetationOrderTest, KeepsEveryCellOnceForALargeSet) {
+    // Forty cells grow the table through more than two resize steps: every cell must
+    // survive and none may repeat.
+    std::vector<std::array<int, 3>> cells;
+    for (int i = 0; i < 40; ++i) {
+        cells.push_back({ (i * 13) % 97 - 48, (i * 7) % 41 - 20, (i * 29) % 89 - 44 });
+    }
+    const std::vector<std::array<int, 3>> original = cells;
+    worldgen::OreDecoration::java_hashset_order(cells);
+    ASSERT_EQ(cells.size(), original.size());
+    EXPECT_NE(cells, original);
+    std::vector<std::array<int, 3>> before = original;
+    std::vector<std::array<int, 3>> after = cells;
+    std::sort(before.begin(), before.end());
+    std::sort(after.begin(), after.end());
+    EXPECT_EQ(after, before);
+}
+
+TEST(OreDecorationTest, NetherrackIgnoresOverworldOres) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    // Every overworld ore targets the stone tags, so a netherrack column keeps every cell.
+    const std::int32_t netherrack = require_state("minecraft:netherrack");
+    Scene scene(false, 300, plains, -1, netherrack);
+    const std::vector<std::int32_t> before = scene.blocks;
+    decorate(decoration, scene, plains);
+    EXPECT_EQ(scene.blocks, before);
+}
+
+TEST(OreDecorationTest, StoneBlobsReplaceStone) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    Scene scene(false, 300, plains);
+    decorate(decoration, scene, plains);
+
+    // The stone ore list carries the dirt, gravel, granite, diorite, andesite and tuff
+    // veins next to the metal ores, and all of them target the same stone tag.
+    for (const char* name : { "minecraft:dirt", "minecraft:gravel", "minecraft:granite",
+             "minecraft:diorite", "minecraft:andesite", "minecraft:tuff" }) {
+        const std::int32_t state = require_state(name);
+        EXPECT_GT(count_state(scene, state), 0u) << name;
+        EXPECT_LE(highest_y(scene, { state }), 300) << name;
+    }
+}
+
+TEST(OreDecorationTest, LushCavesAddsClayOre) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration lush_decoration = make_decoration(12345);
+    Decoration plains_decoration = make_decoration(12345);
+    const int lush_caves = lush_decoration.decoration.biome_id("minecraft:lush_caves");
+    const int plains = plains_decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(lush_caves, 0);
+    ASSERT_GE(plains, 0);
+    Scene lush_scene(false, 300, lush_caves);
+    Scene plains_scene(false, 300, plains);
+    decorate(lush_decoration, lush_scene, lush_caves);
+    decorate(plains_decoration, plains_scene, plains);
+
+    const std::int32_t clay = require_state("minecraft:clay");
+    EXPECT_GT(count_state(lush_scene, clay), 0u);
+    EXPECT_EQ(count_state(plains_scene, clay), 0u);
+}
+
+TEST(OreDecorationTest, ReusingTheDecorationKeepsTheChunkStable) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    Scene first(false, 300, plains);
+    Scene second(false, 300, plains);
+    decorate(decoration, first, plains);
+    decorate(decoration, second, plains);
+    EXPECT_EQ(second.blocks, first.blocks);
+}
+
+TEST(OreDecorationTest, DifferentSeedsMoveTheVeins) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration first_decoration = make_decoration(12345);
+    Decoration second_decoration = make_decoration(54321);
+    const int plains = first_decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    Scene first(false, 300, plains);
+    Scene second(false, 300, plains);
+    decorate(first_decoration, first, plains);
+    decorate(second_decoration, second, plains);
+    EXPECT_NE(first.blocks, second.blocks);
+}
+
+TEST(WaterFeatureTest, DryOceanFloorGrowsNoSeaPlantsOrDisks) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    // Without water the water filter of the disks and sea plants rejects every candidate.
+    const std::int32_t dirt = require_state("minecraft:dirt");
+    Scene scene(false, 30, ocean, -1, dirt);
+    const std::vector<std::int32_t> before = scene.blocks;
+    decorate(decoration, scene, ocean);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:kelp_plant")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:kelp")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:seagrass")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:tall_seagrass[half=lower]")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:clay")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:gravel")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:sand")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:sandstone")), 0u);
+    EXPECT_EQ(scene.blocks, before);
+}
+
+TEST(WaterFeatureTest, DiskSandProviderPaintsSandstoneUnderAirPockets) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    const std::int32_t dirt = require_state("minecraft:dirt");
+    const std::int32_t sand = require_state("minecraft:sand");
+    const std::int32_t sandstone = require_state("minecraft:sandstone");
+    // The floor crust stays dirt, but the layer right below it is a cave layer of air, so
+    // the sand disk's rule_based provider must pick sandstone for every cell it paints.
+    Scene scene(false, 30, ocean, 63, dirt);
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            scene.blocks[scene.offset(x, 29, z)] = scene.air;
+        }
+    }
+    decorate(decoration, scene, ocean);
+    EXPECT_GT(count_state(scene, sandstone), 0u);
+    EXPECT_EQ(count_state(scene, sand), 0u);
+}
+
+TEST(WaterFeatureTest, DisksIgnoreTheWrongFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    // Every ocean disk targets dirt, grass or clay, so a netherrack floor takes none of
+    // them; the stone-tag ore veins skip netherrack as well.
+    const std::int32_t netherrack = require_state("minecraft:netherrack");
+    Scene scene(false, 30, ocean, 63, netherrack);
+    decorate(decoration, scene, ocean);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:clay")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:gravel")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:sand")), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:sandstone")), 0u);
+}
+
+TEST(WaterFeatureTest, ShallowWaterGrowsOnlyShortSeagrass) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    // One block of water covers the floor: the tall branch's inner filter wants water
+    // above the plant, so only the short plant can stand here.
+    Scene scene(false, 30, ocean, 31);
+    decorate(decoration, scene, ocean);
+    const std::int32_t short_grass = require_state("minecraft:seagrass");
+    const std::int32_t tall_lower = require_state("minecraft:tall_seagrass[half=lower]");
+    const std::int32_t tall_upper = require_state("minecraft:tall_seagrass[half=upper]");
+    EXPECT_GT(count_state(scene, short_grass), 0u);
+    EXPECT_EQ(count_state(scene, tall_lower), 0u);
+    EXPECT_EQ(count_state(scene, tall_upper), 0u);
+    EXPECT_EQ(highest_y(scene, { short_grass }), 31);
+}
+
+TEST(WaterFeatureTest, OceanKelpColumnsAreRootedOnTheFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    const std::int32_t kelp_plant = require_state("minecraft:kelp_plant");
+    Scene scene(false, 30, ocean, 63);
+    int kelp_cx = 0;
+    int kelp_cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, ocean, scene, kelp_plant, kelp_cx, kelp_cz))
+        << "no chunk within 8 grew kelp";
+
+    std::unordered_set<std::int32_t> kelp_states{ kelp_plant };
+    for (int age = 20; age <= 23; ++age) {
+        kelp_states.insert(require_state("minecraft:kelp[age=" + std::to_string(age) + "]"));
+    }
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            int bottom = -1;
+            for (int y = 0; y < 64; ++y) {
+                if (kelp_states.count(scene.at(x, y, z)) != 0) {
+                    bottom = y;
+                    break;
+                }
+            }
+            if (bottom < 0) {
+                continue;
+            }
+            // The lowest kelp cell of a column sits on solid ground: not air, not water, not
+            // another kelp cell. A disk may have painted the floor gravel or sand first.
+            const std::int32_t below = scene.at(x, bottom - 1, z);
+            EXPECT_NE(below, scene.air) << "kelp bottom at " << x << "," << bottom << "," << z;
+            EXPECT_NE(below, scene.water) << "kelp bottom at " << x << "," << bottom << "," << z;
+            EXPECT_NE(below, scene.lava) << "kelp bottom at " << x << "," << bottom << "," << z;
+            EXPECT_EQ(kelp_states.count(below), 0u)
+                << "kelp bottom at " << x << "," << bottom << "," << z;
+        }
+    }
+}
+
+TEST(PatchVegetationTest, LushCavePatchSkipsBedrockFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int lush_caves = decoration.decoration.biome_id("minecraft:lush_caves");
+    ASSERT_GE(lush_caves, 0);
+    // Bedrock is in none of the stone, ore or patch replacement tags.
+    const std::int32_t bedrock = require_state("minecraft:bedrock");
+    Scene scene(false, 10, lush_caves, -1, bedrock);
+    const std::vector<std::int32_t> before = scene.blocks;
+    decorate(decoration, scene, lush_caves);
+    EXPECT_EQ(scene.blocks, before);
+}
+
+TEST(PatchVegetationTest, PaleMossPatchSkipsBedrockFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int pale_garden = decoration.decoration.biome_id("minecraft:pale_garden");
+    ASSERT_GE(pale_garden, 0);
+    const std::int32_t bedrock = require_state("minecraft:bedrock");
+    Scene scene(false, 10, pale_garden, -1, bedrock);
+    const std::vector<std::int32_t> before = scene.blocks;
+    decorate(decoration, scene, pale_garden);
+    EXPECT_EQ(scene.blocks, before);
+}
+
+TEST(PatchVegetationTest, CaveVinesHangInContiguousChains) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int lush_caves = decoration.decoration.biome_id("minecraft:lush_caves");
+    ASSERT_GE(lush_caves, 0);
+    Scene scene(true, 15, lush_caves);
+    decorate(decoration, scene, lush_caves);
+
+    const std::int32_t moss_block = require_state("minecraft:moss_block");
+    std::unordered_set<std::int32_t> bodies;
+    bodies.insert(require_state("minecraft:cave_vines_plant"));
+    bodies.insert(require_state("minecraft:cave_vines_plant[berries=true]"));
+    bodies.insert(require_state("minecraft:cave_vines_plant[berries=false]"));
+    std::unordered_set<std::int32_t> heads;
+    for (int age = 23; age <= 25; ++age) {
+        for (const char* berries : { "true", "false" }) {
+            const std::string key = std::string("minecraft:cave_vines[age=") +
+                std::to_string(age) + ",berries=" + berries + "]";
+            heads.insert(require_state(key));
+        }
+    }
+    std::size_t body_count = 0;
+    std::size_t head_count = 0;
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            for (int y = 0; y < 15; ++y) {
+                const std::int32_t state = scene.at(x, y, z);
+                // Every cell of a vine chain touches the moss ceiling above it through more
+                // vine cells: a body or head never starts in mid air.
+                if (bodies.count(state) != 0) {
+                    ++body_count;
+                    const std::int32_t above = scene.at(x, y + 1, z);
+                    EXPECT_TRUE(above == moss_block || bodies.count(above) != 0)
+                        << "body at " << x << "," << y << "," << z;
+                }
+                if (heads.count(state) != 0) {
+                    ++head_count;
+                    const std::int32_t above = scene.at(x, y + 1, z);
+                    EXPECT_TRUE(above == moss_block || bodies.count(above) != 0)
+                        << "head at " << x << "," << y << "," << z;
+                    EXPECT_EQ(scene.at(x, y - 1, z), scene.air)
+                        << "head at " << x << "," << y << "," << z;
+                }
+            }
+        }
+    }
+    // The pinned counts tie the vine heights, the body weights and the head age range to
+    // the patch feature stream.
+    EXPECT_EQ(body_count, 99u);
+    EXPECT_EQ(head_count, 5u);
+}
+
+TEST(PatchVegetationTest, ClayPoolWaterIsEnclosedByClay) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int lush_caves = decoration.decoration.biome_id("minecraft:lush_caves");
+    ASSERT_GE(lush_caves, 0);
+    Scene scene(false, 10, lush_caves);
+    decorate(decoration, scene, lush_caves);
+
+    const std::int32_t clay = require_state("minecraft:clay");
+    std::size_t water_cells = 0;
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            for (int y = 0; y < 20; ++y) {
+                if (scene.at(x, y, z) != scene.water) {
+                    continue;
+                }
+                ++water_cells;
+                // The pool only floods surface cells whose floor and four sides are sturdy,
+                // so every water cell sits directly on clay and touches no air.
+                EXPECT_EQ(scene.at(x, y - 1, z), clay) << "water at " << x << "," << y << "," << z;
+                EXPECT_NE(scene.at(x + 1, y, z), scene.air) << x << "," << y << "," << z;
+                EXPECT_NE(scene.at(x - 1, y, z), scene.air) << x << "," << y << "," << z;
+                EXPECT_NE(scene.at(x, y, z + 1), scene.air) << x << "," << y << "," << z;
+                EXPECT_NE(scene.at(x, y, z - 1), scene.air) << x << "," << y << "," << z;
+            }
+        }
+    }
+    EXPECT_GT(water_cells, 0u);
+}
