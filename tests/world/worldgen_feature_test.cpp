@@ -5,8 +5,10 @@
 #include "world/worldgen/feature/ore_decoration.hpp"
 #include "world/worldgen/structures/template.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -107,20 +109,35 @@ namespace {
         std::int32_t stone = 0;
         std::int32_t water = 0;
         std::int32_t lava = 0;
+        std::int32_t floor_state = 0;
         bool ceiling = false;
         int surface_y = 10;
+        int water_level = -1;
 
-        Scene(bool ceiling_scene, int surface, int)
+        // water_level floods the air above the surface up to that height, the way an ocean
+        // floor sits under the sea; floor_block swaps the terrain material (dirt for the
+        // disks that only replace dirt and grass).
+        Scene(bool ceiling_scene, int surface, int, int water_top = -1,
+            std::int32_t floor_block = 0)
             : blocks(static_cast<std::size_t>(height) * 256, 0), ceiling(ceiling_scene),
-              surface_y(surface) {
+              surface_y(surface), water_level(water_top) {
             air = block_id("minecraft:air").value_or(0);
             stone = block_id("minecraft:stone").value_or(1);
             water = block_id("minecraft:water").value_or(2);
             lava = block_id("minecraft:lava").value_or(3);
+            floor_state = floor_block != 0 ? floor_block : stone;
             for (std::size_t i = 0; i < blocks.size(); ++i) {
                 const int y = min_y + static_cast<int>(i / 256);
                 const bool solid = ceiling ? y >= surface_y : y <= surface_y;
-                blocks[i] = solid ? stone : air;
+                if (solid) {
+                    blocks[i] = floor_state;
+                }
+                else if (!ceiling && y > surface_y && y <= water_level) {
+                    blocks[i] = water;
+                }
+                else {
+                    blocks[i] = air;
+                }
             }
         }
 
@@ -136,10 +153,10 @@ namespace {
             return blocks[offset(x, y, z)];
         }
 
-        worldgen::DecorationView view(int biome) const {
+        worldgen::DecorationView view(int biome, int cx = 0, int cz = 0) const {
             worldgen::DecorationView view;
-            view.cx = 0;
-            view.cz = 0;
+            view.cx = cx;
+            view.cz = cz;
             view.min_y = min_y;
             view.world_top = world_top;
             view.sea_level = 63;
@@ -147,14 +164,20 @@ namespace {
             view.air = air;
             view.water = water;
             view.lava = lava;
-            view.solid = stone;
+            view.solid = floor_state;
             view.biome_at = [biome](std::int32_t, int, std::int32_t) { return biome; };
             view.terrain_at = [this](std::int32_t, int y, std::int32_t) {
                 if (y < min_y || y >= world_top) {
                     return -1;
                 }
                 const bool solid = ceiling ? y >= surface_y : y <= surface_y;
-                return solid ? stone : air;
+                if (solid) {
+                    return floor_state;
+                }
+                if (!ceiling && y > surface_y && y <= water_level) {
+                    return water;
+                }
+                return air;
             };
             view.column_top = [this](std::int32_t, std::int32_t) {
                 return ceiling ? world_top - 1 : surface_y;
@@ -431,4 +454,219 @@ TEST(PatchVegetationTest, ClayPoolFloodsItsEnclosedColumns) {
     const std::int32_t clay = require_state("minecraft:clay");
     EXPECT_GT(count_state(scene, clay), 0u);
     EXPECT_GT(count_state(scene, scene.water), 0u);
+}
+
+TEST(OreDecorationTest, StoneCarriesTheOverworldOreVeins) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    // The surface sits at 300 so every overworld ore band, up to the coal and iron veins
+    // that climb past the sea, still finds stone to replace.
+    Scene scene(false, 300, plains);
+    decorate(decoration, scene, plains);
+
+    const std::int32_t coal = require_state("minecraft:coal_ore");
+    const std::int32_t iron = require_state("minecraft:iron_ore");
+    const std::int32_t diamond = require_state("minecraft:diamond_ore");
+    const std::int32_t redstone = require_state("minecraft:redstone_ore");
+    const std::int32_t lapis = require_state("minecraft:lapis_ore");
+    const std::int32_t copper = require_state("minecraft:copper_ore");
+    const std::int32_t gold = require_state("minecraft:gold_ore");
+    const std::size_t coal_n = count_state(scene, coal);
+    const std::size_t iron_n = count_state(scene, iron);
+    const std::size_t diamond_n = count_state(scene, diamond);
+    const std::size_t redstone_n = count_state(scene, redstone);
+    const std::size_t lapis_n = count_state(scene, lapis);
+    const std::size_t copper_n = count_state(scene, copper);
+    const std::size_t gold_n = count_state(scene, gold);
+    EXPECT_GT(coal_n, 0u);
+    EXPECT_GT(iron_n, 0u);
+    EXPECT_GT(diamond_n, 0u);
+    EXPECT_GT(redstone_n, 0u);
+    EXPECT_GT(lapis_n, 0u);
+    EXPECT_GT(copper_n, 0u);
+    EXPECT_GT(gold_n, 0u);
+    // Every ore block replaced stone: nothing was written into the air above the surface.
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            for (int y = 301; y < Scene::world_top; ++y) {
+                const std::int32_t state = scene.at(x, y, z);
+                EXPECT_NE(state, coal);
+                EXPECT_NE(state, iron);
+                EXPECT_NE(state, diamond);
+                EXPECT_NE(state, redstone);
+                EXPECT_NE(state, lapis);
+                EXPECT_NE(state, copper);
+                EXPECT_NE(state, gold);
+            }
+        }
+    }
+    // The exact counts pin the vein walks and the air-exposure discards to the feature
+    // stream, the same way the patch counts do.
+    EXPECT_EQ(coal_n, 1012u);
+    EXPECT_EQ(iron_n, 628u);
+    EXPECT_EQ(diamond_n, 40u);
+    EXPECT_EQ(redstone_n, 39u);
+    EXPECT_EQ(lapis_n, 28u);
+    EXPECT_EQ(copper_n, 141u);
+    EXPECT_EQ(gold_n, 43u);
+
+    Decoration replay = make_decoration(12345);
+    Scene again(false, 300, plains);
+    decorate(replay, again, plains);
+    EXPECT_EQ(again.blocks, scene.blocks);
+}
+
+TEST(WaterFeatureTest, KelpColumnsRiseThroughTheWater) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    // Kelp density comes from a fixed-seed noise field, so chunk (0,0) rolls zero
+    // candidates; walk the nearby chunks until one grows kelp.
+    const std::int32_t kelp_plant = require_state("minecraft:kelp_plant");
+    Scene scene(false, 30, ocean, 63);
+    int kelp_cx = 0;
+    int kelp_cz = 0;
+    bool grew = false;
+    for (int radius = 0; radius <= 8 && !grew; ++radius) {
+        for (int dz = -radius; dz <= radius && !grew; ++dz) {
+            for (int dx = -radius; dx <= radius && !grew; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial(false, 30, ocean, 63);
+                const worldgen::DecorationView view = trial.view(ocean, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (count_state(trial, kelp_plant) > 0) {
+                    scene.blocks = std::move(trial.blocks);
+                    kelp_cx = dx;
+                    kelp_cz = dz;
+                    grew = true;
+                }
+            }
+        }
+    }
+    ASSERT_TRUE(grew) << "no chunk within 8 grew kelp";
+    std::unordered_set<std::int32_t> kelp_tips;
+    for (int age = 20; age <= 23; ++age) {
+        kelp_tips.insert(require_state("minecraft:kelp[age=" + std::to_string(age) + "]"));
+    }
+    const std::size_t plants = count_state(scene, kelp_plant);
+    std::size_t tips = 0;
+    for (const std::int32_t tip : kelp_tips) {
+        tips += count_state(scene, tip);
+    }
+    EXPECT_GT(plants, 0u);
+    EXPECT_GT(tips, 0u);
+
+    // A kelp column starts on the ocean floor and grows up while its cells stay under
+    // water; the cell above the column top is always water the placement scan approved.
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            int top = -1;
+            for (int y = 31; y <= 63; ++y) {
+                const std::int32_t state = scene.at(x, y, z);
+                if (state == kelp_plant || kelp_tips.count(state) != 0) {
+                    if (top >= 0) {
+                        // Contiguous: a gap means the column was trimmed mid-write.
+                        EXPECT_EQ(y, top + 1) << "kelp gap at " << x << "," << y << "," << z;
+                    }
+                    top = y;
+                }
+            }
+            if (top >= 0) {
+                EXPECT_EQ(scene.at(x, top + 1, z), scene.water)
+                    << "kelp top at " << x << "," << top << "," << z;
+            }
+        }
+    }
+
+    Decoration replay = make_decoration(12345);
+    Scene again(false, 30, ocean, 63);
+    const worldgen::DecorationView view = again.view(ocean, kelp_cx, kelp_cz);
+    replay.decoration.decorate(view, replay.overlay);
+    EXPECT_EQ(again.blocks, scene.blocks);
+}
+
+TEST(WaterFeatureTest, SeagrassVariantsStayUnderwater) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    Scene scene(false, 30, ocean, 63);
+    decorate(decoration, scene, ocean);
+
+    const std::int32_t short_grass = require_state("minecraft:seagrass");
+    const std::int32_t tall_lower = require_state("minecraft:tall_seagrass[half=lower]");
+    const std::int32_t tall_upper = require_state("minecraft:tall_seagrass[half=upper]");
+    const std::size_t short_n = count_state(scene, short_grass);
+    const std::size_t lower_n = count_state(scene, tall_lower);
+    const std::size_t upper_n = count_state(scene, tall_upper);
+    EXPECT_GT(short_n + lower_n, 0u);
+    EXPECT_EQ(lower_n, upper_n) << "every tall seagrass lower half has its upper half";
+
+    // The heightmap puts every seagrass on the ocean floor, one block into the water. The
+    // ore pass may have replaced the surface block with gravel or dirt first, so the
+    // support check is "solid ground", not one specific block; each upper half sits on
+    // its lower half.
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            for (int y = 30; y < 40; ++y) {
+                const std::int32_t state = scene.at(x, y, z);
+                if (state == short_grass || state == tall_lower) {
+                    const std::int32_t below = scene.at(x, y - 1, z);
+                    EXPECT_NE(below, scene.air) << "seagrass at " << x << "," << y << "," << z;
+                    EXPECT_NE(below, scene.water);
+                    EXPECT_NE(below, scene.lava);
+                }
+                if (state == tall_lower) {
+                    EXPECT_EQ(scene.at(x, y + 1, z), tall_upper)
+                        << "lower half at " << x << "," << y << "," << z;
+                }
+                if (state == tall_upper) {
+                    EXPECT_EQ(scene.at(x, y - 1, z), tall_lower)
+                        << "upper half at " << x << "," << y << "," << z;
+                }
+            }
+        }
+    }
+}
+
+TEST(WaterFeatureTest, DisksPaintTheOceanFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int ocean = decoration.decoration.biome_id("minecraft:ocean");
+    ASSERT_GE(ocean, 0);
+    // The ocean floor is dirt here: the gravel, sand and clay disks all replace it.
+    const std::int32_t dirt = require_state("minecraft:dirt");
+    Scene scene(false, 30, ocean, 63, dirt);
+    decorate(decoration, scene, ocean);
+
+    const std::int32_t clay = require_state("minecraft:clay");
+    const std::int32_t gravel = require_state("minecraft:gravel");
+    const std::int32_t sand = require_state("minecraft:sand");
+    const std::int32_t sandstone = require_state("minecraft:sandstone");
+    const std::size_t clay_n = count_state(scene, clay);
+    const std::size_t gravel_n = count_state(scene, gravel);
+    const std::size_t sand_n = count_state(scene, sand) + count_state(scene, sandstone);
+    EXPECT_GT(clay_n, 0u);
+    EXPECT_GT(gravel_n, 0u);
+    EXPECT_GT(sand_n, 0u);
+
+    // A disk only rewrites cells that matched its target, and the only dirt sits under the
+    // water line, so every painted cell stays at or below the floor and water stands above
+    // the whole patch.
+    for (int x = 0; x < 16; ++x) {
+        for (int z = 0; z < 16; ++z) {
+            for (int y = 31; y <= 34; ++y) {
+                const std::int32_t state = scene.at(x, y, z);
+                EXPECT_NE(state, clay);
+                EXPECT_NE(state, gravel);
+                EXPECT_NE(state, sand);
+                EXPECT_NE(state, sandstone);
+            }
+        }
+    }
 }
