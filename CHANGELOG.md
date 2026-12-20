@@ -77,6 +77,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The worldgen feature tests grow from 41 to 67 cases. New cases cover the template path
+  helper, empty and partial property lists in the state resolver, unknown biomes and
+  unloaded or null-chunk decorations, replay at a fixed chunk offset, emerald veins in
+  meadow with their deepslate variant, soul sand veins in the soul sand valley, the
+  packed ice disk of the ice spikes and its snow filter, the mangrove grass disk on dry
+  mud and under water, mud left alone outside the mangrove, warm and frozen ocean plant
+  gating, deep cold and deep lukewarm ocean kelp with seagrass, no kelp in shallow water,
+  floor and ceiling patch separation in lush caves, pale garden hanging no lush plants,
+  and clay spreading below the lush cave floor.
 - The worldgen feature tests grow from 22 to 41 cases. New cases cover the template state
   resolver (default state, property order, unknown block, fallback on a mismatched
   property list), the `HashSet` order on empty, single and large position sets, ore target

@@ -514,7 +514,12 @@ Ordered roughly by risk-of-silent-divergence:
   block, fallback), the `HashSet` order boundary sizes, ore target tags, stone blob ores,
   the lush cave clay ore, seed sensitivity, dry ocean floors, the disk sandstone rule,
   short-only seagrass in shallow water, kelp roots, bedrock floors, cave vine counts and
-  the clay pool water enclosure.
+  the clay pool water enclosure. The latest batch adds the template path helper, empty
+  and partial property lists, unknown biomes, unloaded and null decorations, chunk-offset
+  replay, meadow emerald veins on stone and deepslate, soul sand valley veins, the ice
+  spikes packed ice disk, the mangrove grass disk on dry and flooded mud, mud outside the
+  mangrove, warm and frozen ocean plant gating, deep ocean kelp, shallow-water kelp
+  rejection, lush floor and ceiling separation, pale garden plants and clay depth.
 - The feature pass walks the 3x3 chunk origins around the chunk being generated and
   writes only into the current chunk, the same reach the game's feature write radius
   gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after
