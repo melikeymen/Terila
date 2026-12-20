@@ -554,6 +554,7 @@ namespace terila::world::worldgen {
             int total_weight = 0;
             std::vector<PatchColumnChoice> choices;
             bool randomize = false;
+            std::string randomize_property;
             int value_min = 0;
             int value_max = 0;
             bool value_uniform = false;
@@ -1270,6 +1271,7 @@ namespace terila::world::worldgen {
                         return false;
                     }
                     layer.randomize = true;
+                    layer.randomize_property = property;
                     layer.value_min = values.min;
                     layer.value_max = values.max;
                     layer.value_uniform = values.kind == Modifier::IntProvider::Kind::Uniform;
@@ -1314,13 +1316,13 @@ namespace terila::world::worldgen {
                         const std::string value = std::to_string(layer.value_min + offset);
                         bool replaced = false;
                         for (auto& entry : props) {
-                            if (entry.first == "age") {
+                            if (entry.first == layer.randomize_property) {
                                 entry.second = value;
                                 replaced = true;
                             }
                         }
                         if (!replaced) {
-                            props.emplace_back("age", value);
+                            props.emplace_back(layer.randomize_property, value);
                         }
                         const std::int32_t id = resolve_state(spec.block, props);
                         if (id > 0) {
