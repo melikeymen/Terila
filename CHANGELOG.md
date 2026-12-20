@@ -7,6 +7,21 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Lush cave moss patches now grow the vegetation named by their `vegetation_feature`.
+  The weighted `moss_vegetation` list is read from the 26.4 data for short grass, tall
+  grass, ferns, moss carpet and azaleas; each plant is placed with its survival support
+  tag and double plants write both halves. Patch surface columns are visited in the
+  game's `HashSet` order, so the per-column chance rolls match the game's stream. The
+  nine chunk parity sample went from 16171 to 16159 mismatched blocks; the remaining
+  difference comes from patch ground positions that already differ where the cave floor
+  terrain differs.
+- Moss carpet now uses the carpet survival rule: any block below that is not air keeps
+  it in place, water and lava included. Patch columns also draw their state even when a
+  cell falls outside the feature write zone, keeping the feature stream in step.
+- Block state lookups by string_view now compile with the GCC standard library too. The
+  transparent block state hash carries the `is_transparent` marker the library checks, and
+  `template_state_id` accepts any default-state table instead of one fixed map type. The
+  command parser pointer and the worldgen tools use the same `BlockStateIds` type.
 - The decoration pass now keeps the writes of every origin in its 3x3 ring, including the
   cells of neighbouring chunks, and lets later origins read them back. The write guard is
   now the game's write zone check around the origin chunk instead of the target chunk.
@@ -62,6 +77,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Lush cave ceiling patches now hang `cave_vines_in_moss` block columns. The patch
+  vegetation parser reads `block_column` features with weighted height lists and the
+  `block_state_provider` registry dump, rolls a weighted body state or a randomized head
+  state with its age property, tests the air placement predicate, and cuts the body
+  layer before shortening the head when the column hits the floor. Pale garden patches
+  now grow `pale_moss_vegetation`: pale moss carpet is placed with its bottom and the wall
+  sides its solid neighbours support, plus short and tall grass. A new `worldgen_tests`
+  target decorates synthetic floor, ceiling, pale garden and clay pool chunks with the
+  real 26.4 data and checks plant support, tall plant halves, wall masks, cave vine age
+  and height states, waterlogged flooding, the `HashSet` surface order, and a pinned
+  decoration replay.
 - Redstone torches burn out. Eight power flips inside sixty ticks send the torch dark for
   the game's longer wait of a hundred and sixty ticks; a signal released during that wait
   no longer relights it, and when the wait ends the torch lights again as soon as the

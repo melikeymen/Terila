@@ -45,9 +45,10 @@ namespace terila::world::worldgen {
     // "minecraft:stone_brick_stairs[facing=east,half=bottom]" -> the number the world stores
     // for that state. A state the registry does not carry falls back to the block's default
     // state and, when even that is missing, to air.
+    template <typename Defaults>
     inline std::int32_t template_state_id(std::string_view text,
         const std::unordered_map<std::string, std::vector<data::BlockStateInfo>>& block_states,
-        const data::RegistryData::BlockStateIds& defaults) {
+        const Defaults& defaults) {
         const std::size_t bracket = text.find('[');
         const std::string_view name =
             bracket == std::string_view::npos ? text : text.substr(0, bracket);

@@ -58,13 +58,14 @@ namespace terila::data {
         std::vector<std::uint8_t> advancement_payload;
         std::vector<std::uint8_t> command_tree_payload;
 
-        // Transparent hash/equality so lookups take a string_view without a temporary
-        // std::string allocation. std::hash<std::string_view> is not reliably transparent
-        // across standard libraries, so the map carries its own.
+        // Transparent hash and equality so lookups take a string_view without a temporary
+        // std::string allocation. The nested marker is what the standard library checks
+        // before it enables a heterogeneous find.
         struct BlockStateHash {
             using is_transparent = void;
-            std::size_t operator()(std::string_view value) const noexcept {
-                return std::hash<std::string_view>{}(value);
+
+            std::size_t operator()(std::string_view text) const noexcept {
+                return std::hash<std::string_view>{}(text);
             }
         };
         using BlockStateIds = std::unordered_map<std::string, std::int32_t,

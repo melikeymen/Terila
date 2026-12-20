@@ -491,6 +491,21 @@ Ordered roughly by risk-of-silent-divergence:
   and run in the ore decoration pass. Moss and clay ground replacement, the
   `environment_scan` change, and enclosed-cell flooding match the game on the chunk
   interior.
+- Moss patches grow the vegetation of their `vegetation_feature` too. The weighted
+  `moss_vegetation` list is read for short grass, tall grass, ferns, moss carpet and
+  azaleas, each plant is tested against its support tag, and tall plants write both
+  halves. The patch surface is walked in the game's `HashSet` iteration order so the
+  chance rolls land on the same ground columns.
+- Ceiling patches hang `cave_vine_in_moss` block columns: layer heights come from the
+  weighted distribution, states from the weighted body provider and the randomized head
+  provider with its age property, the air allowed-placement predicate cuts the column,
+  and the state is drawn for every cell so the stream stays in step. Pale moss patches
+  grow `pale_moss_vegetation`; pale moss carpet takes the `bottom=true` state with the
+  wall side of every solid horizontal neighbour.
+- `worldgen_tests` decorates synthetic chunks with the real feature data: a moss floor,
+  a moss ceiling, a pale garden floor and a clay pool. The cases check plant support,
+  paired tall halves, carpet wall masks, cave vine age and body states, flooding, the
+  Java `HashSet` bucket order, and pinned per-seed counts.
 - The feature pass walks the 3x3 chunk origins around the chunk being generated and
   writes only into the current chunk, the same reach the game's feature write radius
   gives. Terrain outside the chunk is read from a 16-slot per-thread cache built after
