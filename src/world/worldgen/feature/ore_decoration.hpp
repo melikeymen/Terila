@@ -214,6 +214,9 @@ namespace terila::world::worldgen {
             biome_doc_ = read_json("worldgen/biomes.json");
             tag_doc_ = read_json("tags/blocks.json");
             parameter_doc_ = read_json("worldgen/biome_parameters.json");
+            provider_doc_ = read_json(
+                "registries/dump/minecraft/worldgen/block_state_provider.json");
+            load_providers();
             if (!index(configured_doc_, "features", configured_) ||
                 !index(placed_doc_, "placed", placed_) ||
                 !index(biome_doc_, "biomes", biomes_)) {
@@ -522,11 +525,52 @@ namespace terila::world::worldgen {
             bool double_height = false;
             std::int32_t state = -1;
             std::int32_t upper = -1;
+            std::array<std::int32_t, 16> wall_states{};
+        };
+
+        // One weighted choice of a column layer state provider: the state it puts down and
+        // the resolved variants a randomized provider can stamp the named property onto.
+        struct PatchColumnChoice {
+            int weight = 0;
+            std::int32_t base = -1;
+            std::vector<std::int32_t> variants;
+        };
+
+        // One layer of a patch column: how tall it grows and the states it puts down. A
+        // weighted height picks one distribution first, and a randomized provider rolls one
+        // base state before it draws the named property value.
+        struct PatchColumnLayer {
+            struct HeightChoice {
+                int weight = 0;
+                int min = 0;
+                int max = 0;
+                bool uniform = false;
+            };
+
+            bool weighted_height = false;
+            int total_height_weight = 0;
+            std::vector<HeightChoice> heights;
+            bool weighted_state = false;
+            int total_weight = 0;
+            std::vector<PatchColumnChoice> choices;
+            bool randomize = false;
+            int value_min = 0;
+            int value_max = 0;
+            bool value_uniform = false;
+        };
+
+        struct PatchColumn {
+            int direction = -1;
+            bool prioritize_tip = false;
+            BlockPredicate allowed;
+            std::vector<PatchColumnLayer> layers;
         };
 
         struct PatchVegetation {
+            bool column_mode = false;
             std::vector<PatchPlant> choices;
             int total_weight = 0;
+            PatchColumn column;
         };
 
         struct PatchBody {
@@ -652,6 +696,20 @@ namespace terila::world::worldgen {
         // The tags a vein tests its host against, resolved to the state ids this checkout
         // stores. A tag value names a block and the resolver hands back its default state,
         // which is what the generator paints for that block.
+        void load_providers() {
+            const Json registries = provider_doc_["registries"];
+            if (!registries.is_object() || !registries.contains("entries") ||
+                !registries["entries"].is_array()) {
+                return;
+            }
+            for (const auto& entry : registries["entries"]) {
+                const std::string id = entry.value("id", std::string());
+                if (!id.empty() && entry.contains("data")) {
+                    providers_[id] = entry["data"];
+                }
+            }
+        }
+
         void load_tags() {
             if (!tag_doc_.contains("data") || !tag_doc_["data"].is_array()) {
                 return;
@@ -1071,9 +1129,243 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        static bool parse_column_height(const Json& value, PatchColumnLayer& layer) {
+            if (value.is_number()) {
+                PatchColumnLayer::HeightChoice choice;
+                choice.min = choice.max = static_cast<int>(value.get<double>());
+                layer.heights.push_back(choice);
+                return true;
+            }
+            if (!value.is_object()) {
+                return false;
+            }
+            const std::string type = value.value("type", std::string());
+            if (type == "minecraft:constant") {
+                PatchColumnLayer::HeightChoice choice;
+                choice.min = choice.max = value.value("value", 0);
+                if (choice.min < 0) {
+                    return false;
+                }
+                layer.heights.push_back(choice);
+                return true;
+            }
+            if (type == "minecraft:uniform") {
+                PatchColumnLayer::HeightChoice choice;
+                choice.uniform = true;
+                choice.min = value.value("min_inclusive", 0);
+                choice.max = value.value("max_inclusive", 0);
+                if (choice.min < 0 || choice.max < choice.min) {
+                    return false;
+                }
+                layer.heights.push_back(choice);
+                return true;
+            }
+            if (type == "minecraft:weighted_list") {
+                const Json& distribution = value.value("distribution", Json());
+                if (!distribution.is_array() || distribution.size() == 0) {
+                    return false;
+                }
+                layer.weighted_height = true;
+                for (const auto& entry : distribution) {
+                    if (!entry.is_object()) {
+                        return false;
+                    }
+                    const int weight = entry.value("weight", 1);
+                    if (weight <= 0) {
+                        return false;
+                    }
+                    PatchColumnLayer scratch;
+                    if (!parse_column_height(entry.value("data", Json()), scratch) ||
+                        scratch.heights.size() != 1 || scratch.weighted_height) {
+                        return false;
+                    }
+                    PatchColumnLayer::HeightChoice choice = scratch.heights.front();
+                    choice.weight = weight;
+                    layer.total_height_weight += weight;
+                    layer.heights.push_back(choice);
+                }
+                return layer.total_height_weight > 0;
+            }
+            return false;
+        }
+
+        bool parse_column_source(const Json& source, std::vector<std::pair<int, StateSpec>>& raw,
+            int depth = 0) const {
+            if (depth > 6) {
+                return false;
+            }
+            if (source.is_string()) {
+                const std::string name = source.get<std::string>();
+                if (const auto known = providers_.find(name); known != providers_.end()) {
+                    return parse_column_source(known->second, raw, depth + 1);
+                }
+                StateSpec spec;
+                if (!parse_state_spec(source, spec)) {
+                    return false;
+                }
+                raw.emplace_back(0, std::move(spec));
+                return true;
+            }
+            if (!source.is_object()) {
+                return false;
+            }
+            const std::string type = source.value("type", std::string());
+            if (type == "minecraft:weighted" || type == "minecraft:weighted_state_provider") {
+                const Json& entries = source.value("entries", Json());
+                if (!entries.is_array() || entries.size() == 0) {
+                    return false;
+                }
+                for (const auto& entry : entries) {
+                    if (!entry.is_object()) {
+                        return false;
+                    }
+                    const int weight = entry.value("weight", 1);
+                    if (weight <= 0) {
+                        return false;
+                    }
+                    const Json& data = entry.value("data", Json());
+                    if (data.is_string()) {
+                        if (!parse_column_source(data, raw, depth + 1)) {
+                            return false;
+                        }
+                        raw.back().first = weight;
+                    }
+                    else {
+                        StateSpec spec;
+                        if (!parse_state_spec(data, spec)) {
+                            return false;
+                        }
+                        raw.emplace_back(weight, std::move(spec));
+                    }
+                }
+                return !raw.empty();
+            }
+            StateSpec spec;
+            if (!parse_state_spec(source, spec)) {
+                return false;
+            }
+            raw.emplace_back(0, std::move(spec));
+            return true;
+        }
+
+        bool parse_column_state(const Json& provider, PatchColumnLayer& layer) const {
+            Json source = provider;
+            for (int hop = 0; hop < 6 && source.is_string(); ++hop) {
+                const auto known = providers_.find(source.get<std::string>());
+                if (known == providers_.end()) {
+                    break;
+                }
+                source = known->second;
+            }
+            if (source.is_object()) {
+                const std::string type = source.value("type", std::string());
+                if (type == "minecraft:randomized_int" ||
+                    type == "minecraft:randomized_int_state_provider") {
+                    const std::string property = source.value("property", std::string());
+                    if (property.empty()) {
+                        return false;
+                    }
+                    Modifier::IntProvider values;
+                    if (!parse_int_provider(source.value("values", Json()), values)) {
+                        return false;
+                    }
+                    layer.randomize = true;
+                    layer.value_min = values.min;
+                    layer.value_max = values.max;
+                    layer.value_uniform = values.kind == Modifier::IntProvider::Kind::Uniform;
+                    source = source.value("source", Json());
+                }
+            }
+            std::vector<std::pair<int, StateSpec>> raw;
+            if (!parse_column_source(source, raw)) {
+                return false;
+            }
+            if (raw.empty()) {
+                return false;
+            }
+            const bool weighted = raw.size() != 1 || raw.front().first != 0;
+            if (weighted) {
+                layer.weighted_state = true;
+                for (const auto& entry : raw) {
+                    if (entry.first <= 0) {
+                        return false;
+                    }
+                    layer.total_weight += entry.first;
+                }
+            }
+            else {
+                raw.front().first = 1;
+            }
+            for (const auto& [weight, spec] : raw) {
+                PatchColumnChoice choice;
+                choice.weight = weight;
+                choice.base = resolve_state(spec.block, spec.properties);
+                if (choice.base < 0) {
+                    return false;
+                }
+                if (layer.randomize) {
+                    const int span = layer.value_max - layer.value_min;
+                    if (span < 0 || span > 64) {
+                        return false;
+                    }
+                    choice.variants.assign(static_cast<std::size_t>(span) + 1, choice.base);
+                    for (int offset = 0; offset <= span; ++offset) {
+                        auto props = spec.properties;
+                        const std::string value = std::to_string(layer.value_min + offset);
+                        bool replaced = false;
+                        for (auto& entry : props) {
+                            if (entry.first == "age") {
+                                entry.second = value;
+                                replaced = true;
+                            }
+                        }
+                        if (!replaced) {
+                            props.emplace_back("age", value);
+                        }
+                        const std::int32_t id = resolve_state(spec.block, props);
+                        if (id > 0) {
+                            choice.variants[static_cast<std::size_t>(offset)] = id;
+                        }
+                    }
+                }
+                layer.choices.push_back(std::move(choice));
+            }
+            return !layer.choices.empty();
+        }
+
+        bool parse_patch_column(const Json& config, PatchColumn& column) const {
+            const std::string direction = config.value("direction", std::string());
+            if (direction != "down" && direction != "up") {
+                return false;
+            }
+            column.direction = direction == "down" ? -1 : 1;
+            column.allowed = parse_block_predicate(config.value("allowed_placement", Json()));
+            if (column.allowed.kind == BlockPredicate::Kind::Never) {
+                return false;
+            }
+            column.prioritize_tip = config.value("prioritize_tip", false);
+            const Json& layers = config.value("layers", Json());
+            if (!layers.is_array() || layers.size() == 0) {
+                return false;
+            }
+            for (const auto& entry : layers) {
+                if (!entry.is_object()) {
+                    return false;
+                }
+                PatchColumnLayer layer;
+                if (!parse_column_height(entry.value("height", Json()), layer) ||
+                    !parse_column_state(entry.value("provider", Json()), layer)) {
+                    return false;
+                }
+                column.layers.push_back(std::move(layer));
+            }
+            return !column.layers.empty();
+        }
+
         // The vegetation a patch grows on its ground: a simple block feature with a weighted
-        // list of plants. Each plant keeps the support set its survival test reads. A feature
-        // with a block this pass does not grow leaves the patch ground-only.
+        // list of plants, or a block column feature such as the cave vines of a moss ceiling.
+        // Each plant keeps the support set its survival test reads. A feature with a block
+        // this pass does not grow leaves the patch ground-only.
         bool parse_patch_vegetation(const Json& placed, PatchBody& body) const {
             if (!placed.is_object()) {
                 return false;
@@ -1087,6 +1379,11 @@ namespace terila::world::worldgen {
                 return false;
             }
             const Json& config = found->second;
+            if (config.value("type", std::string()) == "minecraft:block_column") {
+                body.vegetation = PatchVegetation{};
+                body.vegetation.column_mode = true;
+                return parse_patch_column(config, body.vegetation.column);
+            }
             if (config.value("type", std::string()) != "minecraft:simple_block") {
                 return false;
             }
@@ -1116,6 +1413,31 @@ namespace terila::world::worldgen {
                 else if (spec.block == "minecraft:moss_carpet") {
                     plant.support = 2;
                     plant.state = resolve_state(spec.block, spec.properties);
+                }
+                else if (spec.block == "minecraft:pale_moss_carpet") {
+                    plant.support = 3;
+                    plant.state = resolve_state(spec.block, spec.properties);
+                    static const char* sides[4] = { "north", "east", "south", "west" };
+                    for (int mask = 0; mask < 16; ++mask) {
+                        auto props = spec.properties;
+                        const auto put = [&props](const std::string& key,
+                            const std::string& value) {
+                            for (auto& entry : props) {
+                                if (entry.first == key) {
+                                    entry.second = value;
+                                    return;
+                                }
+                            }
+                            props.emplace_back(key, value);
+                        };
+                        put("bottom", "true");
+                        for (int side = 0; side < 4; ++side) {
+                            put(sides[side], (mask & (1 << side)) != 0 ? "low" : "none");
+                        }
+                        const std::int32_t id = resolve_state(spec.block, props);
+                        plant.wall_states[static_cast<std::size_t>(mask)] =
+                            id > 0 ? id : plant.state;
+                    }
                 }
                 else if (spec.block == "minecraft:tall_grass" ||
                     spec.block == "minecraft:large_fern") {
@@ -2365,6 +2687,7 @@ namespace terila::world::worldgen {
         // The game keeps a patch's surface positions in a HashSet and plants in that set's
         // iteration order: bucket order of the position hash, with equal buckets keeping their
         // insertion order. Reproducing it keeps the chance rolls on the same columns.
+    public:
         static void java_hashset_order(std::vector<std::array<int, 3>>& cells) {
             std::size_t capacity = 16;
             while (cells.size() > capacity * 3 / 4) {
@@ -2383,15 +2706,111 @@ namespace terila::world::worldgen {
                 });
         }
 
+    private:
+        static std::int32_t sample_column_height(const PatchColumnLayer& layer,
+            RandomSource& random) {
+            if (layer.heights.empty()) {
+                return 0;
+            }
+            const PatchColumnLayer::HeightChoice* chosen = &layer.heights.front();
+            if (layer.weighted_height) {
+                int roll = random.next_legacy_int(layer.total_height_weight);
+                for (const auto& choice : layer.heights) {
+                    roll -= choice.weight;
+                    if (roll < 0) {
+                        chosen = &choice;
+                        break;
+                    }
+                }
+            }
+            if (!chosen->uniform) {
+                return chosen->min;
+            }
+            return chosen->min + random.next_legacy_int(chosen->max - chosen->min + 1);
+        }
+
+        static std::int32_t sample_column_state(const PatchColumnLayer& layer,
+            RandomSource& random) {
+            if (layer.choices.empty()) {
+                return -1;
+            }
+            const PatchColumnChoice* chosen = &layer.choices.front();
+            if (layer.weighted_state) {
+                int roll = random.next_legacy_int(layer.total_weight);
+                for (const PatchColumnChoice& choice : layer.choices) {
+                    roll -= choice.weight;
+                    if (roll < 0) {
+                        chosen = &choice;
+                        break;
+                    }
+                }
+            }
+            std::int32_t state = chosen->base;
+            if (layer.randomize) {
+                int value = layer.value_min;
+                if (layer.value_uniform) {
+                    value = layer.value_min +
+                        random.next_legacy_int(layer.value_max - layer.value_min + 1);
+                }
+                const std::size_t at = static_cast<std::size_t>(value - layer.value_min);
+                if (value >= layer.value_min && at < chosen->variants.size() &&
+                    chosen->variants[at] > 0) {
+                    state = chosen->variants[at];
+                }
+            }
+            return state;
+        }
+
+        // A patch column grows the block column feature from the column origin: sample every
+        // layer height, cut the layers where the allowed placement test fails, then write the
+        // layers in order, drawing each cell's state even when the cell is outside the write
+        // zone so the feature stream stays in step with the game.
+        void patch_column(Pass& pass, const PatchColumn& column, RandomSource& random, int x,
+            int y, int z) const {
+            std::vector<int> heights(column.layers.size(), 0);
+            int total = 0;
+            for (std::size_t i = 0; i < column.layers.size(); ++i) {
+                heights[i] = sample_column_height(column.layers[i], random);
+                total += heights[i];
+            }
+            if (total == 0) {
+                return;
+            }
+            for (int step = 0; step < total; ++step) {
+                if (!column.allowed.matches(pass, x, y + column.direction * (step + 1), z)) {
+                    int remove = total - step;
+                    for (std::size_t layer = 0; layer < heights.size() && remove > 0;
+                        ++layer) {
+                        const std::size_t at = column.prioritize_tip
+                            ? layer : heights.size() - 1 - layer;
+                        const int take = std::min(heights[at], remove);
+                        heights[at] -= take;
+                        remove -= take;
+                    }
+                    break;
+                }
+            }
+            int place_y = y;
+            for (std::size_t i = 0; i < column.layers.size(); ++i) {
+                const PatchColumnLayer& layer = column.layers[i];
+                for (int k = 0; k < heights[i]; ++k) {
+                    const std::int32_t state = sample_column_state(layer, random);
+                    if (state >= 0 && writable(pass, x, place_y, z)) {
+                        write(pass, x, place_y, z, state);
+                    }
+                    place_y += column.direction;
+                }
+            }
+        }
+
         bool patch_plant_survives(const Pass& pass, const PatchPlant& plant, int x, int y,
             int z) const {
             const std::int32_t below = current(pass, x, y - 1, z);
             if (below < 0) {
                 return false;
             }
-            if (plant.support == 2) {
-                return below != pass.view->air && below != pass.view->water &&
-                    below != pass.view->lava;
+            if (plant.support == 2 || plant.support == 3) {
+                return below != pass.view->air;
             }
             const auto tag = tags_.find(plant.support == 1 ? "minecraft:supports_azalea"
                                                            : "minecraft:supports_vegetation");
@@ -2400,12 +2819,20 @@ namespace terila::world::worldgen {
 
         void patch_vegetation(Pass& pass, const PatchBody& body, RandomSource& random,
             const std::vector<std::array<int, 3>>& surface) const {
-            if (body.vegetation_chance <= 0.0f || body.vegetation.choices.empty()) {
+            if (body.vegetation_chance <= 0.0f) {
+                return;
+            }
+            if (!body.vegetation.column_mode && body.vegetation.choices.empty()) {
                 return;
             }
             const int direction = body.ceiling ? -1 : 1;
             for (const auto& cell : surface) {
                 if (!(random.next_legacy_float() < body.vegetation_chance)) {
+                    continue;
+                }
+                if (body.vegetation.column_mode) {
+                    patch_column(pass, body.vegetation.column, random, cell[0],
+                        cell[1] + direction, cell[2]);
                     continue;
                 }
                 int roll = random.next_legacy_int(body.vegetation.total_weight);
@@ -2434,6 +2861,31 @@ namespace terila::world::worldgen {
                     if (writable(pass, x, y + 1, z)) {
                         write(pass, x, y + 1, z, chosen->upper);
                     }
+                }
+                else if (chosen->support == 3) {
+                    const auto sturdy = [&](int nx, int ny, int nz) {
+                        if (pass.floor_tag != nullptr) {
+                            return pass.floor_tag->find(current(pass, nx, ny, nz)) !=
+                                pass.floor_tag->end();
+                        }
+                        return patch_solid(pass, nx, ny, nz);
+                    };
+                    int mask = 0;
+                    if (sturdy(x, y, z - 1)) {
+                        mask |= 1;
+                    }
+                    if (sturdy(x + 1, y, z)) {
+                        mask |= 2;
+                    }
+                    if (sturdy(x, y, z + 1)) {
+                        mask |= 4;
+                    }
+                    if (sturdy(x - 1, y, z)) {
+                        mask |= 8;
+                    }
+                    const std::int32_t state =
+                        chosen->wall_states[static_cast<std::size_t>(mask)];
+                    write(pass, x, y, z, state > 0 ? state : chosen->state);
                 }
                 else {
                     write(pass, x, y, z, chosen->state);
@@ -2850,6 +3302,8 @@ namespace terila::world::worldgen {
         Json biome_doc_;
         Json tag_doc_;
         Json parameter_doc_;
+        Json provider_doc_;
+        std::unordered_map<std::string, Json> providers_;
         std::unordered_map<std::string, Json> configured_;
         std::unordered_map<std::string, Json> placed_;
         std::unordered_map<std::string, Json> biomes_;

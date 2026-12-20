@@ -651,6 +651,30 @@ target_include_directories(chunk_tests PRIVATE
 target_link_libraries(chunk_tests PRIVATE GTest::gtest_main simdjson::simdjson
     terila_asio OpenSSL::Crypto)
 
+# The worldgen feature suite decorates a synthetic chunk with the real 26.4 feature data:
+# patch vegetation, ceiling columns, pale moss walls and waterlogged clay pools.
+add_executable(worldgen_tests
+    "tests/world/worldgen_feature_test.cpp"
+    "src/data/input_store.cpp"
+    "src/log/logger.cpp"
+)
+if(MSVC)
+    target_compile_options(worldgen_tests PRIVATE /utf-8)
+endif()
+if(WIN32)
+    target_compile_definitions(worldgen_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(worldgen_tests PRIVATE -Wno-character-conversion)
+endif()
+target_include_directories(worldgen_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${googletest_SOURCE_DIR}/googletest/include"
+)
+target_link_libraries(worldgen_tests PRIVATE GTest::gtest_main simdjson::simdjson)
+terila_copy_runtime(worldgen_tests)
+
 # The hot loop baseline (issue #25): times the loops the vector layer is aimed at — column
 # generation, section and light packing, the settle scan, the noise sampler and the chunk
 # encode/decode path — so a kernel change can be compared with the numbers it started from.
@@ -1004,6 +1028,7 @@ add_executable(all_tests
     "tests/world/relight_test.cpp"
     "tests/world/simd_test.cpp"
     "tests/world/structure_template_test.cpp"
+    "tests/world/worldgen_feature_test.cpp"
     "tests/world/terrain_generator_test.cpp"
     "tests/world/trf_tests.cpp"
     "tests/config/runtime_config_test.cpp"
@@ -1081,7 +1106,8 @@ terila_copy_runtime(all_tests)
 
 # The suites check behaviour, not the console: one harness turns the log filter off before
 # the first case runs, so a warning a case provokes on purpose cannot bury its result.
-foreach(test_target protocol_tests nbt_tests chunk_tests plugin_tests trf_tests all_tests)
+foreach(test_target protocol_tests nbt_tests chunk_tests plugin_tests trf_tests all_tests
+        worldgen_tests)
     target_sources(${test_target} PRIVATE "tests/support/quiet_logging.cpp")
     target_link_libraries(${test_target} PRIVATE terila_simd)
 endforeach()
@@ -1090,4 +1116,5 @@ enable_testing()
 add_test(NAME protocol_tests COMMAND protocol_tests)
 add_test(NAME nbt_tests COMMAND nbt_tests)
 add_test(NAME chunk_tests    COMMAND chunk_tests)
+add_test(NAME worldgen_tests COMMAND worldgen_tests)
 add_test(NAME trf_tests      COMMAND trf_tests)
