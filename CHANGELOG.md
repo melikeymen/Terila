@@ -7,6 +7,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A jigsaw block orientation now turns both of its faces. `up_north` and `down_west`
+  keep a vertical front face, so a quarter turn moves the horizontal top face; before the
+  rotator only turned the first half and left every `up_*` and `down_*` orientation still.
+  Sign and banner rotations also turn on every quarter turn now instead of only on odd
+  quarters.
+- The decoration pass now reads the heightmap kind of each placement modifier. The
+  ocean-floor heightmaps still ignore fluids, while `MOTION_BLOCKING` and
+  `MOTION_BLOCKING_NO_LEAVES` count a water or lava surface as the top of the column.
+  Before every heightmap used the ocean-floor rule, so an ice patch placed over water on
+  the wrong height and the pale moss patch ignored flooded columns.
+
 - Lush cave moss patches now grow the vegetation named by their `vegetation_feature`.
   The weighted `moss_vegetation` list is read from the 26.4 data for short grass, tall
   grass, ferns, moss carpet and azaleas; each plant is placed with its survival support
@@ -76,6 +87,15 @@ All notable changes to Terila, newest first. Format follows
   a warning instead of being placed everywhere.
 
 ### Added
+
+- The worldgen feature tests grow from 67 to 84 cases. New cases cover the template
+  rotator for stairs facing and corner shape, sign rotation steps, both faces of jigsaw
+  orientations, identity and unknown states, the upper limits of the ore bands, the
+  decoration overlay against the written chunk cells, the base stone blobs in deepslate,
+  the large copper veins of dripstone caves, lukewarm and deep ocean plants,
+  the cold ocean gravel disk, the clay disk water gate, ice patches under water and on
+  stone, the mangrove grass disk on a grass floor, an obsidian floor in lush caves, and
+  cave vines with both berry states.
 
 - The worldgen feature tests grow from 41 to 67 cases. New cases cover the template path
   helper, empty and partial property lists in the state resolver, unknown biomes and

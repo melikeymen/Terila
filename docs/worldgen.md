@@ -516,7 +516,7 @@ Ordered roughly by risk-of-silent-divergence:
   short-only seagrass in shallow water, kelp roots, bedrock floors, cave vine counts and
   the clay pool water enclosure. The latest batch adds the template path helper, empty
   and partial property lists, unknown biomes, unloaded and null decorations, chunk-offset
-  replay, meadow emerald veins on stone and deepslate, soul sand valley veins, the ice
+  replay, template rotator turns for stairs, signs and jigsaw orientations, meadow emerald veins on stone and deepslate, soul sand valley veins, the ice
   spikes packed ice disk, the mangrove grass disk on dry and flooded mud, mud outside the
   mangrove, warm and frozen ocean plant gating, deep ocean kelp, shallow-water kelp
   rejection, lush floor and ceiling separation, pale garden plants and clay depth.

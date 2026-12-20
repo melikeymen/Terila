@@ -149,21 +149,29 @@ namespace terila::world::worldgen {
                 return turn_direction(value, quarters);
             }
             if (key == "orientation") {
-                // "north_up": the half that names the face turns, the vertical half stays.
+                // The front and top direction of a jigsaw block both turn. In "north_up" the
+                // front turns; in "up_north" the top turns and the vertical front stays.
                 const std::size_t underscore = value.find('_');
                 if (underscore == std::string::npos) {
                     return turn_direction(value, quarters);
                 }
-                return turn_direction(value.substr(0, underscore), quarters) +
-                    value.substr(underscore);
+                std::string first = value.substr(0, underscore);
+                std::string second = value.substr(underscore + 1);
+                if (first == "up" || first == "down") {
+                    second = turn_direction(second, quarters);
+                }
+                else {
+                    first = turn_direction(first, quarters);
+                }
+                return first + "_" + second;
             }
             if (key == "axis" && (quarters % 2) == 1) {
                 if (value == "x") return "z";
                 if (value == "z") return "x";
                 return value;
             }
-            if (key == "rotation" && (quarters % 2) == 1) {
-                // Signs and banners store sixteenths of a turn.
+            if (key == "rotation") {
+                // Signs and banners store sixteenths of a turn, so every quarter adds four.
                 try {
                     return std::to_string((std::stoi(value) + 4 * quarters) % 16);
                 }
