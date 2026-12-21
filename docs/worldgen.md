@@ -599,3 +599,24 @@ Ordered roughly by risk-of-silent-divergence:
 - `minecraft:vines` needs an air anchor and looks at the neighbours in the game's
   direction order, skipping down. The first neighbour with a full face toward the anchor
   gets a vine state with only that face property set.
+
+## 14. Lava lakes, forest rocks and blue ice
+
+- `minecraft:lake` accepts only the lava fluid config. The anchor must sit four blocks
+  above the bottom; the grid origin shifts by (-8, -4, -8) and four to eight ellipsoid
+  spots are rolled into a 16 x 16 x 8 grid. The boundary ring is checked cell by cell:
+  liquid above the fourth layer or non-solid rock below it rejects the whole lake, the
+  same as a failed `can_place_feature` predicate. The spots then become lava or cave air
+  where `can_replace_with_air_or_fluid` holds, and the solid edge ring becomes the barrier
+  block where `can_replace_with_barrier` holds and either it lies below the fourth layer
+  or the coin roll succeeds.
+- `minecraft:block_blob` walks down from the anchor while the cell below is not accepted
+  by `can_place_on`. Three clumps follow, each sized by three rolls of 0 or 1 and written
+  inside its box where the distance to the centre fits the clump radius. The centre then
+  drifts by one block in x and z and down by zero or one, and the three drift rolls run in
+  that order.
+- `minecraft:blue_ice` rejects anchors above sea level minus one, requires water at the
+  anchor or below it and packed ice in one of the five faces other than down. It places
+  blue ice at the anchor, then runs 200 tries: a vertical offset from two draws and a
+  horizontal range shrinking with it, then x and z offsets from two draws each. A cell of
+  air, water, packed ice or ice that touches a blue ice face becomes blue ice.

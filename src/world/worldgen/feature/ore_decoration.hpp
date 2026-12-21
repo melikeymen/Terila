@@ -316,7 +316,8 @@ namespace terila::world::worldgen {
                     if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0 &&
                         entry.kelp < 0 && entry.seagrass < 0 && entry.multiface < 0 &&
                         entry.spring < 0 && entry.blob < 0 && entry.spread < 0 &&
-                        entry.room < 0 && entry.magma < 0 && entry.vines < 0) {
+                        entry.room < 0 && entry.magma < 0 && entry.vines < 0 &&
+                        entry.lake < 0 && entry.forest < 0 && entry.ice < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -415,6 +416,30 @@ namespace terila::world::worldgen {
                                 vine(pass, feature, random, x, y, z);
                             });
                     }
+                    else if (entry.lake >= 0) {
+                        const LakeFeature& feature = lakes_[static_cast<std::size_t>(
+                            entry.lake)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                lake(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.forest >= 0) {
+                        const ForestFeature& feature = forests_[static_cast<std::size_t>(
+                            entry.forest)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                forest_rock(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.ice >= 0) {
+                        const IceFeature& feature = ices_[static_cast<std::size_t>(
+                            entry.ice)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                blue_ice(pass, feature, random, x, y, z);
+                            });
+                    }
                     else {
                         const SeagrassFeature& feature = seagrasses_[static_cast<std::size_t>(
                             entry.seagrass)];
@@ -479,6 +504,7 @@ namespace terila::world::worldgen {
         struct BlockPredicate {
             enum class Kind : std::uint8_t {
                 Never, Block, Fluid, Solid, Tag, Always, All, Any, Not, SturdyFace,
+                InsideWorldBounds,
             };
 
             Kind kind = Kind::Never;
@@ -820,6 +846,42 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // A lava lake: a grid of overlapping ellipsoid spots carved into the rock, filled with
+        // lava in the lower half and cave air above, and wrapped in a stone barrier.
+        struct LakeFeature {
+            std::string name;
+            std::int32_t fluid = -1;
+            std::int32_t barrier = -1;
+            std::int32_t cave_air = 0;
+            bool barrier_air = false;
+            BlockPredicate can_place_feature;
+            BlockPredicate can_replace_with_air_or_fluid;
+            BlockPredicate can_replace_with_barrier;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // A forest rock: a small mossy cobblestone mound grown down from the surface until
+        // its base sits on grass, dirt or rock.
+        struct ForestFeature {
+            std::string name;
+            std::int32_t state = -1;
+            BlockPredicate can_place_on;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // A blue ice blob: a frozen ocean spire that grows only where water meets packed ice.
+        struct IceFeature {
+            std::string name;
+            std::int32_t blue_ice = -1;
+            std::int32_t packed_ice = -1;
+            std::int32_t ice = -1;
+            std::int32_t water = -1;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -836,6 +898,9 @@ namespace terila::world::worldgen {
             int room = -1;
             int magma = -1;
             int vines = -1;
+            int lake = -1;
+            int forest = -1;
+            int ice = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -1163,6 +1228,12 @@ namespace terila::world::worldgen {
                 const Json& rule = value.contains("predicate") ? value["predicate"]
                     : value.value("rule", Json());
                 predicate.children.push_back(parse_block_predicate(rule));
+            }
+            else if (type == "minecraft:true") {
+                predicate.kind = BlockPredicate::Kind::Always;
+            }
+            else if (type == "minecraft:inside_world_bounds") {
+                predicate.kind = BlockPredicate::Kind::InsideWorldBounds;
             }
             return predicate;
         }
@@ -2148,6 +2219,83 @@ namespace terila::world::worldgen {
             return feature.states[1] != feature.states[2];
         }
 
+        // A lake: the fluid and barrier states are single blocks in the data, and the three
+        // predicates decide where a lake may sit and what it may replace.
+        bool parse_lake_feature(const Json& config, LakeFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:lake") {
+                return false;
+            }
+            StateSpec fluid;
+            StateSpec barrier;
+            if (!parse_state_spec(config.value("fluid", Json()), fluid) ||
+                !parse_state_spec(config.value("barrier", Json()), barrier)) {
+                return false;
+            }
+            if (fluid.block != "minecraft:lava") {
+                return false;
+            }
+            feature.fluid = resolve_state(fluid.block, fluid.properties);
+            feature.barrier = resolve_state(barrier.block, barrier.properties);
+            if (feature.fluid < 0 || feature.barrier < 0) {
+                return false;
+            }
+            feature.barrier_air = barrier.block == "minecraft:air";
+            const auto cave_air = block_("minecraft:cave_air");
+            const auto fallback_air = block_("minecraft:air");
+            feature.cave_air = cave_air ? *cave_air : (fallback_air ? *fallback_air : 0);
+            feature.can_place_feature =
+                parse_block_predicate(config.value("can_place_feature", Json()));
+            feature.can_replace_with_air_or_fluid =
+                parse_block_predicate(config.value("can_replace_with_air_or_fluid", Json()));
+            feature.can_replace_with_barrier =
+                parse_block_predicate(config.value("can_replace_with_barrier", Json()));
+            if (feature.can_place_feature.kind == BlockPredicate::Kind::Never ||
+                feature.can_replace_with_air_or_fluid.kind == BlockPredicate::Kind::Never) {
+                return false;
+            }
+            if (!feature.barrier_air &&
+                feature.can_replace_with_barrier.kind == BlockPredicate::Kind::Never) {
+                return false;
+            }
+            return true;
+        }
+
+        // A forest rock: the mossy cobblestone state and the ground it may rest on.
+        bool parse_forest_feature(const Json& config, ForestFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:block_blob") {
+                return false;
+            }
+            StateSpec state;
+            if (!parse_state_spec(config.value("state", Json()), state)) {
+                return false;
+            }
+            feature.state = resolve_state(state.block, state.properties);
+            if (feature.state < 0) {
+                return false;
+            }
+            feature.can_place_on = parse_block_predicate(config.value("can_place_on", Json()));
+            return feature.can_place_on.kind != BlockPredicate::Kind::Never;
+        }
+
+        // A blue ice blob: the four block states its validity checks and fills read.
+        bool parse_ice_feature(const Json& config, IceFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:blue_ice") {
+                return false;
+            }
+            const auto blue = block_("minecraft:blue_ice");
+            const auto packed = block_("minecraft:packed_ice");
+            const auto ice = block_("minecraft:ice");
+            const auto water = block_("minecraft:water");
+            if (!blue || !packed || !ice || !water) {
+                return false;
+            }
+            feature.blue_ice = *blue;
+            feature.packed_ice = *packed;
+            feature.ice = *ice;
+            feature.water = *water;
+            return true;
+        }
+
         // The kelp column: only the stalk the ocean grows is read here, so the columns of
         // sugar cane, cactus and the cave vines keep their own existing rules.
         bool parse_kelp_feature(const Json& config, KelpFeature& feature) const {
@@ -2319,6 +2467,9 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> room_index_of;
             std::unordered_map<std::string, int> magma_index_of;
             std::unordered_map<std::string, int> vine_index_of;
+            std::unordered_map<std::string, int> lake_index_of;
+            std::unordered_map<std::string, int> forest_index_of;
+            std::unordered_map<std::string, int> ice_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -2457,6 +2608,42 @@ namespace terila::world::worldgen {
                     vine_feature.biomes.assign(biome_names_.size(), 0);
                     vine_index_of[id] = static_cast<int>(vines_.size());
                     vines_.push_back(std::move(vine_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:lake") {
+                    LakeFeature lake_feature;
+                    lake_feature.name = id;
+                    if (!parse_lake_feature(config, lake_feature) ||
+                        !parse_modifiers(data["placement"], lake_feature.modifiers)) {
+                        continue;
+                    }
+                    lake_feature.biomes.assign(biome_names_.size(), 0);
+                    lake_index_of[id] = static_cast<int>(lakes_.size());
+                    lakes_.push_back(std::move(lake_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:block_blob") {
+                    ForestFeature forest_feature;
+                    forest_feature.name = id;
+                    if (!parse_forest_feature(config, forest_feature) ||
+                        !parse_modifiers(data["placement"], forest_feature.modifiers)) {
+                        continue;
+                    }
+                    forest_feature.biomes.assign(biome_names_.size(), 0);
+                    forest_index_of[id] = static_cast<int>(forests_.size());
+                    forests_.push_back(std::move(forest_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:blue_ice") {
+                    IceFeature ice_feature;
+                    ice_feature.name = id;
+                    if (!parse_ice_feature(config, ice_feature) ||
+                        !parse_modifiers(data["placement"], ice_feature.modifiers)) {
+                        continue;
+                    }
+                    ice_feature.biomes.assign(biome_names_.size(), 0);
+                    ice_index_of[id] = static_cast<int>(ices_.size());
+                    ices_.push_back(std::move(ice_feature));
                     continue;
                 }
                 if (configured_type != "minecraft:ore" &&
@@ -2669,6 +2856,30 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto lake = lake_index_of.find(entry.get<std::string>());
+                        if (lake != lake_index_of.end()) {
+                            LakeFeature& feature = lakes_[static_cast<std::size_t>(
+                                lake->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto forest = forest_index_of.find(entry.get<std::string>());
+                        if (forest != forest_index_of.end()) {
+                            ForestFeature& feature = forests_[static_cast<std::size_t>(
+                                forest->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto ice = ice_index_of.find(entry.get<std::string>());
+                        if (ice != ice_index_of.end()) {
+                            IceFeature& feature = ices_[static_cast<std::size_t>(
+                                ice->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -2696,6 +2907,9 @@ namespace terila::world::worldgen {
             int room = -1;
             int magma = -1;
             int vines = -1;
+            int lake = -1;
+            int forest = -1;
+            int ice = -1;
         };
 
         void build_order() {
@@ -2748,6 +2962,9 @@ namespace terila::world::worldgen {
                                 node.room = find_room(name);
                                 node.magma = find_magma(name);
                                 node.vines = find_vines(name);
+                                node.lake = find_lake(name);
+                                node.forest = find_forest(name);
+                                node.ice = find_ice(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -2839,7 +3056,7 @@ namespace terila::world::worldgen {
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
                     entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass,
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
-                    entry.magma, entry.vines });
+                    entry.magma, entry.vines, entry.lake, entry.forest, entry.ice });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -2915,6 +3132,9 @@ namespace terila::world::worldgen {
                             node.room = find_room(name);
                             node.magma = find_magma(name);
                             node.vines = find_vines(name);
+                            node.lake = find_lake(name);
+                            node.forest = find_forest(name);
+                            node.ice = find_ice(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -2938,7 +3158,7 @@ namespace terila::world::worldgen {
                     steps_[static_cast<std::size_t>(node.step)].push_back({ node.name,
                         node.ore, node.disk, node.patch, node.kelp, node.seagrass,
                         node.multiface, node.spring, node.blob, node.spread, node.room,
-                        node.magma, node.vines });
+                        node.magma, node.vines, node.lake, node.forest, node.ice });
                 }
             }
         }
@@ -3045,6 +3265,33 @@ namespace terila::world::worldgen {
         int find_vines(const std::string& name) const {
             for (std::size_t index = 0; index < vines_.size(); ++index) {
                 if (vines_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_lake(const std::string& name) const {
+            for (std::size_t index = 0; index < lakes_.size(); ++index) {
+                if (lakes_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_forest(const std::string& name) const {
+            for (std::size_t index = 0; index < forests_.size(); ++index) {
+                if (forests_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_ice(const std::string& name) const {
+            for (std::size_t index = 0; index < ices_.size(); ++index) {
+                if (ices_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -3860,6 +4107,222 @@ namespace terila::world::worldgen {
                         write(pass, x, y, z, feature.states[static_cast<std::size_t>(face)]);
                     }
                     return;
+                }
+            }
+        }
+
+        // A lake: carve the merged ellipsoid spots into the rock. The boundary ring must
+        // keep its lid above the lava and its rock below the waterline, then the spots
+        // become lava or cave air and the surrounding solid ring becomes stone.
+        void lake(Pass& pass, const LakeFeature& feature, RandomSource& random, int x, int y,
+            int z) const {
+            const DecorationView& view = *pass.view;
+            if (y <= view.min_y + 4) {
+                return;
+            }
+            const int base_x = x - 8;
+            const int base_y = y - 4;
+            const int base_z = z - 8;
+            bool grid[2048] = {};
+            const auto cell = [&grid](int xx, int zz, int yy) -> bool& {
+                return grid[(xx * 16 + zz) * 8 + yy];
+            };
+            const int spots = random.next_legacy_int(4) + 4;
+            for (int spot = 0; spot < spots; ++spot) {
+                const double xr = random.next_legacy_double() * 6.0 + 3.0;
+                const double yr = random.next_legacy_double() * 4.0 + 2.0;
+                const double zr = random.next_legacy_double() * 6.0 + 3.0;
+                const double xp = random.next_legacy_double() * (16.0 - xr - 2.0) + 1.0 + xr / 2.0;
+                const double yp = random.next_legacy_double() * (8.0 - yr - 4.0) + 2.0 + yr / 2.0;
+                const double zp = random.next_legacy_double() * (16.0 - zr - 2.0) + 1.0 + zr / 2.0;
+                for (int xx = 1; xx < 15; ++xx) {
+                    for (int zz = 1; zz < 15; ++zz) {
+                        for (int yy = 1; yy < 7; ++yy) {
+                            const double xd = (xx - xp) / (xr / 2.0);
+                            const double yd = (yy - yp) / (yr / 2.0);
+                            const double zd = (zz - zp) / (zr / 2.0);
+                            if (xd * xd + yd * yd + zd * zd < 1.0) {
+                                cell(xx, zz, yy) = true;
+                            }
+                        }
+                    }
+                }
+            }
+            const std::int32_t fluid = feature.fluid;
+            const auto edge_cell = [&cell](int xx, int zz, int yy) {
+                return !cell(xx, zz, yy) &&
+                    ((xx < 15 && cell(xx + 1, zz, yy)) ||
+                     (xx > 0 && cell(xx - 1, zz, yy)) ||
+                     (zz < 15 && cell(xx, zz + 1, yy)) ||
+                     (zz > 0 && cell(xx, zz - 1, yy)) ||
+                     (yy < 7 && cell(xx, zz, yy + 1)) ||
+                     (yy > 0 && cell(xx, zz, yy - 1)));
+            };
+            const auto is_liquid = [&view](std::int32_t state) {
+                return state == view.water || state == view.lava;
+            };
+            const auto is_solid = [&pass](std::int32_t state) {
+                return state >= 0 && pass.floor_tag != nullptr &&
+                    pass.floor_tag->find(state) != pass.floor_tag->end();
+            };
+            for (int xx = 0; xx < 16; ++xx) {
+                for (int zz = 0; zz < 16; ++zz) {
+                    for (int yy = 0; yy < 8; ++yy) {
+                        if (!edge_cell(xx, zz, yy)) {
+                            continue;
+                        }
+                        const int px = base_x + xx;
+                        const int py = base_y + yy;
+                        const int pz = base_z + zz;
+                        const std::int32_t state = current(pass, px, py, pz);
+                        if (yy >= 4 && is_liquid(state)) {
+                            return;
+                        }
+                        if (yy < 4 && !is_solid(state) && state != fluid) {
+                            return;
+                        }
+                        if (!feature.can_place_feature.matches(pass, px, py, pz)) {
+                            return;
+                        }
+                    }
+                }
+            }
+            for (int xx = 0; xx < 16; ++xx) {
+                for (int zz = 0; zz < 16; ++zz) {
+                    for (int yy = 0; yy < 8; ++yy) {
+                        if (!cell(xx, zz, yy)) {
+                            continue;
+                        }
+                        const int px = base_x + xx;
+                        const int py = base_y + yy;
+                        const int pz = base_z + zz;
+                        if (!feature.can_replace_with_air_or_fluid.matches(pass, px, py, pz)) {
+                            continue;
+                        }
+                        if (writable(pass, px, py, pz)) {
+                            write(pass, px, py, pz, yy >= 4 ? feature.cave_air : fluid);
+                        }
+                    }
+                }
+            }
+            if (!feature.barrier_air) {
+                for (int xx = 0; xx < 16; ++xx) {
+                    for (int zz = 0; zz < 16; ++zz) {
+                        for (int yy = 0; yy < 8; ++yy) {
+                            if (!edge_cell(xx, zz, yy)) {
+                                continue;
+                            }
+                            if (!(yy < 4 || random.next_legacy_int(2) != 0)) {
+                                continue;
+                            }
+                            const int px = base_x + xx;
+                            const int py = base_y + yy;
+                            const int pz = base_z + zz;
+                            if (!is_solid(current(pass, px, py, pz)) ||
+                                !feature.can_replace_with_barrier.matches(pass, px, py, pz)) {
+                                continue;
+                            }
+                            if (writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, feature.barrier);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // A forest rock: walk down until the cell below accepts the mound, then grow up to
+        // three overlapping rounded clumps and drift to the next clump.
+        void forest_rock(Pass& pass, const ForestFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const DecorationView& view = *pass.view;
+            int cy = y;
+            while (cy > view.min_y + 3 &&
+                !feature.can_place_on.matches(pass, x, cy - 1, z)) {
+                --cy;
+            }
+            if (cy <= view.min_y + 3) {
+                return;
+            }
+            for (int clump = 0; clump < 3; ++clump) {
+                const int xr = random.next_legacy_int(2);
+                const int yr = random.next_legacy_int(2);
+                const int zr = random.next_legacy_int(2);
+                const float radius = static_cast<float>(xr + yr + zr) * 0.333F + 0.5F;
+                for (int dz = -zr; dz <= zr; ++dz) {
+                    for (int dy = -yr; dy <= yr; ++dy) {
+                        for (int dx = -xr; dx <= xr; ++dx) {
+                            if (dx * dx + dy * dy + dz * dz <=
+                                static_cast<double>(radius * radius)) {
+                                const int px = x + dx;
+                                const int py = cy + dy;
+                                const int pz = z + dz;
+                                if (writable(pass, px, py, pz)) {
+                                    write(pass, px, py, pz, feature.state);
+                                }
+                            }
+                        }
+                    }
+                }
+                x += -1 + random.next_legacy_int(2);
+                cy += -random.next_legacy_int(2);
+                z += -1 + random.next_legacy_int(2);
+            }
+        }
+
+        // A blue ice blob: starts at water beside packed ice, stamps one blue ice block and
+        // runs a short random growth where each cell touching blue ice joins it.
+        void blue_ice(Pass& pass, const IceFeature& feature, RandomSource& random, int x, int y,
+            int z) const {
+            const DecorationView& view = *pass.view;
+            if (y > view.sea_level - 1) {
+                return;
+            }
+            if (current(pass, x, y, z) != feature.water &&
+                current(pass, x, y - 1, z) != feature.water) {
+                return;
+            }
+            bool packed_near = false;
+            for (int face = 1; face < 6; ++face) {
+                if (current(pass, x + kFaceDx[face], y + kFaceDy[face],
+                    z + kFaceDz[face]) == feature.packed_ice) {
+                    packed_near = true;
+                    break;
+                }
+            }
+            if (!packed_near) {
+                return;
+            }
+            if (writable(pass, x, y, z)) {
+                write(pass, x, y, z, feature.blue_ice);
+            }
+            for (int i = 0; i < 200; ++i) {
+                const int y_off = random.next_legacy_int(5) - random.next_legacy_int(6);
+                int xz_diff = 3;
+                if (y_off < 2) {
+                    xz_diff += y_off / 2;
+                }
+                if (xz_diff < 1) {
+                    continue;
+                }
+                const int dx = random.next_legacy_int(xz_diff) - random.next_legacy_int(xz_diff);
+                const int dz = random.next_legacy_int(xz_diff) - random.next_legacy_int(xz_diff);
+                const int px = x + dx;
+                const int py = y + y_off;
+                const int pz = z + dz;
+                const std::int32_t state = current(pass, px, py, pz);
+                if (state != pass.view->air && state != feature.water &&
+                    state != feature.packed_ice && state != feature.ice) {
+                    continue;
+                }
+                for (int face = 0; face < 6; ++face) {
+                    if (current(pass, px + kFaceDx[face], py + kFaceDy[face],
+                        pz + kFaceDz[face]) == feature.blue_ice) {
+                        if (writable(pass, px, py, pz)) {
+                            write(pass, px, py, pz, feature.blue_ice);
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -4919,6 +5382,9 @@ namespace terila::world::worldgen {
         std::vector<RoomFeature> rooms_;
         std::vector<MagmaFeature> magmas_;
         std::vector<VineFeature> vines_;
+        std::vector<LakeFeature> lakes_;
+        std::vector<ForestFeature> forests_;
+        std::vector<IceFeature> ices_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;
@@ -4939,6 +5405,9 @@ namespace terila::world::worldgen {
             return states.find(OreDecoration::current(pass, px, py, pz)) != states.end();
         case Kind::Always:
             return true;
+        case Kind::InsideWorldBounds:
+            return py >= pass.view->min_y && py < pass.view->world_top &&
+                px > -30000000 && px < 30000000 && pz > -30000000 && pz < 30000000;
         case Kind::Solid: {
             const std::int32_t state = OreDecoration::current(pass, px, py, pz);
             if (state < 0 || state == pass.view->air || state == pass.view->water ||

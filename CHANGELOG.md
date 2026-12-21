@@ -97,6 +97,22 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Lava lakes, forest rocks and blue ice blobs run in the data-driven decoration pass.
+  `minecraft:lake` grows the merged ellipsoid spots of the lava lake config, checks the
+  boundary ring for liquid above and solid rock below the waterline and the
+  `can_place_feature` predicate, fills the spots with lava and cave air, and wraps the
+  solid ring in a stone barrier with the barrier roll taken only on the upper half.
+  `minecraft:block_blob` walks down until `can_place_on` accepts the cell below the anchor
+  and grows three overlapping mossy cobblestone clumps while drifting the centre.
+  `minecraft:blue_ice` starts where water touches packed ice below sea level, places blue
+  ice and runs the 200 step random growth over air, water, packed ice and ice cells next
+  to blue ice. Block predicates now read the `minecraft:true` and
+  `minecraft:inside_world_bounds` types. The nine chunk parity sample still matched
+  868,737 of 884,736 blocks (98.19%, 15,999 mismatched blocks).
+- The worldgen feature tests grow from 90 to 93 cases. New cases cover a forest rock on
+  taiga ground, blue ice growing around a packed ice sheet in a frozen ocean and an
+  underground lava lake in flat rock.
+
 - Monster rooms, underwater magma and vines run in the data-driven decoration pass.
   `minecraft:monster_room` checks the solid floor and ceiling and the one to five wall
   openings, clears the room interior, builds cobblestone and mossy cobblestone walls,

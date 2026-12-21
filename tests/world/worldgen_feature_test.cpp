@@ -2287,3 +2287,52 @@ TEST(OverworldFeatureTest, JungleHangsVinesUnderTheCeiling) {
         << "no chunk within 8 grew a vine";
     EXPECT_GT(count_state(scene, vine_up), 0u);
 }
+
+TEST(OverworldFeatureTest, ForestRockRestsOnTaigaGround) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int taiga = decoration.decoration.biome_id("minecraft:old_growth_pine_taiga");
+    ASSERT_GE(taiga, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t mossy = require_state("minecraft:mossy_cobblestone");
+    Scene scene(false, 10, taiga, -1, stone);
+    decorate(decoration, scene, taiga);
+    EXPECT_GT(count_state(scene, mossy), 0u);
+    EXPECT_LE(highest_y(scene, { mossy }), 16);
+}
+
+TEST(OverworldFeatureTest, BlueIceGrowsAroundPackedIceInFrozenOcean) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int frozen = decoration.decoration.biome_id("minecraft:frozen_ocean");
+    ASSERT_GE(frozen, 0);
+    const std::int32_t packed = require_state("minecraft:packed_ice");
+    const std::int32_t blue = require_state("minecraft:blue_ice");
+    Scene scene(false, 10, frozen, 63);
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            scene.blocks[scene.offset(x, 62, z)] = packed;
+        }
+    }
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, frozen, scene, blue, cx, cz))
+        << "no chunk within 8 grew blue ice";
+    EXPECT_GT(count_state(scene, blue), 0u);
+}
+
+TEST(OverworldFeatureTest, LavaLakeCarvesUndergroundPocket) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    const std::int32_t lava = require_state("minecraft:lava");
+    const std::int32_t cave_air = require_state("minecraft:cave_air");
+    Scene scene(false, 100, plains);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, plains, scene, lava, cx, cz))
+        << "no chunk within 8 placed a lava lake";
+    EXPECT_GT(count_state(scene, lava), 0u);
+    EXPECT_GT(count_state(scene, cave_air), 0u);
+}
