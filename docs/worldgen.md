@@ -581,3 +581,21 @@ Ordered roughly by risk-of-silent-divergence:
   `very_biased_to_bottom` height provider in addition to the earlier providers.
 - Features of the other dimensions now keep every slot in the decoration order, parsed
   or not, so adding a feature body never moves the seed position of an older feature.
+
+## 13. Monster rooms, underwater magma and vines
+
+- `minecraft:monster_room` keeps the data's count, in-square, height range and biome
+  placement. The room box needs a solid floor and ceiling everywhere and one to five wall
+  openings of two air cells on the boundary; the interior is cleared to cave air, the
+  boundary becomes cobblestone with mossy cobblestone on the floor (three of four rolls),
+  and the blocks in the `minecraft:features_cannot_replace` tag stay. Two chest attempts
+  per chest slot pick a cell with exactly one solid horizontal neighbour, orient the chest
+  toward that wall, and the spawner at the anchor is followed by the four-entry mob roll.
+- `minecraft:underwater_magma` requires the anchor to be water, walks down the water
+  column up to `floor_search_range` cells, and tests every cell of the box around the
+  found floor in x fastest, then y, then z order. The probability roll runs before the
+  validity test; a cell must be solid rock whose face below and four horizontal faces are
+  all full blocks, and is then replaced with magma.
+- `minecraft:vines` needs an air anchor and looks at the neighbours in the game's
+  direction order, skipping down. The first neighbour with a full face toward the anchor
+  gets a vine state with only that face property set.

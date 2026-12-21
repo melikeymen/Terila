@@ -315,7 +315,8 @@ namespace terila::world::worldgen {
                     const Entry& entry = order[position];
                     if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0 &&
                         entry.kelp < 0 && entry.seagrass < 0 && entry.multiface < 0 &&
-                        entry.spring < 0 && entry.blob < 0 && entry.spread < 0) {
+                        entry.spring < 0 && entry.blob < 0 && entry.spread < 0 &&
+                        entry.room < 0 && entry.magma < 0 && entry.vines < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -388,6 +389,30 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 neighbor_spread(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.room >= 0) {
+                        const RoomFeature& feature = rooms_[static_cast<std::size_t>(
+                            entry.room)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                monster_room(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.magma >= 0) {
+                        const MagmaFeature& feature = magmas_[static_cast<std::size_t>(
+                            entry.magma)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                underwater_magma(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.vines >= 0) {
+                        const VineFeature& feature = vines_[static_cast<std::size_t>(
+                            entry.vines)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                vine(pass, feature, random, x, y, z);
                             });
                     }
                     else {
@@ -760,6 +785,41 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // A monster room: a mossy cobblestone room with a spawner and up to two chests,
+        // built only where an existing cave opening supplies one to five wall holes.
+        struct RoomFeature {
+            std::string name;
+            std::int32_t cave_air = -1;
+            std::int32_t cobblestone = -1;
+            std::int32_t mossy_cobblestone = -1;
+            std::int32_t spawner = -1;
+            std::array<std::int32_t, 4> chests{};
+            std::unordered_set<std::int32_t> cannot_replace;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // Underwater magma: finds the floor below a water column and fills solid cells in a
+        // small box around it with magma when their faces are hidden from the water.
+        struct MagmaFeature {
+            std::string name;
+            int floor_search_range = 5;
+            int placement_radius = 1;
+            float probability_per_valid_position = 0.5f;
+            std::int32_t magma = -1;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // Vines: an air cell grows a vine facing the first acceptable neighbour in the
+        // game's direction order, skipping down.
+        struct VineFeature {
+            std::string name;
+            std::array<std::int32_t, 6> states{};
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -773,6 +833,9 @@ namespace terila::world::worldgen {
             int spring = -1;
             int blob = -1;
             int spread = -1;
+            int room = -1;
+            int magma = -1;
+            int vines = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -1995,6 +2058,96 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        // A monster room: the block states it builds with and the tag that protects the
+        // blocks it may not replace.
+        bool parse_room_feature(const Json& config, RoomFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:monster_room") {
+                return false;
+            }
+            const auto cave_air = block_("minecraft:cave_air");
+            const auto fallback_air = block_("minecraft:air");
+            feature.cave_air = cave_air ? *cave_air : (fallback_air ? *fallback_air : 0);
+            const auto cobble = block_("minecraft:cobblestone");
+            const auto mossy = block_("minecraft:mossy_cobblestone");
+            const auto spawner = block_("minecraft:spawner");
+            if (!cobble || !mossy || !spawner) {
+                return false;
+            }
+            feature.cobblestone = *cobble;
+            feature.mossy_cobblestone = *mossy;
+            feature.spawner = *spawner;
+            static constexpr const char* kFacing[4] = { "north", "east", "south", "west" };
+            for (int index = 0; index < 4; ++index) {
+                feature.chests[static_cast<std::size_t>(index)] = resolve_state(
+                    "minecraft:chest", { { "facing", kFacing[index] }, { "type", "single" },
+                        { "waterlogged", "false" } });
+                if (feature.chests[static_cast<std::size_t>(index)] < 0) {
+                    return false;
+                }
+            }
+            const auto tag = tags_.find("minecraft:features_cannot_replace");
+            if (tag != tags_.end()) {
+                feature.cannot_replace = tag->second;
+            }
+            else {
+                feature.cannot_replace.insert(*spawner);
+                for (const std::int32_t chest : feature.chests) {
+                    feature.cannot_replace.insert(chest);
+                }
+            }
+            return true;
+        }
+
+        // Underwater magma: the search range, the radius around the floor and the chance
+        // each cell of the box is tested.
+        bool parse_magma_feature(const Json& config, MagmaFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:underwater_magma") {
+                return false;
+            }
+            feature.floor_search_range = config.value("floor_search_range", 5);
+            feature.placement_radius = config.value("placement_radius_around_floor", 1);
+            feature.probability_per_valid_position =
+                config.value("placement_probability_per_valid_position", 0.5f);
+            if (feature.floor_search_range < 0 || feature.floor_search_range > 512 ||
+                feature.placement_radius < 0 || feature.placement_radius > 64 ||
+                feature.probability_per_valid_position < 0.0f ||
+                feature.probability_per_valid_position > 1.0f) {
+                return false;
+            }
+            const auto magma = block_("minecraft:magma_block");
+            if (!magma) {
+                return false;
+            }
+            feature.magma = *magma;
+            return true;
+        }
+
+        // Vines: one state per supported face, with the face property of that neighbour
+        // set and every other face property clear.
+        bool parse_vine_feature(const Json& config, VineFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:vines") {
+                return false;
+            }
+            static constexpr const char* kFaceProperty[6] = {
+                "", "up", "north", "south", "west", "east" };
+            for (int face = 1; face < 6; ++face) {
+                std::vector<std::pair<std::string, std::string>> properties = {
+                    { "east", "false" }, { "north", "false" }, { "south", "false" },
+                    { "up", "false" }, { "west", "false" } };
+                for (auto& property : properties) {
+                    if (property.first == kFaceProperty[face]) {
+                        property.second = "true";
+                    }
+                }
+                feature.states[static_cast<std::size_t>(face)] =
+                    resolve_state("minecraft:vine", properties);
+                if (feature.states[static_cast<std::size_t>(face)] < 0) {
+                    return false;
+                }
+            }
+            return feature.states[1] != feature.states[2];
+        }
+
         // The kelp column: only the stalk the ocean grows is read here, so the columns of
         // sugar cane, cactus and the cave vines keep their own existing rules.
         bool parse_kelp_feature(const Json& config, KelpFeature& feature) const {
@@ -2163,6 +2316,9 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> spring_index_of;
             std::unordered_map<std::string, int> blob_index_of;
             std::unordered_map<std::string, int> spread_index_of;
+            std::unordered_map<std::string, int> room_index_of;
+            std::unordered_map<std::string, int> magma_index_of;
+            std::unordered_map<std::string, int> vine_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -2265,6 +2421,42 @@ namespace terila::world::worldgen {
                     spread.biomes.assign(biome_names_.size(), 0);
                     spread_index_of[id] = static_cast<int>(spreads_.size());
                     spreads_.push_back(std::move(spread));
+                    continue;
+                }
+                if (configured_type == "minecraft:monster_room") {
+                    RoomFeature room_feature;
+                    room_feature.name = id;
+                    if (!parse_room_feature(config, room_feature) ||
+                        !parse_modifiers(data["placement"], room_feature.modifiers)) {
+                        continue;
+                    }
+                    room_feature.biomes.assign(biome_names_.size(), 0);
+                    room_index_of[id] = static_cast<int>(rooms_.size());
+                    rooms_.push_back(std::move(room_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:underwater_magma") {
+                    MagmaFeature magma_feature;
+                    magma_feature.name = id;
+                    if (!parse_magma_feature(config, magma_feature) ||
+                        !parse_modifiers(data["placement"], magma_feature.modifiers)) {
+                        continue;
+                    }
+                    magma_feature.biomes.assign(biome_names_.size(), 0);
+                    magma_index_of[id] = static_cast<int>(magmas_.size());
+                    magmas_.push_back(std::move(magma_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:vines") {
+                    VineFeature vine_feature;
+                    vine_feature.name = id;
+                    if (!parse_vine_feature(config, vine_feature) ||
+                        !parse_modifiers(data["placement"], vine_feature.modifiers)) {
+                        continue;
+                    }
+                    vine_feature.biomes.assign(biome_names_.size(), 0);
+                    vine_index_of[id] = static_cast<int>(vines_.size());
+                    vines_.push_back(std::move(vine_feature));
                     continue;
                 }
                 if (configured_type != "minecraft:ore" &&
@@ -2453,6 +2645,30 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto room = room_index_of.find(entry.get<std::string>());
+                        if (room != room_index_of.end()) {
+                            RoomFeature& feature = rooms_[static_cast<std::size_t>(
+                                room->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto magma = magma_index_of.find(entry.get<std::string>());
+                        if (magma != magma_index_of.end()) {
+                            MagmaFeature& feature = magmas_[static_cast<std::size_t>(
+                                magma->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto vines = vine_index_of.find(entry.get<std::string>());
+                        if (vines != vine_index_of.end()) {
+                            VineFeature& feature = vines_[static_cast<std::size_t>(
+                                vines->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -2477,6 +2693,9 @@ namespace terila::world::worldgen {
             int spring = -1;
             int blob = -1;
             int spread = -1;
+            int room = -1;
+            int magma = -1;
+            int vines = -1;
         };
 
         void build_order() {
@@ -2526,6 +2745,9 @@ namespace terila::world::worldgen {
                                 node.spring = find_spring(name);
                                 node.blob = find_blob(name);
                                 node.spread = find_spread(name);
+                                node.room = find_room(name);
+                                node.magma = find_magma(name);
+                                node.vines = find_vines(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -2616,7 +2838,8 @@ namespace terila::world::worldgen {
                 const Node& entry = nodes[static_cast<std::size_t>(node)];
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
                     entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass,
-                    entry.multiface, entry.spring, entry.blob, entry.spread });
+                    entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
+                    entry.magma, entry.vines });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -2689,6 +2912,9 @@ namespace terila::world::worldgen {
                             node.spring = find_spring(name);
                             node.blob = find_blob(name);
                             node.spread = find_spread(name);
+                            node.room = find_room(name);
+                            node.magma = find_magma(name);
+                            node.vines = find_vines(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -2711,7 +2937,8 @@ namespace terila::world::worldgen {
                     }
                     steps_[static_cast<std::size_t>(node.step)].push_back({ node.name,
                         node.ore, node.disk, node.patch, node.kelp, node.seagrass,
-                        node.multiface, node.spring, node.blob, node.spread });
+                        node.multiface, node.spring, node.blob, node.spread, node.room,
+                        node.magma, node.vines });
                 }
             }
         }
@@ -2791,6 +3018,33 @@ namespace terila::world::worldgen {
         int find_spread(const std::string& name) const {
             for (std::size_t index = 0; index < spreads_.size(); ++index) {
                 if (spreads_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_room(const std::string& name) const {
+            for (std::size_t index = 0; index < rooms_.size(); ++index) {
+                if (rooms_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_magma(const std::string& name) const {
+            for (std::size_t index = 0; index < magmas_.size(); ++index) {
+                if (magmas_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_vines(const std::string& name) const {
+            for (std::size_t index = 0; index < vines_.size(); ++index) {
+                if (vines_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -3372,6 +3626,240 @@ namespace terila::world::worldgen {
                         placement)) {
                         return;
                     }
+                }
+            }
+        }
+
+        bool room_state_solid(const Pass& pass, int x, int y, int z) const {
+            const std::int32_t state = current(pass, x, y, z);
+            return state >= 0 && pass.floor_tag != nullptr &&
+                pass.floor_tag->find(state) != pass.floor_tag->end();
+        }
+
+        static bool room_is_chest(const RoomFeature& feature, std::int32_t state) {
+            return state == feature.chests[0] || state == feature.chests[1] ||
+                state == feature.chests[2] || state == feature.chests[3];
+        }
+
+        bool room_safe_set(Pass& pass, const RoomFeature& feature, int x, int y, int z,
+            std::int32_t state) const {
+            const std::int32_t here = current(pass, x, y, z);
+            if (here >= 0 &&
+                feature.cannot_replace.find(here) != feature.cannot_replace.end()) {
+                return false;
+            }
+            if (!writable(pass, x, y, z)) {
+                return false;
+            }
+            write(pass, x, y, z, state);
+            return true;
+        }
+
+        // The chest faces the one solid wall beside it, or turns to the first solid
+        // neighbour in the game's order when there is more than one.
+        int room_reoriented_chest(const Pass& pass, const RoomFeature& feature, int x, int y,
+            int z) const {
+            static constexpr int kHorizontal[4] = { 2, 5, 3, 4 };
+            int solid_neighbor = -1;
+            for (int index = 0; index < 4; ++index) {
+                const int face = kHorizontal[index];
+                const int nx = x + kFaceDx[face];
+                const int ny = y + kFaceDy[face];
+                const int nz = z + kFaceDz[face];
+                if (room_is_chest(feature, current(pass, nx, ny, nz))) {
+                    return feature.chests[0];
+                }
+                if (room_state_solid(pass, nx, ny, nz)) {
+                    if (solid_neighbor >= 0) {
+                        solid_neighbor = -1;
+                        break;
+                    }
+                    solid_neighbor = index;
+                }
+            }
+            if (solid_neighbor >= 0) {
+                return feature.chests[static_cast<std::size_t>((solid_neighbor + 2) % 4)];
+            }
+            const auto solid_at = [&](int horizontal) {
+                const int face = kHorizontal[horizontal];
+                return room_state_solid(pass, x + kFaceDx[face], y + kFaceDy[face],
+                    z + kFaceDz[face]);
+            };
+            int lock = 0;
+            if (solid_at(lock)) {
+                lock = (lock + 2) % 4;
+            }
+            if (solid_at(lock)) {
+                lock = (lock + 1) % 4;
+            }
+            if (solid_at(lock)) {
+                lock = (lock + 2) % 4;
+            }
+            return feature.chests[static_cast<std::size_t>(lock)];
+        }
+
+        // A monster room: verify a solid floor and ceiling and one to five openings on the
+        // outer wall, clear the interior, build the cobble and mossy walls, place up to two
+        // chests against a single wall, then put the spawner at the anchor.
+        void monster_room(Pass& pass, const RoomFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const DecorationView& view = *pass.view;
+            const int half_x = random.next_legacy_int(2) + 2;
+            const int min_x = -half_x - 1;
+            const int max_x = half_x + 1;
+            const int half_z = random.next_legacy_int(2) + 2;
+            const int min_z = -half_z - 1;
+            const int max_z = half_z + 1;
+            int holes = 0;
+            for (int dx = min_x; dx <= max_x; ++dx) {
+                for (int dy = -1; dy <= 4; ++dy) {
+                    for (int dz = min_z; dz <= max_z; ++dz) {
+                        const bool solid = room_state_solid(pass, x + dx, y + dy, z + dz);
+                        if ((dy == -1 || dy == 4) && !solid) {
+                            return;
+                        }
+                        if ((dx == min_x || dx == max_x || dz == min_z || dz == max_z) &&
+                            dy == 0 &&
+                            is_air_state(pass, current(pass, x + dx, y, z + dz)) &&
+                            is_air_state(pass, current(pass, x + dx, y + 1, z + dz))) {
+                            ++holes;
+                        }
+                    }
+                }
+            }
+            if (holes < 1 || holes > 5) {
+                return;
+            }
+            for (int dx = min_x; dx <= max_x; ++dx) {
+                for (int dy = 3; dy >= -1; --dy) {
+                    for (int dz = min_z; dz <= max_z; ++dz) {
+                        const int px = x + dx;
+                        const int py = y + dy;
+                        const int pz = z + dz;
+                        const std::int32_t wall = current(pass, px, py, pz);
+                        if (dx == min_x || dy == -1 || dz == min_z || dx == max_x ||
+                            dy == 4 || dz == max_z) {
+                            if (py >= view.min_y &&
+                                !room_state_solid(pass, px, py - 1, pz)) {
+                                if (writable(pass, px, py, pz)) {
+                                    write(pass, px, py, pz, feature.cave_air);
+                                }
+                            }
+                            else if (room_state_solid(pass, px, py, pz) &&
+                                !room_is_chest(feature, wall)) {
+                                if (dy == -1 && random.next_legacy_int(4) != 0) {
+                                    room_safe_set(pass, feature, px, py, pz,
+                                        feature.mossy_cobblestone);
+                                }
+                                else {
+                                    room_safe_set(pass, feature, px, py, pz,
+                                        feature.cobblestone);
+                                }
+                            }
+                        }
+                        else if (!room_is_chest(feature, wall) && wall != feature.spawner) {
+                            room_safe_set(pass, feature, px, py, pz, feature.cave_air);
+                        }
+                    }
+                }
+            }
+            for (int chest_try = 0; chest_try < 2; ++chest_try) {
+                for (int attempt = 0; attempt < 3; ++attempt) {
+                    const int cx = x + random.next_legacy_int(half_x * 2 + 1) - half_x;
+                    const int cy = y;
+                    const int cz = z + random.next_legacy_int(half_z * 2 + 1) - half_z;
+                    if (!is_air_state(pass, current(pass, cx, cy, cz))) {
+                        continue;
+                    }
+                    int walls = 0;
+                    static constexpr int kHorizontal[4] = { 2, 5, 3, 4 };
+                    for (int index = 0; index < 4; ++index) {
+                        const int face = kHorizontal[index];
+                        if (room_state_solid(pass, cx + kFaceDx[face], cy + kFaceDy[face],
+                                cz + kFaceDz[face])) {
+                            ++walls;
+                        }
+                    }
+                    if (walls == 1) {
+                        const int chest_state = room_reoriented_chest(pass, feature, cx, cy, cz);
+                        room_safe_set(pass, feature, cx, cy, cz, chest_state);
+                        break;
+                    }
+                }
+            }
+            if (room_safe_set(pass, feature, x, y, z, feature.spawner)) {
+                // The game picks the spawner mob after the spawner write succeeds.
+                (void)random.next_legacy_int(4);
+            }
+        }
+
+        // Underwater magma: find the floor below the anchor water column, then test every
+        // cell of a box around the floor. The chance roll runs for every cell; a cell is
+        // filled when it is solid rock whose faces toward the water are all covered.
+        void underwater_magma(Pass& pass, const MagmaFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            if (current(pass, x, y, z) != pass.view->water) {
+                return;
+            }
+            int floor_y = y;
+            int step = 1;
+            for (; step < feature.floor_search_range &&
+                current(pass, x, floor_y, z) == pass.view->water; ++step) {
+                --floor_y;
+            }
+            if (current(pass, x, floor_y, z) == pass.view->water) {
+                return;
+            }
+            const auto full_solid = [&](int px, int py, int pz) {
+                const std::int32_t state = current(pass, px, py, pz);
+                return state >= 0 && pass.floor_tag != nullptr &&
+                    pass.floor_tag->find(state) != pass.floor_tag->end();
+            };
+            const int reach = feature.placement_radius;
+            for (int dz = -reach; dz <= reach; ++dz) {
+                for (int dy = -reach; dy <= reach; ++dy) {
+                    for (int dx = -reach; dx <= reach; ++dx) {
+                        const int px = x + dx;
+                        const int py = floor_y + dy;
+                        const int pz = z + dz;
+                        if (!(random.next_legacy_float() <
+                            feature.probability_per_valid_position)) {
+                            continue;
+                        }
+                        const std::int32_t here = current(pass, px, py, pz);
+                        if (here < 0 || here == pass.view->water ||
+                            is_air_state(pass, here)) {
+                            continue;
+                        }
+                        if (full_solid(px, py - 1, pz) && full_solid(px - 1, py, pz) &&
+                            full_solid(px + 1, py, pz) && full_solid(px, py, pz - 1) &&
+                            full_solid(px, py, pz + 1)) {
+                            if (writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, feature.magma);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // A vine: an air cell grows a single vine face on the first acceptable neighbour in
+        // the game's direction order, skipping the down face.
+        void vine(Pass& pass, const VineFeature& feature, RandomSource& random, int x, int y,
+            int z) const {
+            (void)random;
+            if (!is_air_state(pass, current(pass, x, y, z))) {
+                return;
+            }
+            for (int face = 1; face < 6; ++face) {
+                const std::int32_t neighbor = current(pass, x + kFaceDx[face],
+                    y + kFaceDy[face], z + kFaceDz[face]);
+                if (neighbor >= 0 && pass.floor_tag != nullptr &&
+                    pass.floor_tag->find(neighbor) != pass.floor_tag->end()) {
+                    if (writable(pass, x, y, z)) {
+                        write(pass, x, y, z, feature.states[static_cast<std::size_t>(face)]);
+                    }
+                    return;
                 }
             }
         }
@@ -4428,6 +4916,9 @@ namespace terila::world::worldgen {
         std::vector<SpringFeature> springs_;
         std::vector<BlobFeature> blobs_;
         std::vector<NeighborSpreadFeature> spreads_;
+        std::vector<RoomFeature> rooms_;
+        std::vector<MagmaFeature> magmas_;
+        std::vector<VineFeature> vines_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;

@@ -114,6 +114,7 @@ namespace {
         bool ceiling = false;
         int surface_y = 10;
         int water_level = -1;
+        int roof_y = world_top;
 
         // water_level floods the air above the surface up to that height, the way an ocean
         // floor sits under the sea; floor_block swaps the terrain material (dirt for the
@@ -170,6 +171,9 @@ namespace {
             view.terrain_at = [this](std::int32_t, int y, std::int32_t) {
                 if (y < min_y || y >= world_top) {
                     return -1;
+                }
+                if (y >= roof_y) {
+                    return floor_state;
                 }
                 const bool solid = ceiling ? y >= surface_y : y <= surface_y;
                 if (solid) {
@@ -1333,8 +1337,8 @@ TEST(PatchVegetationTest, CaveVinesHangInContiguousChains) {
     }
     // The pinned counts tie the vine heights, the body weights and the head age range to
     // the patch feature stream.
-    EXPECT_EQ(body_count, 99u);
-    EXPECT_EQ(head_count, 9u);
+    EXPECT_EQ(body_count, 151u);
+    EXPECT_EQ(head_count, 13u);
 }
 
 TEST(PatchVegetationTest, ClayPoolWaterIsEnclosedByClay) {
@@ -2206,4 +2210,80 @@ TEST(OverworldFeatureTest, WaterSpringFillsRockPockets) {
     ASSERT_TRUE(decorate_until(decoration, plains, scene, water, cx, cz))
         << "no chunk within 8 placed a spring";
     EXPECT_GT(count_state(scene, water), 0u);
+}
+
+TEST(OverworldFeatureTest, MonsterRoomBuildsWallsAndSpawnerInACave) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int jungle = decoration.decoration.biome_id("minecraft:jungle");
+    ASSERT_GE(jungle, 0);
+    const std::int32_t air = block_id("minecraft:air").value_or(0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t spawner = require_state("minecraft:spawner");
+    Scene scene(false, 300, jungle);
+    // A rock field with thin two-high tunnels along x every few levels and columns; a
+    // room anchor whose box crosses a tunnel sees one opening per crossed wall, which is
+    // the one to five holes the room feature requires.
+    for (int y = Scene::min_y; y < Scene::world_top; ++y) {
+        const int mod_y = ((y % 6) + 6) % 6;
+        for (int z = 0; z < 16; ++z) {
+            const int mod_z = ((z % 8) + 8) % 8;
+            for (int x = 0; x < 16; ++x) {
+                const bool tunnel = (mod_y == 4 || mod_y == 5) && mod_z == 2;
+                scene.blocks[scene.offset(x, y, z)] = tunnel ? air : stone;
+            }
+        }
+    }
+    decorate(decoration, scene, jungle);
+    EXPECT_GT(count_state(scene, spawner), 0u);
+    EXPECT_GT(count_state(scene, require_state("minecraft:cobblestone")), 0u);
+    EXPECT_GT(count_state(scene, require_state("minecraft:mossy_cobblestone")), 0u);
+}
+
+TEST(OverworldFeatureTest, UnderwaterMagmaHidesMagmaUnderTheFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int deep = decoration.decoration.biome_id("minecraft:deep_ocean");
+    ASSERT_GE(deep, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t water = require_state("minecraft:water");
+    const std::int32_t magma = require_state("minecraft:magma_block");
+    // A stone roof above a pond of water above a stone floor: the ocean floor heightmap
+    // sees the roof, so the anchors land in the water and the scan walks down to the floor.
+    Scene scene(false, 15, deep, 19);
+    scene.roof_y = 20;
+    for (int y = 20; y < Scene::world_top; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                scene.blocks[scene.offset(x, y, z)] = stone;
+            }
+        }
+    }
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, deep, scene, magma, cx, cz))
+        << "no chunk within 8 placed underwater magma";
+    EXPECT_GT(count_state(scene, magma), 0u);
+    for (std::size_t i = 0; i < scene.blocks.size(); ++i) {
+        if (scene.blocks[i] == magma) {
+            const int y = Scene::min_y + static_cast<int>(i / 256);
+            EXPECT_LE(y, 15);
+        }
+    }
+    (void)water;
+}
+
+TEST(OverworldFeatureTest, JungleHangsVinesUnderTheCeiling) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int jungle = decoration.decoration.biome_id("minecraft:jungle");
+    ASSERT_GE(jungle, 0);
+    const std::int32_t vine_up = require_state(
+        "minecraft:vine[east=false,north=false,south=false,up=true,west=false]");
+    Scene scene(true, 70, jungle);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, jungle, scene, vine_up, cx, cz))
+        << "no chunk within 8 grew a vine";
+    EXPECT_GT(count_state(scene, vine_up), 0u);
 }

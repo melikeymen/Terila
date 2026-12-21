@@ -97,6 +97,22 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Monster rooms, underwater magma and vines run in the data-driven decoration pass.
+  `minecraft:monster_room` checks the solid floor and ceiling and the one to five wall
+  openings, clears the room interior, builds cobblestone and mossy cobblestone walls,
+  places up to two chests against a single solid wall with the reoriented chest facing,
+  and puts a spawner at the anchor with the mob roll kept in step. The pinned cave vine
+  counts of the synthetic lush cave ceiling moved from 99 and 9 to 151 and 13 because
+  rooms now carve that ceiling before the patch stage. `minecraft:underwater_magma` scans
+  the water column down to the floor and tests a box around the floor, drawing the chance
+  roll for every cell and filling solid rock whose faces toward the water are covered with
+  magma. `minecraft:vines` grows a single vine face on the first full-face neighbour in the
+  game's direction order, skipping the down face. The nine chunk parity sample matched
+  868,737 of 884,736 blocks (98.19%, 15,999 mismatched blocks).
+- The worldgen feature tests grow from 87 to 90 cases. New cases cover a dungeon room with
+  its walls, mossy floor and spawner in pre-carved tunnels, underwater magma hidden under
+  a stone roof and the water pond, and vines hanging under a jungle ceiling.
+
 - Four more feature bodies run in the data-driven decoration pass.
   `minecraft:spring_feature` drops a water or lava source into a rock pocket when the
   rock and hole counts around the anchor match the data, `minecraft:netherrack_replace_blobs`
