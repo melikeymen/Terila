@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The solid block predicate behind `environment_scan` now matches the game's solid
+  test: a block without collision, such as a plant or glow lichen, no longer counts as
+  a solid target. Before, a scan stopped at plants above the floor or at glow lichen
+  below the ceiling, which moved later patch anchors and the pinned moss floor and cave
+  vine counts.
 - A jigsaw block orientation now turns both of its faces. `up_north` and `down_west`
   keep a vertical front face, so a quarter turn moves the horizontal top face; before the
   rotator only turned the first half and left every `up_*` and `down_*` orientation still.
@@ -87,6 +92,16 @@ All notable changes to Terila, newest first. Format follows
   a warning instead of being placed everywhere.
 
 ### Added
+
+- Glow lichen is now placed by the data-driven decoration pass. The
+  `minecraft:multiface_growth` feature is read from the 26.4 features and placed
+  features data with its placement chain (`count`, `height_range`, `in_square`, the new
+  `surface_relative_threshold_filter` and `biome`). The pass resolves all 64 face masks
+  for both waterlogged states, places a face on an allowed host block and spreads from
+  a face to same-block, same-plane and wrap-around neighbours with the game's spread
+  chance and random stream. The sculk vein keeps its feature order slot but is not
+  placed because it has its own spreader. The nine chunk parity sample went from 16292
+  to 16007 mismatched blocks.
 
 - The worldgen feature tests grow from 67 to 84 cases. New cases cover the template
   rotator for stairs facing and corner shape, sign rotation steps, both faces of jigsaw

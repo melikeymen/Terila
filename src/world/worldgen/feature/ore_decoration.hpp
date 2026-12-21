@@ -314,7 +314,7 @@ namespace terila::world::worldgen {
                 for (std::size_t position = 0; position < order.size(); ++position) {
                     const Entry& entry = order[position];
                     if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0 &&
-                        entry.kelp < 0 && entry.seagrass < 0) {
+                        entry.kelp < 0 && entry.seagrass < 0 && entry.multiface < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -350,6 +350,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 kelp_column(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.multiface >= 0) {
+                        const MultifaceFeature& feature = multifaces_[static_cast<std::size_t>(
+                            entry.multiface)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                multiface(pass, feature, random, x, y, z);
                             });
                     }
                     else {
@@ -433,7 +441,7 @@ namespace terila::world::worldgen {
         struct Modifier {
             enum class Kind : std::uint8_t {
                 Count, Rarity, InSquare, HeightRange, Biome, Heightmap, Filter, Offset,
-                EnvironmentScan, NoiseBasedCount,
+                EnvironmentScan, NoiseBasedCount, SurfaceThreshold,
             };
 
             struct Anchor {
@@ -479,6 +487,8 @@ namespace terila::world::worldgen {
 
             Kind kind = Kind::Count;
             int heightmap = 0;
+            int surface_min = std::numeric_limits<int>::min();
+            int surface_max = std::numeric_limits<int>::max();
             int chance = 1;
             IntProvider count;
             bool trapezoid = false;
@@ -654,6 +664,26 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // A multiface growth such as glow lichen: faces painted on the solid blocks around a
+        // cave cell. Every face mask and its waterlogged form is resolved once while the data
+        // is read, so placement only looks up the state the current mask asks for. The slot in
+        // the face mask follows the game's direction order: down, up, north, south, west, east.
+        struct MultifaceFeature {
+            std::string name;
+            std::int32_t block = -1;
+            int search_range = 10;
+            bool can_place_on_floor = false;
+            bool can_place_on_ceiling = false;
+            bool can_place_on_wall = false;
+            float spread_chance = 0.5f;
+            std::unordered_set<std::int32_t> can_be_placed_on;
+            std::array<std::int32_t, 64> face_states{};
+            std::array<std::int32_t, 64> waterlogged_states{};
+            std::unordered_map<std::int32_t, int> state_mask;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -663,6 +693,7 @@ namespace terila::world::worldgen {
             int patch = -1;
             int kelp = -1;
             int seagrass = -1;
+            int multiface = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -1656,10 +1687,102 @@ namespace terila::world::worldgen {
                         ? parse_block_predicate(entry["allowed_search_condition"])
                         : BlockPredicate{ BlockPredicate::Kind::Always };
                 }
+                else if (type == "minecraft:surface_relative_threshold_filter") {
+                    modifier.kind = Modifier::Kind::SurfaceThreshold;
+                    const std::string heightmap =
+                        entry.value("heightmap", std::string("MOTION_BLOCKING"));
+                    if (heightmap == "MOTION_BLOCKING") {
+                        modifier.heightmap = 1;
+                    }
+                    else if (heightmap == "MOTION_BLOCKING_NO_LEAVES") {
+                        modifier.heightmap = 2;
+                    }
+                    else {
+                        modifier.heightmap = 0;
+                    }
+                    modifier.surface_min = entry.value("min_inclusive",
+                        std::numeric_limits<int>::min());
+                    modifier.surface_max = entry.value("max_inclusive",
+                        std::numeric_limits<int>::max());
+                }
                 else {
                     return false;
                 }
                 out.push_back(modifier);
+            }
+            return true;
+        }
+
+        // A multiface growth places a face on a solid block next to the anchor and then may
+        // spread from that face to the neighbouring faces of the same block and the blocks
+        // around it. Only the default spreader (glow lichen) is grown here: the sculk vein
+        // has its own spreader with sculk replacement rules, so its placed feature keeps its
+        // slot in the order but is not read.
+        bool parse_multiface_feature(const Json& config, MultifaceFeature& feature) const {
+            if (config.value("block", std::string()) != "minecraft:glow_lichen") {
+                return false;
+            }
+            const auto block = block_("minecraft:glow_lichen");
+            if (!block) {
+                return false;
+            }
+            feature.block = *block;
+            feature.search_range = config.value("search_range", 10);
+            if (feature.search_range < 1 || feature.search_range > 64) {
+                return false;
+            }
+            feature.can_place_on_floor = config.value("can_place_on_floor", false);
+            feature.can_place_on_ceiling = config.value("can_place_on_ceiling", false);
+            feature.can_place_on_wall = config.value("can_place_on_wall", false);
+            feature.spread_chance = config.value("chance_of_spreading", 0.5f);
+            if (feature.spread_chance < 0.0f || feature.spread_chance > 1.0f) {
+                return false;
+            }
+            const Json placed_on = config.value("can_be_placed_on", Json());
+            if (!placed_on.is_array()) {
+                return false;
+            }
+            for (const auto& entry : placed_on) {
+                if (!entry.is_string()) {
+                    return false;
+                }
+                if (const auto state = block_(entry.get<std::string>())) {
+                    feature.can_be_placed_on.insert(*state);
+                }
+            }
+            if (feature.can_be_placed_on.empty()) {
+                return false;
+            }
+            static constexpr const char* kFaces[6] = {
+                "down", "up", "north", "south", "west", "east" };
+            for (int mask = 0; mask < 64; ++mask) {
+                for (int logged = 0; logged < 2; ++logged) {
+                    std::vector<std::pair<std::string, std::string>> properties;
+                    properties.reserve(7);
+                    for (int face = 0; face < 6; ++face) {
+                        properties.emplace_back(kFaces[face],
+                            (mask & (1 << face)) != 0 ? "true" : "false");
+                    }
+                    properties.emplace_back("waterlogged", logged != 0 ? "true" : "false");
+                    const std::int32_t state = resolve_state("minecraft:glow_lichen", properties);
+                    if (state <= 0) {
+                        return false;
+                    }
+                    if (logged == 0) {
+                        feature.face_states[static_cast<std::size_t>(mask)] = state;
+                    }
+                    else {
+                        feature.waterlogged_states[static_cast<std::size_t>(mask)] = state;
+                    }
+                    feature.state_mask[state] = (mask << 1) | logged;
+                }
+            }
+            // A resolver without the block state table answers every property list with the
+            // default state. That would paint a faceless block, so the table must tell the
+            // first faces apart before the feature is kept.
+            if (feature.face_states[1] == feature.face_states[0] ||
+                feature.face_states[1] == feature.face_states[2]) {
+                return false;
             }
             return true;
         }
@@ -1828,6 +1951,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> disk_index_of;
             std::unordered_map<std::string, int> kelp_index_of;
             std::unordered_map<std::string, int> seagrass_index_of;
+            std::unordered_map<std::string, int> multiface_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -1882,6 +2006,18 @@ namespace terila::world::worldgen {
                     seagrass.biomes.assign(biome_names_.size(), 0);
                     seagrass_index_of[id] = static_cast<int>(seagrasses_.size());
                     seagrasses_.push_back(std::move(seagrass));
+                    continue;
+                }
+                if (configured_type == "minecraft:multiface_growth") {
+                    MultifaceFeature growth;
+                    growth.name = id;
+                    if (!parse_multiface_feature(config, growth) ||
+                        !parse_modifiers(data["placement"], growth.modifiers)) {
+                        continue;
+                    }
+                    growth.biomes.assign(biome_names_.size(), 0);
+                    multiface_index_of[id] = static_cast<int>(multifaces_.size());
+                    multifaces_.push_back(std::move(growth));
                     continue;
                 }
                 if (configured_type != "minecraft:ore") {
@@ -2036,6 +2172,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto multiface = multiface_index_of.find(entry.get<std::string>());
+                        if (multiface != multiface_index_of.end()) {
+                            MultifaceFeature& feature = multifaces_[static_cast<std::size_t>(
+                                multiface->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -2056,6 +2200,7 @@ namespace terila::world::worldgen {
             int patch = -1;
             int kelp = -1;
             int seagrass = -1;
+            int multiface = -1;
         };
 
         void build_order() {
@@ -2101,6 +2246,7 @@ namespace terila::world::worldgen {
                                 node.patch = find_patch(name);
                                 node.kelp = find_kelp(name);
                                 node.seagrass = find_seagrass(name);
+                                node.multiface = find_multiface(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -2190,7 +2336,8 @@ namespace terila::world::worldgen {
             for (int node : post) {
                 const Node& entry = nodes[static_cast<std::size_t>(node)];
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
-                    entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass });
+                    entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass,
+                    entry.multiface });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -2259,6 +2406,7 @@ namespace terila::world::worldgen {
                             node.patch = find_patch(name);
                             node.kelp = find_kelp(name);
                             node.seagrass = find_seagrass(name);
+                            node.multiface = find_multiface(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -2275,14 +2423,15 @@ namespace terila::world::worldgen {
                 for (const int index : extra) {
                     const Node& node = nodes[static_cast<std::size_t>(index)];
                     if (node.ore < 0 && node.disk < 0 && node.patch < 0 &&
-                        node.kelp < 0 && node.seagrass < 0) {
+                        node.kelp < 0 && node.seagrass < 0 && node.multiface < 0) {
                         continue;
                     }
                     if (steps_.size() <= static_cast<std::size_t>(node.step)) {
                         steps_.resize(static_cast<std::size_t>(node.step) + 1);
                     }
                     steps_[static_cast<std::size_t>(node.step)].push_back({ node.name,
-                        node.ore, node.disk, node.patch, node.kelp, node.seagrass });
+                        node.ore, node.disk, node.patch, node.kelp, node.seagrass,
+                        node.multiface });
                 }
             }
         }
@@ -2326,6 +2475,15 @@ namespace terila::world::worldgen {
         int find_seagrass(const std::string& name) const {
             for (std::size_t index = 0; index < seagrasses_.size(); ++index) {
                 if (seagrasses_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_multiface(const std::string& name) const {
+            for (std::size_t index = 0; index < multifaces_.size(); ++index) {
+                if (multifaces_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -2647,6 +2805,19 @@ namespace terila::world::worldgen {
                     }
                     break;
                 }
+                case Modifier::Kind::SurfaceThreshold: {
+                    // The game's getHeight answer is the first free cell above the top block,
+                    // so the threshold is measured from one above the floor height.
+                    const std::int64_t surface =
+                        static_cast<std::int64_t>(floor_height(pass, current_pos.x,
+                            current_pos.z, modifier.heightmap)) + 1;
+                    const std::int64_t lowest = surface + modifier.surface_min;
+                    const std::int64_t highest = surface + modifier.surface_max;
+                    if (current_pos.y >= lowest && current_pos.y <= highest) {
+                        produced.push_back(current_pos);
+                    }
+                    break;
+                }
                 }
                 if (current_pos.modifier + 1 < modifiers.size()) {
                     for (auto it = produced.rbegin(); it != produced.rend(); ++it) {
@@ -2658,6 +2829,227 @@ namespace terila::world::worldgen {
                 else {
                     for (const Pending& next : produced) {
                         body(next.x, next.y, next.z);
+                    }
+                }
+            }
+        }
+
+        // The six faces in the game's direction order: down, up, north, south, west, east.
+        static constexpr int kFaceDx[6] = { 0, 0, 0, 0, -1, 1 };
+        static constexpr int kFaceDy[6] = { -1, 1, 0, 0, 0, 0 };
+        static constexpr int kFaceDz[6] = { 0, 0, -1, 1, 0, 0 };
+
+        static int face_axis(int face) { return face < 2 ? 0 : (face < 4 ? 2 : 1); }
+
+        static void shuffle_faces(std::vector<int>& faces, RandomSource& random) {
+            for (std::size_t i = faces.size(); i > 1; --i) {
+                const std::size_t swap_to = static_cast<std::size_t>(
+                    random.next_legacy_int(static_cast<int>(i)));
+                std::swap(faces[i - 1], faces[swap_to]);
+            }
+        }
+
+        // The mask of a state of the growth block and whether it is waterlogged, or -1 for a
+        // block that is not the growth.
+        static int multiface_mask(const MultifaceFeature& feature, std::int32_t state,
+            bool& waterlogged) {
+            const auto found = feature.state_mask.find(state);
+            if (found == feature.state_mask.end()) {
+                return -1;
+            }
+            waterlogged = (found->second & 1) != 0;
+            return found->second >> 1;
+        }
+
+        // A face can be carried by a block whose face toward the growth is full. The pass has
+        // no block shapes, so the motion-blocking tag of the terrain stands in for a full face.
+        bool multiface_can_attach(const Pass& pass, int x, int y, int z) const {
+            const std::int32_t state = current(pass, x, y, z);
+            return state >= 0 && floor_tag_.find(state) != floor_tag_.end();
+        }
+
+        bool multiface_valid_placement(const Pass& pass, const MultifaceFeature& feature,
+            std::int32_t old_state, int x, int y, int z, int face) const {
+            bool logged = false;
+            const int mask = multiface_mask(feature, old_state, logged);
+            if (old_state != pass.view->air && old_state != pass.view->water && mask < 0) {
+                return false;
+            }
+            if (mask >= 0 && (mask & (1 << face)) != 0) {
+                return false;
+            }
+            return multiface_can_attach(pass, x + kFaceDx[face], y + kFaceDy[face],
+                z + kFaceDz[face]);
+        }
+
+        std::int32_t multiface_state_for(const MultifaceFeature& feature,
+            std::int32_t old_state, const DecorationView& view, int face) const {
+            int mask = 0;
+            bool logged = false;
+            const int existing = multiface_mask(feature, old_state, logged);
+            if (existing >= 0) {
+                mask = existing;
+            }
+            else if (old_state == view.water) {
+                logged = true;
+            }
+            mask |= 1 << face;
+            const std::size_t index = static_cast<std::size_t>(mask);
+            return logged ? feature.waterlogged_states[index] : feature.face_states[index];
+        }
+
+        bool multiface_can_spread_into(const Pass& pass, const MultifaceFeature& feature,
+            int x, int y, int z, int face) const {
+            const std::int32_t existing = current(pass, x, y, z);
+            if (existing < 0) {
+                return false;
+            }
+            bool logged = false;
+            const bool own = multiface_mask(feature, existing, logged) >= 0;
+            if (existing != pass.view->air && existing != pass.view->water && !own) {
+                return false;
+            }
+            return multiface_valid_placement(pass, feature, existing, x, y, z, face);
+        }
+
+        // One spread step from a face toward a direction: same block, same plane, then around
+        // the edge, and the first cell that accepts a face gets it.
+        bool multiface_spread_toward(Pass& pass, const MultifaceFeature& feature,
+            int x, int y, int z, std::int32_t state, int from_face, int spread) const {
+            if (face_axis(spread) == face_axis(from_face)) {
+                return false;
+            }
+            bool logged = false;
+            const int mask = multiface_mask(feature, state, logged);
+            if (mask < 0 || (mask & (1 << from_face)) == 0 ||
+                (mask & (1 << spread)) != 0) {
+                return false;
+            }
+            for (int type = 0; type < 3; ++type) {
+                int px = x;
+                int py = y;
+                int pz = z;
+                int face = spread;
+                if (type == 1) {
+                    px += kFaceDx[spread];
+                    py += kFaceDy[spread];
+                    pz += kFaceDz[spread];
+                    face = from_face;
+                }
+                else if (type == 2) {
+                    px += kFaceDx[spread] + kFaceDx[from_face];
+                    py += kFaceDy[spread] + kFaceDy[from_face];
+                    pz += kFaceDz[spread] + kFaceDz[from_face];
+                    face = spread ^ 1;
+                }
+                if (!multiface_can_spread_into(pass, feature, px, py, pz, face)) {
+                    continue;
+                }
+                const std::int32_t old = current(pass, px, py, pz);
+                const std::int32_t placed = multiface_state_for(feature, old, *pass.view, face);
+                if (placed < 0) {
+                    return false;
+                }
+                if (!writable(pass, px, py, pz)) {
+                    return false;
+                }
+                write(pass, px, py, pz, placed);
+                return true;
+            }
+            return false;
+        }
+
+        void multiface_spread(Pass& pass, const MultifaceFeature& feature, RandomSource& random,
+            int x, int y, int z, std::int32_t state, int from_face) const {
+            std::vector<int> order = { 0, 1, 2, 3, 4, 5 };
+            shuffle_faces(order, random);
+            for (int spread : order) {
+                if (multiface_spread_toward(pass, feature, x, y, z, state, from_face, spread)) {
+                    return;
+                }
+            }
+        }
+
+        // The growth at one cell: the first face direction whose neighbour can carry it gets
+        // the face, then the spread chance rolls and the spreader steps out once.
+        bool multiface_place_at(Pass& pass, const MultifaceFeature& feature, RandomSource& random,
+            int x, int y, int z, std::int32_t old_state, const std::vector<int>& directions) const {
+            for (int face : directions) {
+                const std::int32_t neighbour = current(pass, x + kFaceDx[face],
+                    y + kFaceDy[face], z + kFaceDz[face]);
+                if (neighbour < 0 || feature.can_be_placed_on.find(neighbour) ==
+                    feature.can_be_placed_on.end()) {
+                    continue;
+                }
+                if (!multiface_valid_placement(pass, feature, old_state, x, y, z, face)) {
+                    return false;
+                }
+                const std::int32_t placed = multiface_state_for(feature, old_state, *pass.view,
+                    face);
+                if (placed < 0) {
+                    return false;
+                }
+                if (writable(pass, x, y, z)) {
+                    write(pass, x, y, z, placed);
+                }
+                if (random.next_legacy_float() < feature.spread_chance) {
+                    multiface_spread(pass, feature, random, x, y, z, placed, face);
+                }
+                return true;
+            }
+            return false;
+        }
+
+        void multiface(Pass& pass, const MultifaceFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const std::int32_t origin_state = current(pass, x, y, z);
+            if (origin_state != pass.view->air && origin_state != pass.view->water) {
+                return;
+            }
+            std::vector<int> directions;
+            if (feature.can_place_on_ceiling) {
+                directions.push_back(1);
+            }
+            if (feature.can_place_on_floor) {
+                directions.push_back(0);
+            }
+            if (feature.can_place_on_wall) {
+                directions.push_back(2);
+                directions.push_back(5);
+                directions.push_back(3);
+                directions.push_back(4);
+            }
+            if (directions.empty()) {
+                return;
+            }
+            std::vector<int> shuffled = directions;
+            shuffle_faces(shuffled, random);
+            if (multiface_place_at(pass, feature, random, x, y, z, origin_state, shuffled)) {
+                return;
+            }
+            for (int search : shuffled) {
+                std::vector<int> placement;
+                for (int face : directions) {
+                    if (face != (search ^ 1)) {
+                        placement.push_back(face);
+                    }
+                }
+                shuffle_faces(placement, random);
+                // The 26.4 source tests the cell one step along the search direction on each
+                // round of the search range, so the range only bounds the repeats.
+                for (int step = 0; step < feature.search_range; ++step) {
+                    const int px = x + kFaceDx[search];
+                    const int py = y + kFaceDy[search];
+                    const int pz = z + kFaceDz[search];
+                    const std::int32_t state = current(pass, px, py, pz);
+                    bool logged = false;
+                    const bool own = multiface_mask(feature, state, logged) >= 0;
+                    if (state != pass.view->air && state != pass.view->water && !own) {
+                        break;
+                    }
+                    if (multiface_place_at(pass, feature, random, px, py, pz, state,
+                        placement)) {
+                        return;
                     }
                 }
             }
@@ -3509,6 +3901,7 @@ namespace terila::world::worldgen {
         std::vector<PatchFeature> patches_;
         std::vector<KelpFeature> kelps_;
         std::vector<SeagrassFeature> seagrasses_;
+        std::vector<MultifaceFeature> multifaces_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;
@@ -3531,8 +3924,15 @@ namespace terila::world::worldgen {
             return true;
         case Kind::Solid: {
             const std::int32_t state = OreDecoration::current(pass, px, py, pz);
-            return state >= 0 && state != pass.view->air && state != pass.view->water &&
-                state != pass.view->lava;
+            if (state < 0 || state == pass.view->air || state == pass.view->water ||
+                state == pass.view->lava) {
+                return false;
+            }
+            // A block without collision, such as glow lichen or a plant, is not solid. The
+            // motion-blocking tag of the terrain stands in for collision where the pass has
+            // no block shapes.
+            return pass.floor_tag == nullptr ||
+                pass.floor_tag->find(state) != pass.floor_tag->end();
         }
         case Kind::SturdyFace: {
             const std::int32_t state = OreDecoration::current(pass, px, py, pz);
