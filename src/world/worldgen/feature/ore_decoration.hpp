@@ -317,7 +317,8 @@ namespace terila::world::worldgen {
                         entry.kelp < 0 && entry.seagrass < 0 && entry.multiface < 0 &&
                         entry.spring < 0 && entry.blob < 0 && entry.spread < 0 &&
                         entry.room < 0 && entry.magma < 0 && entry.vines < 0 &&
-                        entry.lake < 0 && entry.forest < 0 && entry.ice < 0) {
+                        entry.lake < 0 && entry.forest < 0 && entry.ice < 0 &&
+                        entry.selector < 0 && entry.cluster < 0 && entry.large < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -440,6 +441,30 @@ namespace terila::world::worldgen {
                                 blue_ice(pass, feature, random, x, y, z);
                             });
                     }
+                    else if (entry.selector >= 0) {
+                        const SelectorFeature& feature = selectors_[static_cast<std::size_t>(
+                            entry.selector)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                speleothem_selector(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.cluster >= 0) {
+                        const SpeleothemClusterFeature& feature =
+                            clusters_[static_cast<std::size_t>(entry.cluster)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                speleothem_cluster(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.large >= 0) {
+                        const LargeSpeleothemFeature& feature =
+                            larges_[static_cast<std::size_t>(entry.large)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                large_speleothem(pass, feature, random, x, y, z);
+                            });
+                    }
                     else {
                         const SeagrassFeature& feature = seagrasses_[static_cast<std::size_t>(
                             entry.seagrass)];
@@ -535,14 +560,23 @@ namespace terila::world::worldgen {
             // trapezoid distribution. Every sample draws the way the game's provider draws.
             struct IntProvider {
                 enum class Kind : std::uint8_t {
-                    Constant, Uniform, Trapezoid, BiasedToBottom,
+                    Constant, Uniform, Trapezoid, BiasedToBottom, Clamped, ClampedNormal,
                 };
                 Kind kind = Kind::Constant;
                 int min = 0;
                 int max = 0;
                 int plateau = 0;
+                float mean = 0.0f;
+                float deviation = 0.0f;
+                Kind source_kind = Kind::Constant;
+                int source_min = 0;
+                int source_max = 0;
+                int source_plateau = 0;
+                float source_mean = 0.0f;
+                float source_deviation = 0.0f;
 
-                int sample(RandomSource& random) const {
+                static int draw(Kind kind, int min, int max, int plateau, float mean,
+                    float deviation, RandomSource& random) {
                     switch (kind) {
                     case Kind::Uniform:
                         return max <= min ? min
@@ -564,10 +598,26 @@ namespace terila::world::worldgen {
                         return min + random.next_legacy_int(plateau_end + 1) +
                             random.next_legacy_int(plateau_start + 1);
                     }
+                    case Kind::ClampedNormal: {
+                        const float gauss = mean + static_cast<float>(
+                            random.next_gaussian()) * deviation;
+                        const float clamped = std::clamp(gauss,
+                            static_cast<float>(min), static_cast<float>(max));
+                        return static_cast<int>(clamped);
+                    }
                     case Kind::Constant:
                     default:
                         return min;
                     }
+                }
+
+                int sample(RandomSource& random) const {
+                    if (kind == Kind::Clamped) {
+                        const int value = draw(source_kind, source_min, source_max,
+                            source_plateau, source_mean, source_deviation, random);
+                        return std::clamp(value, min, max);
+                    }
+                    return draw(kind, min, max, plateau, mean, deviation, random);
                 }
             };
 
@@ -594,6 +644,34 @@ namespace terila::world::worldgen {
             int step_y = 0;
             Anchor min_anchor;
             Anchor max_anchor;
+        };
+
+        // A float range the speleothem data carries: one constant, a uniform range over
+        // [min, max) or a clamped normal draw.
+        struct FloatProvider {
+            enum class Kind : std::uint8_t { Constant, Uniform, ClampedNormal };
+            Kind kind = Kind::Constant;
+            float value = 0.0f;
+            float min = 0.0f;
+            float max = 0.0f;
+            float mean = 0.0f;
+            float deviation = 0.0f;
+
+            float sample(RandomSource& random) const {
+                switch (kind) {
+                case Kind::Uniform:
+                    return min >= max ? min
+                        : random.next_legacy_float() * (max - min) + min;
+                case Kind::ClampedNormal: {
+                    const float gauss = mean + static_cast<float>(
+                        random.next_gaussian()) * deviation;
+                    return std::clamp(gauss, min, max);
+                }
+                case Kind::Constant:
+                default:
+                    return value;
+                }
+            }
         };
 
         struct OreFeature {
@@ -882,6 +960,98 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // The pointed block variants a speleothem grows with: tip direction, thickness,
+        // waterlogging and, for the icicle, whether the first block is attached to its base.
+        struct PointedStates {
+            std::int32_t base = -1;
+            bool has_attached = false;
+            std::array<std::int32_t, 40> states{};
+
+            static std::size_t index(bool up, int thickness, bool waterlogged, bool attached) {
+                return (((static_cast<std::size_t>(up ? 1 : 0) * 5 +
+                    static_cast<std::size_t>(thickness)) * 2 +
+                    static_cast<std::size_t>(waterlogged ? 1 : 0)) * 2 +
+                    static_cast<std::size_t>(attached ? 1 : 0));
+            }
+
+            std::int32_t get(bool up, int thickness, bool waterlogged, bool attached) const {
+                const std::int32_t first = states[index(up, thickness, waterlogged,
+                    has_attached && attached)];
+                if (first > 0) {
+                    return first;
+                }
+                return states[index(up, thickness, waterlogged, false)];
+            }
+        };
+
+        // A single pointed speleothem: the block it grows from, the pointed block states and
+        // the chances that widen the base patch and make the column two blocks tall.
+        struct SpeleothemFeature {
+            PointedStates pointed;
+            std::unordered_set<std::int32_t> replaceable;
+            float chance_taller = 0.2f;
+            float chance_directional = 0.7f;
+            float chance_radius2 = 0.5f;
+            float chance_radius3 = 0.5f;
+        };
+
+        // One branch of the simple selector: an inline placed speleothem with its own
+        // placement chain, run around the chosen origin.
+        struct SelectorBranch {
+            SpeleothemFeature feature;
+            std::vector<Modifier> modifiers;
+        };
+
+        struct SelectorFeature {
+            std::string name;
+            std::vector<SelectorBranch> branches;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // A cluster of pointed speleothems: a round patch of columns grown from the cave
+        // floor and ceiling around the origin, with optional water pools on the floor.
+        struct SpeleothemClusterFeature {
+            std::string name;
+            PointedStates pointed;
+            std::unordered_set<std::int32_t> replaceable;
+            int search_range = 12;
+            Modifier::IntProvider height;
+            Modifier::IntProvider radius;
+            Modifier::IntProvider layer_thickness;
+            int max_height_diff = 1;
+            int height_deviation = 3;
+            FloatProvider density;
+            FloatProvider wetness;
+            float chance_at_max = 0.1f;
+            int max_dist_edge = 3;
+            int max_dist_center = 8;
+            int placement_mode = 0;
+            bool transform_attached = false;
+            bool allow_water = true;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // A large dripstone or icicle: a cone hanging from the cave ceiling and a cone rising
+        // from the floor, bent by a wind vector that pushes the blocks sideways with depth.
+        struct LargeSpeleothemFeature {
+            std::string name;
+            PointedStates pointed;
+            std::unordered_set<std::int32_t> replaceable;
+            int search_range = 30;
+            Modifier::IntProvider column_radius;
+            FloatProvider height_scale;
+            float max_radius_ratio = 0.33f;
+            FloatProvider stalactite_bluntness;
+            FloatProvider stalagmite_bluntness;
+            FloatProvider wind_speed;
+            int min_radius_for_wind = 4;
+            float min_bluntness_for_wind = 0.6f;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -901,6 +1071,9 @@ namespace terila::world::worldgen {
             int lake = -1;
             int forest = -1;
             int ice = -1;
+            int selector = -1;
+            int cluster = -1;
+            int large = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -1048,7 +1221,8 @@ namespace terila::world::worldgen {
             return true;
         }
 
-        static bool parse_int_provider(const Json& value, Modifier::IntProvider& out) {
+        static bool parse_int_provider(const Json& value, Modifier::IntProvider& out,
+            int depth = 0) {
             if (value.is_number()) {
                 out = Modifier::IntProvider{};
                 out.min = out.max = static_cast<int>(value.get<double>());
@@ -1085,6 +1259,74 @@ namespace terila::world::worldgen {
                 out.min = value.value("min_inclusive", 0);
                 out.max = value.value("max_inclusive", 0);
                 return out.max >= out.min;
+            }
+            if (type == "minecraft:clamped") {
+                if (depth > 0) {
+                    return false;
+                }
+                Modifier::IntProvider source;
+                if (!parse_int_provider(value.value("source", Json()), source, depth + 1) ||
+                    source.kind == Modifier::IntProvider::Kind::Clamped ||
+                    source.kind == Modifier::IntProvider::Kind::ClampedNormal) {
+                    return false;
+                }
+                out = Modifier::IntProvider{};
+                out.kind = Modifier::IntProvider::Kind::Clamped;
+                out.min = value.value("min_inclusive", 0);
+                out.max = value.value("max_inclusive", 0);
+                if (out.max < out.min) {
+                    return false;
+                }
+                out.source_kind = source.kind;
+                out.source_min = source.min;
+                out.source_max = source.max;
+                out.source_plateau = source.plateau;
+                out.source_mean = source.mean;
+                out.source_deviation = source.deviation;
+                return true;
+            }
+            if (type == "minecraft:clamped_normal") {
+                out = Modifier::IntProvider{};
+                out.kind = Modifier::IntProvider::Kind::ClampedNormal;
+                out.mean = static_cast<float>(value.value("mean", 0.0));
+                out.deviation = static_cast<float>(value.value("deviation", 0.0));
+                out.min = value.value("min_inclusive", 0);
+                out.max = value.value("max_inclusive", 0);
+                return out.max >= out.min && out.deviation >= 0.0f;
+            }
+            return false;
+        }
+
+        static bool parse_float_provider(const Json& value, FloatProvider& out) {
+            if (value.is_number()) {
+                out = FloatProvider{};
+                out.value = static_cast<float>(value.get<double>());
+                return true;
+            }
+            if (!value.is_object()) {
+                return false;
+            }
+            const std::string type = value.value("type", std::string());
+            if (type == "minecraft:constant") {
+                out = FloatProvider{};
+                out.value = static_cast<float>(value.value("value", 0.0));
+                return true;
+            }
+            if (type == "minecraft:uniform") {
+                out = FloatProvider{};
+                out.kind = FloatProvider::Kind::Uniform;
+                out.min = static_cast<float>(value.value("min_inclusive", 0.0));
+                out.max = static_cast<float>(value.value("max_exclusive", 0.0));
+                return out.max >= out.min;
+            }
+            if (type == "minecraft:clamped_normal") {
+                out = FloatProvider{};
+                out.kind = FloatProvider::Kind::ClampedNormal;
+                out.mean = static_cast<float>(value.value("mean", 0.0));
+                out.deviation = static_cast<float>(value.value("deviation", 0.0));
+                out.min = static_cast<float>(value.value("min", 0.0));
+                out.max = static_cast<float>(value.value("max", 0.0));
+                return out.max >= out.min && out.deviation >= 0.0f;
             }
             return false;
         }
@@ -2296,6 +2538,261 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        bool parse_replaceable(const Json& value,
+            std::unordered_set<std::int32_t>& out, bool allow_empty) const {
+            if (value.is_string()) {
+                const std::string id = value.get<std::string>();
+                if (!id.empty() && id.front() == '#') {
+                    const auto tag = tags_.find(id.substr(1));
+                    if (tag == tags_.end()) {
+                        return false;
+                    }
+                    out.insert(tag->second.begin(), tag->second.end());
+                }
+                else if (const auto state = block_(id)) {
+                    out.insert(*state);
+                }
+                else {
+                    return false;
+                }
+            }
+            else if (value.is_array()) {
+                for (const auto& entry : value) {
+                    if (!entry.is_string()) {
+                        return false;
+                    }
+                    const std::string id = entry.get<std::string>();
+                    if (!id.empty() && id.front() == '#') {
+                        const auto tag = tags_.find(id.substr(1));
+                        if (tag == tags_.end()) {
+                            return false;
+                        }
+                        out.insert(tag->second.begin(), tag->second.end());
+                    }
+                    else if (const auto state = block_(id)) {
+                        out.insert(*state);
+                    }
+                    else {
+                        return false;
+                    }
+                }
+            }
+            else {
+                return false;
+            }
+            return allow_empty || !out.empty();
+        }
+
+        bool parse_pointed_states(const Json& base_value, const Json& pointed_value,
+            PointedStates& out) const {
+            StateSpec base;
+            StateSpec pointed;
+            if (!parse_state_spec(base_value, base) ||
+                !parse_state_spec(pointed_value, pointed)) {
+                return false;
+            }
+            out.base = resolve_state(base.block, base.properties);
+            if (out.base < 0) {
+                return false;
+            }
+            if (pointed.block != "minecraft:pointed_dripstone" &&
+                pointed.block != "minecraft:icicle" &&
+                pointed.block != "minecraft:sulfur_spike") {
+                return false;
+            }
+            out.has_attached = pointed.block == "minecraft:icicle";
+            static constexpr const char* kDirs[2] = { "down", "up" };
+            static constexpr const char* kThickness[5] = {
+                "base", "middle", "frustum", "tip", "tip_merge" };
+            for (int direction = 0; direction < 2; ++direction) {
+                for (int thickness = 0; thickness < 5; ++thickness) {
+                    for (int waterlogged = 0; waterlogged < 2; ++waterlogged) {
+                        const int attached_count = out.has_attached ? 2 : 1;
+                        for (int attached = 0; attached < attached_count; ++attached) {
+                            std::vector<std::pair<std::string, std::string>> properties = {
+                                { "vertical_direction", kDirs[direction] },
+                                { "thickness", kThickness[thickness] },
+                                { "waterlogged", waterlogged != 0 ? "true" : "false" } };
+                            if (out.has_attached) {
+                                properties.emplace_back("attached",
+                                    attached != 0 ? "true" : "false");
+                            }
+                            const std::int32_t state = resolve_state(pointed.block, properties);
+                            if (state < 0) {
+                                return false;
+                            }
+                            out.states[PointedStates::index(direction == 1, thickness,
+                                waterlogged != 0, attached != 0)] = state;
+                        }
+                    }
+                }
+            }
+            return out.states[PointedStates::index(false, 3, false, false)] > 0;
+        }
+
+        bool parse_speleothem_config(const Json& config, SpeleothemFeature& out) const {
+            if (config.value("type", std::string()) != "minecraft:speleothem") {
+                return false;
+            }
+            if (!parse_pointed_states(config.value("base_block", Json()),
+                config.value("pointed_block", Json()), out.pointed)) {
+                return false;
+            }
+            if (!parse_replaceable(config.value("replaceable_blocks", Json()),
+                out.replaceable, false)) {
+                return false;
+            }
+            out.chance_taller = static_cast<float>(
+                config.value("chance_of_taller_generation", 0.2));
+            out.chance_directional = static_cast<float>(
+                config.value("chance_of_directional_spread", 0.7));
+            out.chance_radius2 = static_cast<float>(
+                config.value("chance_of_spread_radius2", 0.5));
+            out.chance_radius3 = static_cast<float>(
+                config.value("chance_of_spread_radius3", 0.5));
+            return true;
+        }
+
+        bool parse_selector_feature(const Json& config, SelectorFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:simple_random_selector" ||
+                !config.contains("features") || !config["features"].is_array() ||
+                config["features"].size() == 0) {
+                return false;
+            }
+            for (const auto& entry : config["features"]) {
+                if (!entry.is_object()) {
+                    return false;
+                }
+                const Json& inner = entry.value("feature", Json());
+                if (!inner.is_object()) {
+                    return false;
+                }
+                const Json& configured =
+                    inner.contains("feature") && inner["feature"].is_object()
+                    ? inner["feature"] : inner;
+                SelectorBranch branch;
+                if (!parse_speleothem_config(configured, branch.feature) ||
+                    !parse_modifiers(entry.value("placement", Json()), branch.modifiers)) {
+                    return false;
+                }
+                feature.branches.push_back(std::move(branch));
+            }
+            return !feature.branches.empty();
+        }
+
+        bool parse_cluster_feature(const Json& config,
+            SpeleothemClusterFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:speleothem_cluster") {
+                return false;
+            }
+            if (!parse_pointed_states(config.value("base_block", Json()),
+                config.value("pointed_block", Json()), feature.pointed)) {
+                return false;
+            }
+            if (!parse_replaceable(config.value("replaceable_blocks", Json()),
+                feature.replaceable, true)) {
+                return false;
+            }
+            feature.search_range = config.value("floor_to_ceiling_search_range", 12);
+            if (feature.search_range < 1 || feature.search_range > 512) {
+                return false;
+            }
+            if (!parse_int_provider(config.value("height", Json()), feature.height) ||
+                !parse_int_provider(config.value("radius", Json()), feature.radius) ||
+                !parse_int_provider(config.value("speleothem_block_layer_thickness", Json()),
+                    feature.layer_thickness)) {
+                return false;
+            }
+            feature.max_height_diff =
+                config.value("max_stalagmite_stalactite_height_diff", 1);
+            feature.height_deviation = config.value("height_deviation", 3);
+            if (feature.max_height_diff < 0 || feature.max_height_diff > 64 ||
+                feature.height_deviation < 1 || feature.height_deviation > 64) {
+                return false;
+            }
+            if (!parse_float_provider(config.value("density", Json()), feature.density) ||
+                !parse_float_provider(config.value("wetness", Json()), feature.wetness)) {
+                return false;
+            }
+            feature.chance_at_max = static_cast<float>(
+                config.value("chance_of_speleothem_at_max_distance_from_center", 0.1));
+            feature.max_dist_edge =
+                config.value("max_distance_from_edge_affecting_chance_of_speleothem", 3);
+            feature.max_dist_center =
+                config.value("max_distance_from_center_affecting_height_bias", 8);
+            if (feature.max_dist_edge < 1 || feature.max_dist_center < 1) {
+                return false;
+            }
+            if (config.contains("placement_options") &&
+                config["placement_options"].is_object()) {
+                const Json& options = config["placement_options"];
+                const std::string mode =
+                    options.value("placement_mode", std::string("floor_and_ceiling"));
+                if (mode == "floor_and_ceiling") {
+                    feature.placement_mode = 0;
+                }
+                else if (mode == "floor_only") {
+                    feature.placement_mode = 1;
+                }
+                else if (mode == "ceiling_only") {
+                    feature.placement_mode = 2;
+                }
+                else {
+                    return false;
+                }
+                const std::string transformer =
+                    options.value("base_block_transformer", std::string("none"));
+                if (transformer == "set_attached") {
+                    feature.transform_attached = true;
+                }
+                else if (transformer != "none") {
+                    return false;
+                }
+                feature.allow_water = options.value("allow_water_placement", true);
+            }
+            return true;
+        }
+
+        bool parse_large_feature(const Json& config, LargeSpeleothemFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:large_speleothem") {
+                return false;
+            }
+            StateSpec base;
+            if (!parse_state_spec(config.value("base_block", Json()), base)) {
+                return false;
+            }
+            feature.pointed.base = resolve_state(base.block, base.properties);
+            if (feature.pointed.base < 0) {
+                return false;
+            }
+            if (!parse_replaceable(config.value("replaceable_blocks", Json()),
+                feature.replaceable, false)) {
+                return false;
+            }
+            feature.search_range = config.value("floor_to_ceiling_search_range", 30);
+            if (feature.search_range < 1 || feature.search_range > 512) {
+                return false;
+            }
+            feature.max_radius_ratio = static_cast<float>(
+                config.value("max_column_radius_to_cave_height_ratio", 0.33));
+            feature.min_radius_for_wind = config.value("min_radius_for_wind", 4);
+            feature.min_bluntness_for_wind = static_cast<float>(
+                config.value("min_bluntness_for_wind", 0.6));
+            if (!parse_int_provider(config.value("column_radius", Json()),
+                    feature.column_radius) ||
+                !parse_float_provider(config.value("height_scale", Json()),
+                    feature.height_scale) ||
+                !parse_float_provider(config.value("stalactite_bluntness", Json()),
+                    feature.stalactite_bluntness) ||
+                !parse_float_provider(config.value("stalagmite_bluntness", Json()),
+                    feature.stalagmite_bluntness) ||
+                !parse_float_provider(config.value("wind_speed", Json()),
+                    feature.wind_speed)) {
+                return false;
+            }
+            return feature.column_radius.min >= 1 && feature.column_radius.max <= 16;
+        }
+
         // The kelp column: only the stalk the ocean grows is read here, so the columns of
         // sugar cane, cactus and the cave vines keep their own existing rules.
         bool parse_kelp_feature(const Json& config, KelpFeature& feature) const {
@@ -2470,6 +2967,9 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> lake_index_of;
             std::unordered_map<std::string, int> forest_index_of;
             std::unordered_map<std::string, int> ice_index_of;
+            std::unordered_map<std::string, int> selector_index_of;
+            std::unordered_map<std::string, int> cluster_index_of;
+            std::unordered_map<std::string, int> large_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -2644,6 +3144,42 @@ namespace terila::world::worldgen {
                     ice_feature.biomes.assign(biome_names_.size(), 0);
                     ice_index_of[id] = static_cast<int>(ices_.size());
                     ices_.push_back(std::move(ice_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:simple_random_selector") {
+                    SelectorFeature selector_feature;
+                    selector_feature.name = id;
+                    if (!parse_selector_feature(config, selector_feature) ||
+                        !parse_modifiers(data["placement"], selector_feature.modifiers)) {
+                        continue;
+                    }
+                    selector_feature.biomes.assign(biome_names_.size(), 0);
+                    selector_index_of[id] = static_cast<int>(selectors_.size());
+                    selectors_.push_back(std::move(selector_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:speleothem_cluster") {
+                    SpeleothemClusterFeature cluster_feature;
+                    cluster_feature.name = id;
+                    if (!parse_cluster_feature(config, cluster_feature) ||
+                        !parse_modifiers(data["placement"], cluster_feature.modifiers)) {
+                        continue;
+                    }
+                    cluster_feature.biomes.assign(biome_names_.size(), 0);
+                    cluster_index_of[id] = static_cast<int>(clusters_.size());
+                    clusters_.push_back(std::move(cluster_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:large_speleothem") {
+                    LargeSpeleothemFeature large_feature;
+                    large_feature.name = id;
+                    if (!parse_large_feature(config, large_feature) ||
+                        !parse_modifiers(data["placement"], large_feature.modifiers)) {
+                        continue;
+                    }
+                    large_feature.biomes.assign(biome_names_.size(), 0);
+                    large_index_of[id] = static_cast<int>(larges_.size());
+                    larges_.push_back(std::move(large_feature));
                     continue;
                 }
                 if (configured_type != "minecraft:ore" &&
@@ -2880,6 +3416,30 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto selector = selector_index_of.find(entry.get<std::string>());
+                        if (selector != selector_index_of.end()) {
+                            SelectorFeature& feature = selectors_[static_cast<std::size_t>(
+                                selector->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto cluster = cluster_index_of.find(entry.get<std::string>());
+                        if (cluster != cluster_index_of.end()) {
+                            SpeleothemClusterFeature& feature =
+                                clusters_[static_cast<std::size_t>(cluster->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto large = large_index_of.find(entry.get<std::string>());
+                        if (large != large_index_of.end()) {
+                            LargeSpeleothemFeature& feature =
+                                larges_[static_cast<std::size_t>(large->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -2910,6 +3470,9 @@ namespace terila::world::worldgen {
             int lake = -1;
             int forest = -1;
             int ice = -1;
+            int selector = -1;
+            int cluster = -1;
+            int large = -1;
         };
 
         void build_order() {
@@ -2965,6 +3528,9 @@ namespace terila::world::worldgen {
                                 node.lake = find_lake(name);
                                 node.forest = find_forest(name);
                                 node.ice = find_ice(name);
+                                node.selector = find_selector(name);
+                                node.cluster = find_cluster(name);
+                                node.large = find_large(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -3056,7 +3622,8 @@ namespace terila::world::worldgen {
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
                     entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass,
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
-                    entry.magma, entry.vines, entry.lake, entry.forest, entry.ice });
+                    entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
+                    entry.selector, entry.cluster, entry.large });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -3135,6 +3702,9 @@ namespace terila::world::worldgen {
                             node.lake = find_lake(name);
                             node.forest = find_forest(name);
                             node.ice = find_ice(name);
+                            node.selector = find_selector(name);
+                            node.cluster = find_cluster(name);
+                            node.large = find_large(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -3158,7 +3728,8 @@ namespace terila::world::worldgen {
                     steps_[static_cast<std::size_t>(node.step)].push_back({ node.name,
                         node.ore, node.disk, node.patch, node.kelp, node.seagrass,
                         node.multiface, node.spring, node.blob, node.spread, node.room,
-                        node.magma, node.vines, node.lake, node.forest, node.ice });
+                        node.magma, node.vines, node.lake, node.forest, node.ice,
+                        node.selector, node.cluster, node.large });
                 }
             }
         }
@@ -3298,6 +3869,33 @@ namespace terila::world::worldgen {
             return -1;
         }
 
+        int find_selector(const std::string& name) const {
+            for (std::size_t index = 0; index < selectors_.size(); ++index) {
+                if (selectors_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_cluster(const std::string& name) const {
+            for (std::size_t index = 0; index < clusters_.size(); ++index) {
+                if (clusters_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_large(const std::string& name) const {
+            for (std::size_t index = 0; index < larges_.size(); ++index) {
+                if (larges_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
         // The order the biome source hands its biomes to the sorter. The parameter list of the
         // source is that order; a checkout without it falls back to the registry order.
         // The overworld biome list on its own, the way the pass has always read it: the
@@ -3385,9 +3983,56 @@ namespace terila::world::worldgen {
                 std::sin(static_cast<double>(index) * 9.587379924285257e-5)));
         }
 
+        static const std::array<float, 65536>& mth_sine_table() {
+            static const std::array<float, 65536> table = [] {
+                std::array<float, 65536> values{};
+                for (int i = 0; i < 65536; ++i) {
+                    values[static_cast<std::size_t>(i)] =
+                        static_cast<float>(std::sin(static_cast<double>(i) /
+                            10430.378350470453));
+                }
+                values[0] = 0.0f;
+                values[16384] = 1.0f;
+                values[32768] = 0.0f;
+                values[49152] = -1.0f;
+                return values;
+            }();
+            return table;
+        }
+
+        static float mth_sin_exact(double value) {
+            const auto& table = mth_sine_table();
+            if (value >= 0.0) {
+                const long index = static_cast<long>(value * 10430.378350470453 + 0.5) &
+                    65535L;
+                return table[static_cast<std::size_t>(index)];
+            }
+            const long index = static_cast<long>(-value * 10430.378350470453 + 0.5) &
+                65535L;
+            return -table[static_cast<std::size_t>(index)];
+        }
+
+        static float mth_cos_exact(double value) {
+            const auto& table = mth_sine_table();
+            if (value >= 0.0) {
+                const long index = static_cast<long>(value * 10430.378350470453 + 16384.0 +
+                    0.5) & 65535L;
+                return table[static_cast<std::size_t>(index)];
+            }
+            const long index = static_cast<long>(-value * 10430.378350470453 + 16384.0 +
+                0.5) & 65535L;
+            return table[static_cast<std::size_t>(index)];
+        }
+
         static const detail::BiomeInfoNoise& biome_info_noise() {
             static const detail::BiomeInfoNoise noise;
             return noise;
+        }
+
+        bool state_in_tag(const char* name, std::int32_t state) const {
+            const auto tag = tags_.find(name);
+            return state >= 0 && tag != tags_.end() &&
+                tag->second.find(state) != tag->second.end();
         }
 
         // Whether a block counts as a motion-blocking floor block for the ocean-floor
@@ -3470,6 +4115,15 @@ namespace terila::world::worldgen {
         void place_feature(Pass& pass, const std::vector<Modifier>& modifiers,
             const std::vector<std::uint8_t>& biomes, RandomSource& random,
             std::int32_t origin_x, std::int32_t origin_z, Body&& body) const {
+            place_from(pass, modifiers, biomes, random, origin_x, pass.view->min_y,
+                origin_z, std::forward<Body>(body));
+        }
+
+        template <typename Body>
+        void place_from(Pass& pass, const std::vector<Modifier>& modifiers,
+            const std::vector<std::uint8_t>& biomes, RandomSource& random,
+            std::int32_t origin_x, std::int32_t origin_y, std::int32_t origin_z,
+            Body&& body) const {
             struct Pending {
                 std::int32_t x = 0;
                 std::int32_t y = 0;
@@ -3477,14 +4131,14 @@ namespace terila::world::worldgen {
                 std::size_t modifier = 0;
             };
             if (modifiers.empty()) {
-                body(origin_x, pass.view->min_y, origin_z);
+                body(origin_x, origin_y, origin_z);
                 return;
             }
             std::vector<Pending> stack;
             std::vector<Pending> produced;
             stack.reserve(128);
             produced.reserve(128);
-            stack.push_back({ origin_x, pass.view->min_y, origin_z, 0 });
+            stack.push_back({ origin_x, origin_y, origin_z, 0 });
             while (!stack.empty()) {
                 const Pending current_pos = stack.back();
                 stack.pop_back();
@@ -4324,6 +4978,693 @@ namespace terila::world::worldgen {
                         break;
                     }
                 }
+            }
+        }
+
+        // A pointed speleothem grows from a base block that touches the anchor. The base
+        // block sits above for a stalactite and below for a stalagmite; a patch of base
+        // blocks spreads over the ground first, then the pointed column is written tipward.
+        bool speleo_base(const PointedStates& pointed,
+            const std::unordered_set<std::int32_t>& replaceable, std::int32_t state) const {
+            return state >= 0 && (state == pointed.base ||
+                replaceable.find(state) != replaceable.end());
+        }
+
+        bool speleo_pointed(const PointedStates& pointed, std::int32_t state) const {
+            if (state < 0) {
+                return false;
+            }
+            for (const std::int32_t id : pointed.states) {
+                if (id == state) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void grow_speleothem(Pass& pass, bool up, int x, int y, int z, int height,
+            bool merge, const PointedStates& pointed,
+            const std::unordered_set<std::int32_t>& replaceable,
+            bool transform_attached) const {
+            const int behind_y = y + (up ? -1 : 1);
+            if (!speleo_base(pointed, replaceable, current(pass, x, behind_y, z))) {
+                return;
+            }
+            int py = y;
+            for (int remaining = height; remaining > 0; --remaining) {
+                const bool column_base = remaining == height;
+                int thickness = 1;
+                if (remaining == 2) {
+                    thickness = 2;
+                }
+                else if (remaining == 1) {
+                    thickness = merge ? 4 : 3;
+                }
+                else if (column_base) {
+                    thickness = 0;
+                }
+                const bool attached = transform_attached && column_base;
+                const bool water = current(pass, x, py, z) == pass.view->water;
+                const std::int32_t state = pointed.get(up, thickness, water, attached);
+                if (state > 0 && writable(pass, x, py, z)) {
+                    write(pass, x, py, z, state);
+                }
+                py += up ? 1 : -1;
+            }
+        }
+
+        void speleothem(Pass& pass, const SpeleothemFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const PointedStates& pointed = feature.pointed;
+            const bool can_above = speleo_base(pointed, feature.replaceable,
+                current(pass, x, y + 1, z));
+            const bool can_below = speleo_base(pointed, feature.replaceable,
+                current(pass, x, y - 1, z));
+            bool up = false;
+            if (can_above && can_below) {
+                up = !random.next_legacy_boolean();
+            }
+            else if (can_above) {
+                up = false;
+            }
+            else if (can_below) {
+                up = true;
+            }
+            else {
+                return;
+            }
+            const int root_y = up ? y - 1 : y + 1;
+            const auto place_base = [&](int px, int py, int pz) {
+                const std::int32_t state = current(pass, px, py, pz);
+                if (feature.replaceable.find(state) != feature.replaceable.end() &&
+                    writable(pass, px, py, pz)) {
+                    write(pass, px, py, pz, pointed.base);
+                }
+            };
+            place_base(x, root_y, z);
+            static constexpr int kHorizontal[4] = { 2, 5, 3, 4 };
+            for (int index = 0; index < 4; ++index) {
+                if (random.next_legacy_float() > feature.chance_directional) {
+                    continue;
+                }
+                const int face = kHorizontal[index];
+                const int px1 = x + kFaceDx[face];
+                const int pz1 = z + kFaceDz[face];
+                place_base(px1, root_y, pz1);
+                if (random.next_legacy_float() > feature.chance_radius2) {
+                    continue;
+                }
+                const int face2 = random.next_legacy_int(6);
+                const int px2 = px1 + kFaceDx[face2];
+                const int py2 = root_y + kFaceDy[face2];
+                const int pz2 = pz1 + kFaceDz[face2];
+                place_base(px2, py2, pz2);
+                if (random.next_legacy_float() > feature.chance_radius3) {
+                    continue;
+                }
+                const int face3 = random.next_legacy_int(6);
+                place_base(px2 + kFaceDx[face3], py2 + kFaceDy[face3],
+                    pz2 + kFaceDz[face3]);
+            }
+            int height = 1;
+            if (random.next_legacy_float() < feature.chance_taller) {
+                const int front_y = y + (up ? 1 : -1);
+                const std::int32_t front = current(pass, x, front_y, z);
+                if (is_air_state(pass, front) || front == pass.view->water) {
+                    height = 2;
+                }
+            }
+            grow_speleothem(pass, up, x, y, z, height, false, pointed,
+                feature.replaceable, false);
+        }
+
+        void speleothem_selector(Pass& pass, const SelectorFeature& feature,
+            RandomSource& random, int x, int y, int z) const {
+            if (feature.branches.empty()) {
+                return;
+            }
+            const std::size_t chosen = static_cast<std::size_t>(
+                random.next_legacy_int(static_cast<int>(feature.branches.size())));
+            const SelectorBranch& branch = feature.branches[chosen];
+            static const std::vector<std::uint8_t> no_biomes;
+            place_from(pass, branch.modifiers, no_biomes, random, x, y, z,
+                [&](int px, int py, int pz) {
+                    speleothem(pass, branch.feature, random, px, py, pz);
+                });
+        }
+
+        struct ScannedColumn {
+            bool has_floor = false;
+            bool has_ceiling = false;
+            int floor = 0;
+            int ceiling = 0;
+        };
+
+        template <typename Inside, typename Edge>
+        bool scan_column(Pass& pass, int x, int y, int z, int range, const Inside& inside,
+            const Edge& edge, ScannedColumn& out) const {
+            if (!inside(current(pass, x, y, z))) {
+                return false;
+            }
+            out = ScannedColumn{};
+            int cursor = y;
+            for (int i = 1; i < range && inside(current(pass, x, cursor, z)); ++i) {
+                ++cursor;
+            }
+            if (edge(current(pass, x, cursor, z))) {
+                out.has_ceiling = true;
+                out.ceiling = cursor;
+            }
+            cursor = y;
+            for (int i = 1; i < range && inside(current(pass, x, cursor, z)); ++i) {
+                --cursor;
+            }
+            if (edge(current(pass, x, cursor, z))) {
+                out.has_floor = true;
+                out.floor = cursor;
+            }
+            return true;
+        }
+
+        static float mth_clamped_map_float(float value, float from_min, float from_max,
+            float to_min, float to_max) {
+            const float factor = (value - from_min) / (from_max - from_min);
+            if (factor < 0.0f) {
+                return to_min;
+            }
+            if (factor > 1.0f) {
+                return to_max;
+            }
+            return to_min + factor * (to_max - to_min);
+        }
+
+        static double mth_clamped_map_double(double value, double from_min,
+            double from_max, double to_min, double to_max) {
+            const double factor = (value - from_min) / (from_max - from_min);
+            if (factor < 0.0) {
+                return to_min;
+            }
+            if (factor > 1.0) {
+                return to_max;
+            }
+            return to_min + factor * (to_max - to_min);
+        }
+
+        static double speleothem_height_curve(double xz_distance, double speleothem_radius,
+            double scale, double bluntness) {
+            if (xz_distance < bluntness) {
+                xz_distance = bluntness;
+            }
+            const double r = xz_distance / speleothem_radius * 0.384;
+            const double part1 = 0.75 * std::pow(r, 1.3333333333333333);
+            const double part2 = std::pow(r, 0.6666666666666666);
+            const double part3 = 0.3333333333333333 * std::log(r);
+            double relative = scale * (part1 - part2 - part3);
+            relative = std::max(relative, 0.0);
+            return relative / 0.384 * speleothem_radius;
+        }
+
+        double cluster_chance(int x_radius, int z_radius, int dx, int dz,
+            const SpeleothemClusterFeature& feature) const {
+            const int x_edge = x_radius - std::abs(dx);
+            const int z_edge = z_radius - std::abs(dz);
+            const int distance = std::min(x_edge, z_edge);
+            return static_cast<double>(mth_clamped_map_float(
+                static_cast<float>(distance), 0.0f,
+                static_cast<float>(feature.max_dist_edge), feature.chance_at_max, 1.0f));
+        }
+
+        int cluster_speleo_height(RandomSource& random, int dx, int dz, float density,
+            int max_height, const SpeleothemClusterFeature& feature) const {
+            if (random.next_legacy_float() > density) {
+                return 0;
+            }
+            const int distance = std::abs(dx) + std::abs(dz);
+            const double mapped = mth_clamped_map_double(static_cast<double>(distance), 0.0,
+                static_cast<double>(feature.max_dist_center),
+                static_cast<double>(max_height) / 2.0, 0.0);
+            const float height_mean = static_cast<float>(mapped);
+            const float gauss = height_mean + static_cast<float>(
+                random.next_gaussian()) * static_cast<float>(feature.height_deviation);
+            const float clamped = std::clamp(gauss, 0.0f,
+                static_cast<float>(max_height));
+            return static_cast<int>(clamped);
+        }
+
+        int cluster_max_height(const SpeleothemClusterFeature& feature,
+            const ScannedColumn& scanned, int cluster_height) const {
+            if (feature.placement_mode != 0 && scanned.has_floor && scanned.has_ceiling) {
+                return std::min(cluster_height, scanned.ceiling - scanned.floor - 1);
+            }
+            return cluster_height;
+        }
+
+        void cluster_replace_with_base(Pass& pass, const SpeleothemClusterFeature& feature,
+            int x, int y, int z, int count, bool up) const {
+            int py = y;
+            for (int i = 0; i < count; ++i) {
+                const std::int32_t state = current(pass, x, py, z);
+                if (feature.replaceable.find(state) == feature.replaceable.end()) {
+                    return;
+                }
+                if (writable(pass, x, py, z)) {
+                    write(pass, x, py, z, feature.pointed.base);
+                }
+                py += up ? 1 : -1;
+            }
+        }
+
+        bool cluster_adjacent_water(const Pass& pass, int x, int y, int z) const {
+            const std::int32_t state = current(pass, x, y, z);
+            if (state < 0) {
+                return false;
+            }
+            return state_in_tag("minecraft:base_stone_overworld", state) ||
+                state == pass.view->water;
+        }
+
+        bool cluster_can_place_pool(const Pass& pass,
+            const SpeleothemClusterFeature& feature, int x, int y, int z) const {
+            const std::int32_t state = current(pass, x, y, z);
+            if (state == pass.view->water || state == feature.pointed.base ||
+                speleo_pointed(feature.pointed, state)) {
+                return false;
+            }
+            if (current(pass, x, y + 1, z) == pass.view->water) {
+                return false;
+            }
+            static constexpr int kHorizontal[4] = { 2, 5, 3, 4 };
+            for (int index = 0; index < 4; ++index) {
+                const int face = kHorizontal[index];
+                if (!cluster_adjacent_water(pass, x + kFaceDx[face], y,
+                    z + kFaceDz[face])) {
+                    return false;
+                }
+            }
+            return cluster_adjacent_water(pass, x, y - 1, z);
+        }
+
+        template <typename CanPlace>
+        int cluster_available_height(const Pass& pass, int x, int y, int z, bool up,
+            int desired, const CanPlace& can_place) const {
+            int available = 0;
+            int py = y;
+            while (available < desired && can_place(current(pass, x, py, z))) {
+                ++available;
+                py += up ? 1 : -1;
+            }
+            return available;
+        }
+
+        template <typename CanPlace, typename ValidEdge>
+        void cluster_column(Pass& pass, const SpeleothemClusterFeature& feature,
+            RandomSource& random, int pos_x, int pos_y, int pos_z, int dx, int dz,
+            float wetness, double chance, int cluster_height, float density,
+            const CanPlace& can_place, const ValidEdge& valid_edge) const {
+            ScannedColumn scanned;
+            if (!scan_column(pass, pos_x, pos_y, pos_z, feature.search_range, can_place,
+                valid_edge, scanned)) {
+                return;
+            }
+            ScannedColumn placement;
+            placement.floor = scanned.floor;
+            placement.has_floor = scanned.has_floor && feature.placement_mode != 2;
+            placement.ceiling = scanned.ceiling;
+            placement.has_ceiling = scanned.has_ceiling && feature.placement_mode != 1;
+            if (!placement.has_ceiling && !placement.has_floor) {
+                return;
+            }
+            const bool has_ceiling = placement.has_ceiling;
+            const int ceiling_y = placement.ceiling;
+            bool has_floor = placement.has_floor;
+            int floor_y = placement.floor;
+            const bool want_pool = random.next_legacy_float() < wetness;
+            if (want_pool && has_floor &&
+                cluster_can_place_pool(pass, feature, pos_x, floor_y, pos_z)) {
+                const int base_floor_y = floor_y;
+                floor_y = base_floor_y - 1;
+                if (writable(pass, pos_x, base_floor_y, pos_z)) {
+                    write(pass, pos_x, base_floor_y, pos_z, pass.view->water);
+                }
+            }
+            const bool want_stalactite = random.next_legacy_double() < chance;
+            int stalactite_height = 0;
+            if (has_ceiling && want_stalactite &&
+                current(pass, pos_x, ceiling_y, pos_z) != pass.view->lava) {
+                const int thickness = feature.layer_thickness.sample(random);
+                cluster_replace_with_base(pass, feature, pos_x, ceiling_y, pos_z,
+                    thickness, true);
+                int max_height = cluster_max_height(feature, scanned, cluster_height);
+                if (feature.placement_mode == 0 && has_floor) {
+                    max_height = std::min(cluster_height, ceiling_y - floor_y);
+                }
+                stalactite_height = cluster_speleo_height(random, dx, dz, density,
+                    max_height, feature);
+            }
+            const bool want_stalagmite = random.next_legacy_double() < chance;
+            int stalagmite_height = 0;
+            if (has_floor && want_stalagmite &&
+                current(pass, pos_x, floor_y, pos_z) != pass.view->lava) {
+                const int thickness = feature.layer_thickness.sample(random);
+                cluster_replace_with_base(pass, feature, pos_x, floor_y, pos_z,
+                    thickness, false);
+                if (has_ceiling) {
+                    const int diff = random.next_legacy_int(
+                        feature.max_height_diff + feature.max_height_diff + 1) -
+                        feature.max_height_diff;
+                    stalagmite_height = std::max(0, stalactite_height + diff);
+                }
+                else {
+                    const int max_height = cluster_max_height(feature, scanned,
+                        cluster_height);
+                    stalagmite_height = cluster_speleo_height(random, dx, dz, density,
+                        max_height, feature);
+                }
+            }
+            int actual_stalactite = stalactite_height;
+            int actual_stalagmite = stalagmite_height;
+            if (has_ceiling && has_floor &&
+                ceiling_y - stalactite_height <= floor_y + stalagmite_height) {
+                const int lowest = std::max(ceiling_y - stalactite_height, floor_y + 1);
+                const int highest = std::min(floor_y + stalagmite_height,
+                    ceiling_y - 1);
+                const int actual_bottom = random.next_legacy_int(
+                    highest - lowest + 2) + lowest;
+                const int actual_top = actual_bottom - 1;
+                actual_stalactite = ceiling_y - actual_bottom;
+                actual_stalagmite = actual_top - floor_y;
+            }
+            if (has_ceiling) {
+                actual_stalactite = cluster_available_height(pass, pos_x,
+                    ceiling_y - 1, pos_z, false, actual_stalactite, can_place);
+            }
+            if (has_floor) {
+                actual_stalagmite = cluster_available_height(pass, pos_x, floor_y + 1,
+                    pos_z, true, actual_stalagmite, can_place);
+            }
+            const bool column_has_height = has_floor && has_ceiling;
+            const int column_height = column_has_height ? ceiling_y - floor_y - 1 : 0;
+            const bool merge_tips = random.next_legacy_boolean() &&
+                actual_stalactite > 0 && actual_stalagmite > 0 &&
+                column_has_height &&
+                actual_stalactite + actual_stalagmite == column_height;
+            if (has_ceiling) {
+                grow_speleothem(pass, false, pos_x, ceiling_y - 1, pos_z,
+                    actual_stalactite, merge_tips, feature.pointed, feature.replaceable,
+                    feature.transform_attached);
+            }
+            if (has_floor) {
+                grow_speleothem(pass, true, pos_x, floor_y + 1, pos_z,
+                    actual_stalagmite, merge_tips, feature.pointed, feature.replaceable,
+                    feature.transform_attached);
+            }
+        }
+
+        void speleothem_cluster(Pass& pass, const SpeleothemClusterFeature& feature,
+            RandomSource& random, int x, int y, int z) const {
+            const std::int32_t origin = current(pass, x, y, z);
+            if (!(is_air_state(pass, origin) || origin == pass.view->water)) {
+                return;
+            }
+            const int cluster_height = feature.height.sample(random);
+            const float wetness = feature.wetness.sample(random);
+            const float density = feature.density.sample(random);
+            const int x_radius = feature.radius.sample(random);
+            const int z_radius = feature.radius.sample(random);
+            const auto can_place = [&](std::int32_t state) {
+                if (state < 0) {
+                    return false;
+                }
+                if (is_air_state(pass, state)) {
+                    return true;
+                }
+                return feature.allow_water && state == pass.view->water;
+            };
+            const auto valid_edge = [&](std::int32_t state) {
+                return state >= 0 && !is_air_state(pass, state) &&
+                    state != pass.view->water;
+            };
+            for (int dx = -x_radius; dx <= x_radius; ++dx) {
+                for (int dz = -z_radius; dz <= z_radius; ++dz) {
+                    const double chance = cluster_chance(x_radius, z_radius, dx, dz,
+                        feature);
+                    cluster_column(pass, feature, random, x + dx, y, z + dz, dx, dz,
+                        wetness, chance, cluster_height, density, can_place,
+                        valid_edge);
+                }
+            }
+        }
+
+        struct LargeSpeleothemShape {
+            bool pointing_up = false;
+            int root_x = 0;
+            int root_y = 0;
+            int root_z = 0;
+            int radius = 0;
+            double bluntness = 0.0;
+            double scale = 0.0;
+        };
+
+        struct WindOffset {
+            int origin_y = 0;
+            bool active = false;
+            double x = 0.0;
+            double z = 0.0;
+            int max_offset = 0;
+
+            void apply(int px, int py, int pz, int& out_x, int& out_z) const {
+                if (!active) {
+                    out_x = px;
+                    out_z = pz;
+                    return;
+                }
+                const int dy = origin_y - py;
+                const int dx = static_cast<int>(std::floor(x *
+                    static_cast<double>(dy)));
+                const int dz = static_cast<int>(std::floor(z *
+                    static_cast<double>(dy)));
+                out_x = px + std::clamp(dx, -max_offset, max_offset);
+                out_z = pz + std::clamp(dz, -max_offset, max_offset);
+            }
+        };
+
+        static bool large_suitable(const LargeSpeleothemShape& shape,
+            const LargeSpeleothemFeature& feature) {
+            return shape.radius >= feature.min_radius_for_wind &&
+                shape.bluntness >= static_cast<double>(feature.min_bluntness_for_wind);
+        }
+
+        static int large_height_at(const LargeSpeleothemShape& shape,
+            float check_radius) {
+            return static_cast<int>(speleothem_height_curve(
+                static_cast<double>(check_radius), static_cast<double>(shape.radius),
+                shape.scale, shape.bluntness));
+        }
+
+        bool large_circle_embedded(const Pass& pass, int cx, int cy, int cz,
+            int xz_radius) const {
+            const auto empty_liquid = [&](std::int32_t state) {
+                return state < 0 || is_air_state(pass, state) ||
+                    state == pass.view->water || state == pass.view->lava;
+            };
+            if (empty_liquid(current(pass, cx, cy, cz))) {
+                return false;
+            }
+            const float increment = 6.0f / static_cast<float>(xz_radius);
+            const float limit = static_cast<float>(3.14159265358979323846 * 2.0);
+            for (float angle = 0.0f; angle < limit; angle += increment) {
+                const int dx = static_cast<int>(mth_cos_exact(
+                    static_cast<double>(angle)) * static_cast<float>(xz_radius));
+                const int dz = static_cast<int>(mth_sin_exact(
+                    static_cast<double>(angle)) * static_cast<float>(xz_radius));
+                if (empty_liquid(current(pass, cx + dx, cy, cz + dz))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool large_move_back(Pass& pass, const LargeSpeleothemShape& shape,
+            const WindOffset& wind, int& root_x, int& root_y, int& root_z,
+            int& radius) const {
+            while (radius > 1) {
+                int nx = root_x;
+                int ny = root_y;
+                int nz = root_z;
+                const int max_tries = std::min(10, large_height_at(
+                    LargeSpeleothemShape{ shape.pointing_up, root_x, root_y, root_z,
+                        radius, shape.bluntness, shape.scale }, 0.0f));
+                for (int i = 0; i < max_tries; ++i) {
+                    if (current(pass, nx, ny, nz) == pass.view->lava) {
+                        return false;
+                    }
+                    int wx = 0;
+                    int wz = 0;
+                    wind.apply(nx, ny, nz, wx, wz);
+                    if (large_circle_embedded(pass, wx, ny, wz, radius)) {
+                        root_x = nx;
+                        root_y = ny;
+                        root_z = nz;
+                        return true;
+                    }
+                    ny += shape.pointing_up ? -1 : 1;
+                }
+                radius /= 2;
+            }
+            return false;
+        }
+
+        void large_place_blocks(Pass& pass, const LargeSpeleothemFeature& feature,
+            const LargeSpeleothemShape& shape, RandomSource& random,
+            const WindOffset& wind) const {
+            for (int dx = -shape.radius; dx <= shape.radius; ++dx) {
+                for (int dz = -shape.radius; dz <= shape.radius; ++dz) {
+                    const float current_radius = static_cast<float>(std::sqrt(
+                        static_cast<double>(dx * dx + dz * dz)));
+                    if (current_radius > static_cast<float>(shape.radius)) {
+                        continue;
+                    }
+                    int height = large_height_at(shape, current_radius);
+                    if (height <= 0) {
+                        continue;
+                    }
+                    if (static_cast<double>(random.next_legacy_float()) < 0.2) {
+                        const float r = random.next_legacy_float() *
+                            (1.0f - 0.8f) + 0.8f;
+                        height = static_cast<int>(static_cast<float>(height) * r);
+                    }
+                    const int px = shape.root_x + dx;
+                    int py = shape.root_y;
+                    const int pz = shape.root_z + dz;
+                    bool out_of_stone = false;
+                    int max_y = std::numeric_limits<int>::max();
+                    if (shape.pointing_up) {
+                        int top = pass.view->min_y;
+                        for (int wy = pass.view->world_top - 1;
+                            wy >= pass.view->min_y; --wy) {
+                            const std::int32_t state = current(pass, px, wy, pz);
+                            if (state >= 0 && !is_air_state(pass, state)) {
+                                top = wy + 1;
+                                break;
+                            }
+                        }
+                        max_y = top;
+                    }
+                    for (int i = 0; i < height && py < max_y; ++i) {
+                        int wx = 0;
+                        int wz = 0;
+                        wind.apply(px, py, pz, wx, wz);
+                        const std::int32_t state = current(pass, wx, py, wz);
+                        if (is_air_state(pass, state) || state == pass.view->water ||
+                            state == pass.view->lava) {
+                            out_of_stone = true;
+                            if (writable(pass, wx, py, wz)) {
+                                write(pass, wx, py, wz, feature.pointed.base);
+                            }
+                        }
+                        else if (out_of_stone && state_in_tag(
+                            "minecraft:base_stone_overworld", state)) {
+                            break;
+                        }
+                        py += shape.pointing_up ? 1 : -1;
+                    }
+                }
+            }
+        }
+
+        void large_speleothem(Pass& pass, const LargeSpeleothemFeature& feature,
+            RandomSource& random, int x, int y, int z) const {
+            const std::int32_t origin = current(pass, x, y, z);
+            if (!(is_air_state(pass, origin) || origin == pass.view->water)) {
+                return;
+            }
+            const auto inside = [&](std::int32_t state) {
+                return state >= 0 && (is_air_state(pass, state) ||
+                    state == pass.view->water);
+            };
+            const auto valid_edge = [&](std::int32_t state) {
+                if (state < 0) {
+                    return false;
+                }
+                if (state == feature.pointed.base ||
+                    feature.replaceable.find(state) != feature.replaceable.end()) {
+                    return true;
+                }
+                return state == pass.view->lava;
+            };
+            ScannedColumn column;
+            if (!scan_column(pass, x, y, z, feature.search_range, inside, valid_edge,
+                column)) {
+                return;
+            }
+            if (!column.has_floor || !column.has_ceiling ||
+                column.ceiling - column.floor - 1 < 4) {
+                return;
+            }
+            const int height = column.ceiling - column.floor - 1;
+            const int max_based = static_cast<int>(static_cast<float>(height) *
+                feature.max_radius_ratio);
+            const int max_radius = std::clamp(max_based, feature.column_radius.min,
+                feature.column_radius.max);
+            const int radius = random.next_legacy_int(max_radius -
+                feature.column_radius.min + 1) + feature.column_radius.min;
+            LargeSpeleothemShape stalactite;
+            stalactite.pointing_up = false;
+            stalactite.root_x = x;
+            stalactite.root_y = column.ceiling - 1;
+            stalactite.root_z = z;
+            stalactite.radius = radius;
+            stalactite.bluntness = static_cast<double>(
+                feature.stalactite_bluntness.sample(random));
+            stalactite.scale = static_cast<double>(feature.height_scale.sample(random));
+            LargeSpeleothemShape stalagmite;
+            stalagmite.pointing_up = true;
+            stalagmite.root_x = x;
+            stalagmite.root_y = column.floor + 1;
+            stalagmite.root_z = z;
+            stalagmite.radius = radius;
+            stalagmite.bluntness = static_cast<double>(
+                feature.stalagmite_bluntness.sample(random));
+            stalagmite.scale = static_cast<double>(feature.height_scale.sample(random));
+            WindOffset wind;
+            if (large_suitable(stalactite, feature) &&
+                large_suitable(stalagmite, feature)) {
+                wind.origin_y = y;
+                wind.active = true;
+                wind.max_offset = 16 - radius;
+                const float speed = feature.wind_speed.sample(random);
+                const float direction = random.next_legacy_float() *
+                    static_cast<float>(3.14159265358979323846);
+                const float cos_value = mth_cos_exact(static_cast<double>(direction));
+                const float sin_value = mth_sin_exact(static_cast<double>(direction));
+                wind.x = static_cast<double>(cos_value * speed);
+                wind.z = static_cast<double>(sin_value * speed);
+            }
+            int stalactite_x = stalactite.root_x;
+            int stalactite_y = stalactite.root_y;
+            int stalactite_z = stalactite.root_z;
+            int stalactite_radius = stalactite.radius;
+            const bool stalactite_ok = large_move_back(pass, stalactite, wind,
+                stalactite_x, stalactite_y, stalactite_z, stalactite_radius);
+            int stalagmite_x = stalagmite.root_x;
+            int stalagmite_y = stalagmite.root_y;
+            int stalagmite_z = stalagmite.root_z;
+            int stalagmite_radius = stalagmite.radius;
+            const bool stalagmite_ok = large_move_back(pass, stalagmite, wind,
+                stalagmite_x, stalagmite_y, stalagmite_z, stalagmite_radius);
+            if (stalactite_ok) {
+                stalactite.root_x = stalactite_x;
+                stalactite.root_y = stalactite_y;
+                stalactite.root_z = stalactite_z;
+                stalactite.radius = stalactite_radius;
+                large_place_blocks(pass, feature, stalactite, random, wind);
+            }
+            if (stalagmite_ok) {
+                stalagmite.root_x = stalagmite_x;
+                stalagmite.root_y = stalagmite_y;
+                stalagmite.root_z = stalagmite_z;
+                stalagmite.radius = stalagmite_radius;
+                large_place_blocks(pass, feature, stalagmite, random, wind);
             }
         }
 
@@ -5385,6 +6726,9 @@ namespace terila::world::worldgen {
         std::vector<LakeFeature> lakes_;
         std::vector<ForestFeature> forests_;
         std::vector<IceFeature> ices_;
+        std::vector<SelectorFeature> selectors_;
+        std::vector<SpeleothemClusterFeature> clusters_;
+        std::vector<LargeSpeleothemFeature> larges_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;

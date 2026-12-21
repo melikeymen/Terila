@@ -97,6 +97,25 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The speleothem family runs in the data-driven decoration pass. `minecraft:speleothem`
+  grows a pointed column from the base block above or below the anchor, first spreading a
+  patch of base blocks over the horizontal neighbours with the directional and radius
+  rolls, then writing the base, middle, frustum and tip states with the height and
+  waterlogging rules. `minecraft:simple_random_selector` picks one inline placed speleothem
+  branch and runs its placement chain from the same origin. `minecraft:speleothem_cluster`
+  scans each column for the floor and ceiling, applies the placement mode, fills optional
+  floor pools, replaces the roof and floor layers with base blocks, and grows stalactites
+  and stalagmites with the clamped normal density height, height difference and tip
+  merge rolls. `minecraft:large_speleothem` grows the wind bent ceiling and floor cones,
+  shrinking the radius while its circle embeds in stone and honouring the height ratio,
+  bluntness and world surface limits. The placement providers now read the `clamped`,
+  `clamped_normal` integer and `uniform` or `clamped_normal` float types, and the legacy
+  random stream carries the Marsaglia polar Gaussian. The nine chunk parity sample still
+  matched 868,737 of 884,736 blocks (98.19%, 15,999 mismatched blocks).
+- The worldgen feature tests grow from 93 to 96 cases. New cases cover pointed dripstone
+  on a cave floor, an icicle cluster under a packed ice ceiling and a large dripstone cone
+  filling a cave between a stone floor and roof.
+
 - Lava lakes, forest rocks and blue ice blobs run in the data-driven decoration pass.
   `minecraft:lake` grows the merged ellipsoid spots of the lava lake config, checks the
   boundary ring for liquid above and solid rock below the waterline and the

@@ -267,6 +267,24 @@ namespace {
         return count;
     }
 
+    std::size_t count_block(const Scene& scene, std::string_view block) {
+        const auto found = registry().block_states.find(std::string(block));
+        if (found == registry().block_states.end()) {
+            return 0;
+        }
+        std::unordered_set<std::int32_t> ids;
+        for (const auto& variant : found->second) {
+            ids.insert(variant.id);
+        }
+        std::size_t count = 0;
+        for (const std::int32_t cell : scene.blocks) {
+            if (ids.find(cell) != ids.end()) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
 } // namespace
 
 // The bucket order comes from a java.util.HashSet<BlockPos> filled in loop order and read
@@ -2335,4 +2353,103 @@ TEST(OverworldFeatureTest, LavaLakeCarvesUndergroundPocket) {
         << "no chunk within 8 placed a lava lake";
     EXPECT_GT(count_state(scene, lava), 0u);
     EXPECT_GT(count_state(scene, cave_air), 0u);
+}
+
+TEST(OverworldFeatureTest, PointedDripstoneGrowsFromCaveFloor) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:dripstone_caves");
+    ASSERT_GE(biome, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t tip_up = require_state(
+        "minecraft:pointed_dripstone[thickness=tip,vertical_direction=up,waterlogged=false]");
+    Scene scene(false, 10, biome, -1, stone);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, tip_up, cx, cz))
+        << "no chunk within 8 grew a pointed dripstone";
+    EXPECT_GT(count_state(scene, tip_up), 0u);
+    EXPECT_GT(count_block(scene, "minecraft:dripstone_block"), 0u);
+}
+
+TEST(OverworldFeatureTest, IcicleClusterGrowsFromPackedIceCeiling) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:ice_caves");
+    ASSERT_GE(biome, 0);
+    const std::int32_t packed = require_state("minecraft:packed_ice");
+    Scene scene(true, 70, biome);
+    for (int y = 70; y < Scene::world_top; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                scene.blocks[scene.offset(x, y, z)] = packed;
+            }
+        }
+    }
+    bool found = false;
+    for (int radius = 0; radius <= 3 && !found; ++radius) {
+        for (int dz = -radius; dz <= radius && !found; ++dz) {
+            for (int dx = -radius; dx <= radius && !found; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial = scene;
+                const worldgen::DecorationView view = trial.view(biome, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (count_block(trial, "minecraft:icicle") > 0) {
+                    scene.blocks = std::move(trial.blocks);
+                    found = true;
+                }
+            }
+        }
+    }
+    ASSERT_TRUE(found) << "no chunk within 3 grew an icicle cluster";
+    EXPECT_GT(count_block(scene, "minecraft:icicle"), 0u);
+}
+
+TEST(OverworldFeatureTest, LargeDripstoneFillsCaveWithDripstone) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:dripstone_caves");
+    ASSERT_GE(biome, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t dripstone = require_state("minecraft:dripstone_block");
+    Scene scene(false, 10, biome, -1, stone);
+    for (int y = 40; y <= 79; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                scene.blocks[scene.offset(x, y, z)] = stone;
+            }
+        }
+    }
+    const auto cavity_has_dripstone = [&](const Scene& trial) {
+        for (int y = 11; y <= 39; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    if (trial.blocks[trial.offset(x, y, z)] == dripstone) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    bool found = false;
+    for (int radius = 0; radius <= 3 && !found; ++radius) {
+        for (int dz = -radius; dz <= radius && !found; ++dz) {
+            for (int dx = -radius; dx <= radius && !found; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial = scene;
+                const worldgen::DecorationView view = trial.view(biome, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (cavity_has_dripstone(trial)) {
+                    scene.blocks = std::move(trial.blocks);
+                    found = true;
+                }
+            }
+        }
+    }
+    ASSERT_TRUE(found) << "no chunk within 3 grew a large dripstone";
 }

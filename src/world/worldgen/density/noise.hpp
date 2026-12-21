@@ -244,6 +244,28 @@ namespace terila::world::worldgen {
             return static_cast<double>(high + low) * 1.1102230246251565e-16;
         }
 
+        // The game's legacy source keeps a Marsaglia polar Gaussian beside its draws, so a
+        // second normal sample comes for free from the same pair of doubles.
+        double next_gaussian() {
+            if (have_next_gaussian_) {
+                have_next_gaussian_ = false;
+                return next_next_gaussian_;
+            }
+            double x = 0.0;
+            double y = 0.0;
+            double radius_squared = 0.0;
+            do {
+                x = 2.0 * next_legacy_double() - 1.0;
+                y = 2.0 * next_legacy_double() - 1.0;
+                radius_squared = x * x + y * y;
+            } while (radius_squared >= 1.0 || radius_squared == 0.0);
+            const double multiplier = std::sqrt(-2.0 * std::log(radius_squared) /
+                radius_squared);
+            next_next_gaussian_ = y * multiplier;
+            have_next_gaussian_ = true;
+            return x * multiplier;
+        }
+
         // The top twenty four bits as a fraction: the same draw the noise streams use wherever
         // a placement needs a float.
         float next_float() {
@@ -269,6 +291,8 @@ namespace terila::world::worldgen {
         }
 
         Xoroshiro generator_;
+        double next_next_gaussian_ = 0.0;
+        bool have_next_gaussian_ = false;
     };
 
     class PositionalFactory {

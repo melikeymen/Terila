@@ -620,3 +620,47 @@ Ordered roughly by risk-of-silent-divergence:
   blue ice at the anchor, then runs 200 tries: a vertical offset from two draws and a
   horizontal range shrinking with it, then x and z offsets from two draws each. A cell of
   air, water, packed ice or ice that touches a blue ice face becomes blue ice.
+
+## 15. Speleothems
+
+- `minecraft:speleothem` checks the base block above and below the anchor. With both it
+  rolls the tip direction, with one it grows toward that side, and with none it returns.
+  The base patch starts at the cell behind the tip direction and tries the four horizontal
+  directions in the order north, east, south, west. Each direction rolls the directional
+  chance; a hit places a base block there and rolls the radius two chance, and a hit on
+  that places another base block one random face away and rolls radius three for a third
+  base block. Only cells whose state is in the replaceable set are replaced.
+- The pointed column height is two when the taller chance passes and the cell in front of
+  the tip is air or water, otherwise one. The column writes the base, middle, frustum and
+  tip thickness states from the base outward, with `tip_merge` for a merged tip, and sets
+  the waterlogged property when the cell it writes is water. The tip direction and
+  thickness both live in the `vertical_direction` and `thickness` properties.
+- `minecraft:simple_random_selector` rolls one of its inline placed branches with a single
+  bounded draw and runs the branch placement chain from the current origin, so the
+  `environment_scan` and `offset` modifiers of `pointed_dripstone` and `sulfur_spike`
+  shift the anchor before the speleothem grows.
+- `minecraft:speleothem_cluster` samples height, wetness, density, x radius and z radius in
+  that order. Every cell of the radius ellipse scans up and down from the origin through
+  air (or air and water when water placement is allowed) until the first non-empty,
+  non-water edge. The placement mode then drops the floor, the ceiling or neither. A
+  floor pool is tried before the columns: the chance roll runs always, and when the pool
+  is possible the floor cell becomes water and the floor edge moves down one block. The
+  ceiling and floor layer thickness samples replace replaceable blocks with the base
+  block, the stalactite and stalagmite sizes come from the density chance and the clamped
+  normal height draw, and a floor with a ceiling borrows the stalactite height plus a
+  bounded difference roll. When the two tips would meet, a single inclusive draw splits
+  the remaining height and a coin roll marks the tips as merged. Available air cells clamp
+  both builds before the columns are written with the base block transformer, which marks
+  the first icicle block as attached.
+- `minecraft:large_speleothem` scans the column through air or water for a floor and
+  ceiling of base, replaceable or lava blocks and needs a cave height of at least four.
+  The radius is a draw between the provider minimum and the clamped cave height ratio; the
+  stalactite and stalagmite each sample bluntness and height scale. Both draw the wind
+  speed and direction when their radius and bluntness pass the wind thresholds. Each cone
+  walks its root into stone while a circle of its radius stays embedded, halving the
+  radius when ten tries fail, then writes the base block into air, water or lava cells
+  within its height curve and stops once it re-enters ordinary stone. Rising stalagmites
+  also stop at the world surface heightmap.
+- The provider readers add the `clamped` integer type, the `clamped_normal` integer and
+  float types and the `uniform` float type. The legacy random stream carries the game's
+  Marsaglia polar Gaussian so normal draws keep the same pair caching as the game.
