@@ -562,3 +562,22 @@ Ordered roughly by risk-of-silent-divergence:
   face is full. Writes outside the origin's write zone do not stop the spread search.
 - Sculk vein keeps its feature order slot so later seeds do not move, but its feature is
   not placed: it uses its own spreader with sculk replacement rules.
+
+## 12. Springs, blobs, scattered ore and glowstone
+
+- `minecraft:spring_feature` replaces an air or valid-block pocket with a water or lava
+  source when the cell above and, when required, the cell below are valid blocks and the
+  rock and hole counts of the five tested neighbours match the data.
+- `minecraft:netherrack_replace_blobs` walks down from the anchor to the first target
+  block, samples the three radii, and replaces target cells in the game's
+  Manhattan-depth iteration order, stopping at the first cell beyond the largest radius.
+- `minecraft:scattered_ore` draws a try count up to the feature size, offsets each try by
+  rounded float differences with a distance cap of seven, matches the ore target and
+  checks air exposure with the discard chance before writing.
+- `minecraft:random_neighbor_spread` stamps its block at the origin and samples its
+  attempts and offsets, counting the six neighbours of each replaceable cell and writing
+  only when exactly one accepted neighbor is present. Glowstone uses 1,500 attempts.
+- The placement chain reads the `biased_to_bottom` integer count and the
+  `very_biased_to_bottom` height provider in addition to the earlier providers.
+- Features of the other dimensions now keep every slot in the decoration order, parsed
+  or not, so adding a feature body never moves the seed position of an older feature.

@@ -314,7 +314,8 @@ namespace terila::world::worldgen {
                 for (std::size_t position = 0; position < order.size(); ++position) {
                     const Entry& entry = order[position];
                     if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0 &&
-                        entry.kelp < 0 && entry.seagrass < 0 && entry.multiface < 0) {
+                        entry.kelp < 0 && entry.seagrass < 0 && entry.multiface < 0 &&
+                        entry.spring < 0 && entry.blob < 0 && entry.spread < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -325,7 +326,12 @@ namespace terila::world::worldgen {
                             entry.ore)];
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
-                                vein(pass, feature, random, x, y, z);
+                                if (feature.scattered) {
+                                    scattered_ore(pass, feature, random, x, y, z);
+                                }
+                                else {
+                                    vein(pass, feature, random, x, y, z);
+                                }
                             });
                     }
                     else if (entry.disk >= 0) {
@@ -358,6 +364,30 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 multiface(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.spring >= 0) {
+                        const SpringFeature& feature = springs_[static_cast<std::size_t>(
+                            entry.spring)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                spring(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.blob >= 0) {
+                        const BlobFeature& feature = blobs_[static_cast<std::size_t>(
+                            entry.blob)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                blob(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.spread >= 0) {
+                        const NeighborSpreadFeature& feature = spreads_[static_cast<std::size_t>(
+                            entry.spread)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                neighbor_spread(pass, feature, random, x, y, z);
                             });
                     }
                     else {
@@ -453,7 +483,9 @@ namespace terila::world::worldgen {
             // The integer ranges the placement data carries: one value, a uniform range or a
             // trapezoid distribution. Every sample draws the way the game's provider draws.
             struct IntProvider {
-                enum class Kind : std::uint8_t { Constant, Uniform, Trapezoid };
+                enum class Kind : std::uint8_t {
+                    Constant, Uniform, Trapezoid, BiasedToBottom,
+                };
                 Kind kind = Kind::Constant;
                 int min = 0;
                 int max = 0;
@@ -464,6 +496,9 @@ namespace terila::world::worldgen {
                     case Kind::Uniform:
                         return max <= min ? min
                             : min + random.next_legacy_int(max - min + 1);
+                    case Kind::BiasedToBottom:
+                        return min + random.next_legacy_int(
+                            random.next_legacy_int(max - min + 1) + 1);
                     case Kind::Trapezoid: {
                         if (plateau == 0 && max == -min) {
                             return random.next_legacy_int(max + 1) -
@@ -493,6 +528,8 @@ namespace terila::world::worldgen {
             IntProvider count;
             bool trapezoid = false;
             int plateau = 0;
+            bool biased_bottom = false;
+            int inner = 1;
             IntProvider offset_x;
             IntProvider offset_y;
             IntProvider offset_z;
@@ -512,6 +549,7 @@ namespace terila::world::worldgen {
             std::string name;
             int size = 0;
             float discard = 0.0f;
+            bool scattered = false;
             std::vector<Target> targets;
             std::vector<Modifier> modifiers;
             std::vector<std::uint8_t> biomes;
@@ -684,6 +722,44 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // A spring: a fluid source placed in a small pocket of valid rock. The rock and hole
+        // counts around the anchor must match the data exactly.
+        struct SpringFeature {
+            std::string name;
+            std::int32_t state = -1;
+            bool requires_block_below = true;
+            int rock_count = 4;
+            int hole_count = 1;
+            std::unordered_set<std::int32_t> valid;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // A blob: one block kind replaced by another inside a small box around a target cell
+        // found below the anchor.
+        struct BlobFeature {
+            std::string name;
+            std::int32_t target = -1;
+            std::int32_t replace = -1;
+            Modifier::IntProvider radius;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // A neighbor spread: a block stamped at the origin and spread to cells that touch
+        // exactly one accepted neighbor and pass the replace predicate.
+        struct NeighborSpreadFeature {
+            std::string name;
+            std::int32_t state = -1;
+            std::unordered_set<std::int32_t> accepted;
+            BlockPredicate can_replace;
+            Modifier::IntProvider attempts;
+            Modifier::IntProvider xz_offset;
+            Modifier::IntProvider y_offset;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -694,6 +770,9 @@ namespace terila::world::worldgen {
             int kelp = -1;
             int seagrass = -1;
             int multiface = -1;
+            int spring = -1;
+            int blob = -1;
+            int spread = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -871,6 +950,13 @@ namespace terila::world::worldgen {
                 out.plateau = value.value("plateau", 0);
                 return out.max >= out.min && out.plateau >= 0 &&
                     out.plateau <= out.max - out.min;
+            }
+            if (type == "minecraft:biased_to_bottom") {
+                out = Modifier::IntProvider{};
+                out.kind = Modifier::IntProvider::Kind::BiasedToBottom;
+                out.min = value.value("min_inclusive", 0);
+                out.max = value.value("max_inclusive", 0);
+                return out.max >= out.min;
             }
             return false;
         }
@@ -1623,6 +1709,13 @@ namespace terila::world::worldgen {
                         modifier.trapezoid = true;
                         modifier.plateau = height.value("plateau", 0);
                     }
+                    else if (provider == "minecraft:very_biased_to_bottom") {
+                        modifier.biased_bottom = true;
+                        modifier.inner = height.value("inner", 1);
+                        if (modifier.inner < 1) {
+                            return false;
+                        }
+                    }
                     else if (provider != "minecraft:uniform") {
                         return false;
                     }
@@ -1782,6 +1875,121 @@ namespace terila::world::worldgen {
             // first faces apart before the feature is kept.
             if (feature.face_states[1] == feature.face_states[0] ||
                 feature.face_states[1] == feature.face_states[2]) {
+                return false;
+            }
+            return true;
+        }
+
+        // A spring feature: a fluid source placed in a small pocket of valid blocks. The data
+        // names the fluid state and the blocks that count as rock around the pocket.
+        bool parse_spring_feature(const Json& config, SpringFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:spring_feature") {
+                return false;
+            }
+            StateSpec fluid;
+            if (!parse_state_spec(config.value("state", Json()), fluid)) {
+                return false;
+            }
+            feature.state = resolve_state(fluid.block, fluid.properties);
+            if (feature.state < 0) {
+                return false;
+            }
+            feature.requires_block_below = config.value("requires_block_below", true);
+            feature.rock_count = config.value("rock_count", 4);
+            feature.hole_count = config.value("hole_count", 1);
+            if (feature.rock_count < 0 || feature.rock_count > 5 ||
+                feature.hole_count < 0 || feature.hole_count > 5) {
+                return false;
+            }
+            const auto add_block = [&](const std::string& id) {
+                if (id.empty()) {
+                    return;
+                }
+                if (id.front() == '#') {
+                    const auto tag = tags_.find(id.substr(1));
+                    if (tag != tags_.end()) {
+                        feature.valid.insert(tag->second.begin(), tag->second.end());
+                    }
+                    return;
+                }
+                if (const auto state = block_(id)) {
+                    feature.valid.insert(*state);
+                }
+            };
+            const Json& valid = config.value("valid_blocks", Json());
+            if (valid.is_string()) {
+                add_block(valid.get<std::string>());
+            }
+            else if (valid.is_array()) {
+                for (const auto& entry : valid) {
+                    if (entry.is_string()) {
+                        add_block(entry.get<std::string>());
+                    }
+                }
+            }
+            return !feature.valid.empty();
+        }
+
+        // A nether blob: one block kind replaced by another inside a small box around a
+        // target found below the anchor.
+        bool parse_blob_feature(const Json& config, BlobFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:netherrack_replace_blobs") {
+                return false;
+            }
+            StateSpec target;
+            StateSpec replace;
+            if (!parse_state_spec(config.value("target", Json()), target) ||
+                !parse_state_spec(config.value("state", Json()), replace)) {
+                return false;
+            }
+            feature.target = resolve_state(target.block, target.properties);
+            feature.replace = resolve_state(replace.block, replace.properties);
+            if (feature.target < 0 || feature.replace < 0 ||
+                !parse_int_provider(config.value("radius", Json()), feature.radius)) {
+                return false;
+            }
+            return feature.radius.min >= 0 && feature.radius.max <= 12;
+        }
+
+        // A neighbor spread: a block stamped at the origin and spread to cells that touch
+        // exactly one accepted neighbor and pass the replace predicate.
+        bool parse_spread_feature(const Json& config, NeighborSpreadFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:random_neighbor_spread") {
+                return false;
+            }
+            StateSpec block;
+            if (!parse_state_spec(config.value("block", Json()), block)) {
+                return false;
+            }
+            feature.state = resolve_state(block.block, block.properties);
+            if (feature.state < 0) {
+                return false;
+            }
+            const auto add_block = [&](const Json& entry) {
+                if (!entry.is_string()) {
+                    return;
+                }
+                if (const auto state = block_(entry.get<std::string>())) {
+                    feature.accepted.insert(*state);
+                }
+            };
+            const Json& accepted = config.value("accepted_neighbors", Json());
+            if (accepted.is_string()) {
+                add_block(accepted);
+            }
+            else if (accepted.is_array()) {
+                for (const auto& entry : accepted) {
+                    add_block(entry);
+                }
+            }
+            if (feature.accepted.empty()) {
+                return false;
+            }
+            feature.can_replace = parse_block_predicate(config.value("can_replace", Json()));
+            if (feature.can_replace.kind == BlockPredicate::Kind::Never ||
+                !parse_int_provider(config.value("attempts", Json()), feature.attempts) ||
+                !parse_int_provider(config.value("xz_offset", Json()), feature.xz_offset) ||
+                !parse_int_provider(config.value("y_offset", Json()), feature.y_offset)) {
                 return false;
             }
             return true;
@@ -1952,6 +2160,9 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> kelp_index_of;
             std::unordered_map<std::string, int> seagrass_index_of;
             std::unordered_map<std::string, int> multiface_index_of;
+            std::unordered_map<std::string, int> spring_index_of;
+            std::unordered_map<std::string, int> blob_index_of;
+            std::unordered_map<std::string, int> spread_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -2020,11 +2231,49 @@ namespace terila::world::worldgen {
                     multifaces_.push_back(std::move(growth));
                     continue;
                 }
-                if (configured_type != "minecraft:ore") {
+                if (configured_type == "minecraft:spring_feature") {
+                    SpringFeature spring_feature;
+                    spring_feature.name = id;
+                    if (!parse_spring_feature(config, spring_feature) ||
+                        !parse_modifiers(data["placement"], spring_feature.modifiers)) {
+                        continue;
+                    }
+                    spring_feature.biomes.assign(biome_names_.size(), 0);
+                    spring_index_of[id] = static_cast<int>(springs_.size());
+                    springs_.push_back(std::move(spring_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:netherrack_replace_blobs") {
+                    BlobFeature blob;
+                    blob.name = id;
+                    if (!parse_blob_feature(config, blob) ||
+                        !parse_modifiers(data["placement"], blob.modifiers)) {
+                        continue;
+                    }
+                    blob.biomes.assign(biome_names_.size(), 0);
+                    blob_index_of[id] = static_cast<int>(blobs_.size());
+                    blobs_.push_back(std::move(blob));
+                    continue;
+                }
+                if (configured_type == "minecraft:random_neighbor_spread") {
+                    NeighborSpreadFeature spread;
+                    spread.name = id;
+                    if (!parse_spread_feature(config, spread) ||
+                        !parse_modifiers(data["placement"], spread.modifiers)) {
+                        continue;
+                    }
+                    spread.biomes.assign(biome_names_.size(), 0);
+                    spread_index_of[id] = static_cast<int>(spreads_.size());
+                    spreads_.push_back(std::move(spread));
+                    continue;
+                }
+                if (configured_type != "minecraft:ore" &&
+                    configured_type != "minecraft:scattered_ore") {
                     continue;
                 }
                 OreFeature feature;
                 feature.name = id;
+                feature.scattered = configured_type == "minecraft:scattered_ore";
                 feature.size = config.value("size", 0);
                 feature.discard = config.value("discard_chance_on_air_exposure", 0.0f);
                 if (feature.size <= 0 || feature.size > 64 || !config.contains("targets") ||
@@ -2180,6 +2429,30 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto spring = spring_index_of.find(entry.get<std::string>());
+                        if (spring != spring_index_of.end()) {
+                            SpringFeature& feature = springs_[static_cast<std::size_t>(
+                                spring->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto blob = blob_index_of.find(entry.get<std::string>());
+                        if (blob != blob_index_of.end()) {
+                            BlobFeature& feature = blobs_[static_cast<std::size_t>(
+                                blob->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto spread = spread_index_of.find(entry.get<std::string>());
+                        if (spread != spread_index_of.end()) {
+                            NeighborSpreadFeature& feature = spreads_[static_cast<std::size_t>(
+                                spread->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -2201,6 +2474,9 @@ namespace terila::world::worldgen {
             int kelp = -1;
             int seagrass = -1;
             int multiface = -1;
+            int spring = -1;
+            int blob = -1;
+            int spread = -1;
         };
 
         void build_order() {
@@ -2247,6 +2523,9 @@ namespace terila::world::worldgen {
                                 node.kelp = find_kelp(name);
                                 node.seagrass = find_seagrass(name);
                                 node.multiface = find_multiface(name);
+                                node.spring = find_spring(name);
+                                node.blob = find_blob(name);
+                                node.spread = find_spread(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -2337,7 +2616,7 @@ namespace terila::world::worldgen {
                 const Node& entry = nodes[static_cast<std::size_t>(node)];
                 steps_[static_cast<std::size_t>(entry.step)].push_back({ entry.name,
                     entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass,
-                    entry.multiface });
+                    entry.multiface, entry.spring, entry.blob, entry.spread });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -2407,6 +2686,9 @@ namespace terila::world::worldgen {
                             node.kelp = find_kelp(name);
                             node.seagrass = find_seagrass(name);
                             node.multiface = find_multiface(name);
+                            node.spring = find_spring(name);
+                            node.blob = find_blob(name);
+                            node.spread = find_spread(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -2422,16 +2704,14 @@ namespace terila::world::worldgen {
                     });
                 for (const int index : extra) {
                     const Node& node = nodes[static_cast<std::size_t>(index)];
-                    if (node.ore < 0 && node.disk < 0 && node.patch < 0 &&
-                        node.kelp < 0 && node.seagrass < 0 && node.multiface < 0) {
-                        continue;
-                    }
+                    // Every feature keeps its slot in the step, parsed or not, so a new
+                    // feature body cannot move the seed position of an older one.
                     if (steps_.size() <= static_cast<std::size_t>(node.step)) {
                         steps_.resize(static_cast<std::size_t>(node.step) + 1);
                     }
                     steps_[static_cast<std::size_t>(node.step)].push_back({ node.name,
                         node.ore, node.disk, node.patch, node.kelp, node.seagrass,
-                        node.multiface });
+                        node.multiface, node.spring, node.blob, node.spread });
                 }
             }
         }
@@ -2484,6 +2764,33 @@ namespace terila::world::worldgen {
         int find_multiface(const std::string& name) const {
             for (std::size_t index = 0; index < multifaces_.size(); ++index) {
                 if (multifaces_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_spring(const std::string& name) const {
+            for (std::size_t index = 0; index < springs_.size(); ++index) {
+                if (springs_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_blob(const std::string& name) const {
+            for (std::size_t index = 0; index < blobs_.size(); ++index) {
+                if (blobs_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_spread(const std::string& name) const {
+            for (std::size_t index = 0; index < spreads_.size(); ++index) {
+                if (spreads_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -2720,6 +3027,20 @@ namespace terila::world::worldgen {
                     const int high = resolve(modifier.max_anchor, *pass.view);
                     if (low > high) {
                         next.y = low;
+                    }
+                    else if (modifier.biased_bottom) {
+                        if (high - low - modifier.inner + 1 <= 0) {
+                            next.y = low;
+                        }
+                        else {
+                            const int upper = low + modifier.inner +
+                                random.next_legacy_int(
+                                    high - (low + modifier.inner) + 1);
+                            const int biased = low +
+                                random.next_legacy_int(upper - low);
+                            next.y = low + random.next_legacy_int(
+                                biased - 1 + modifier.inner - low + 1);
+                        }
                     }
                     else if (modifier.trapezoid) {
                         const int range = high - low;
@@ -3051,6 +3372,208 @@ namespace terila::world::worldgen {
                         placement)) {
                         return;
                     }
+                }
+            }
+        }
+
+        bool is_air_state(const Pass& pass, std::int32_t state) const {
+            if (state == pass.view->air) {
+                return true;
+            }
+            const auto air = tags_.find("minecraft:air");
+            return air != tags_.end() && air->second.find(state) != air->second.end();
+        }
+
+        // A spring drops a fluid source into a small rock pocket. The cell above and, when
+        // required, the cell below must be valid rock, and the rock and hole counts around
+        // the anchor must match the data exactly.
+        void spring(Pass& pass, const SpringFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            (void)random;
+            const auto valid = [&](int px, int py, int pz) {
+                const std::int32_t state = current(pass, px, py, pz);
+                return state >= 0 && feature.valid.find(state) != feature.valid.end();
+            };
+            if (!valid(x, y + 1, z)) {
+                return;
+            }
+            if (feature.requires_block_below && !valid(x, y - 1, z)) {
+                return;
+            }
+            const std::int32_t here = current(pass, x, y, z);
+            if (!is_air_state(pass, here) &&
+                feature.valid.find(here) == feature.valid.end()) {
+                return;
+            }
+            static constexpr int kRing[5][3] = {
+                { -1, 0, 0 }, { 1, 0, 0 }, { 0, 0, -1 }, { 0, 0, 1 }, { 0, -1, 0 } };
+            int rocks = 0;
+            int holes = 0;
+            for (const auto& offset : kRing) {
+                const std::int32_t state = current(pass, x + offset[0], y + offset[1],
+                    z + offset[2]);
+                if (state >= 0 && feature.valid.find(state) != feature.valid.end()) {
+                    ++rocks;
+                }
+                if (state >= 0 && is_air_state(pass, state)) {
+                    ++holes;
+                }
+            }
+            if (rocks != feature.rock_count || holes != feature.hole_count) {
+                return;
+            }
+            if (writable(pass, x, y, z)) {
+                write(pass, x, y, z, feature.state);
+            }
+        }
+
+        // A blob replaces one block kind inside a box around a target cell found by walking
+        // down from the anchor. Cells are visited in the game's Manhattan-depth order and
+        // the walk stops at the first cell beyond the largest radius.
+        void blob(Pass& pass, const BlobFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const DecorationView& view = *pass.view;
+            int cy = std::clamp(y, view.min_y + 1, view.world_top - 1);
+            bool found = false;
+            while (cy > view.min_y + 1) {
+                if (current(pass, x, cy, z) == feature.target) {
+                    found = true;
+                    break;
+                }
+                --cy;
+            }
+            if (!found) {
+                return;
+            }
+            const int reach_x = feature.radius.sample(random);
+            const int reach_y = feature.radius.sample(random);
+            const int reach_z = feature.radius.sample(random);
+            const int max_radius = std::max(reach_x, std::max(reach_y, reach_z));
+            const int max_depth = reach_x + reach_y + reach_z;
+            int depth = 0;
+            int max_x = 0;
+            int max_y = 0;
+            int cursor_x = 0;
+            int cursor_y = 0;
+            bool mirror = false;
+            int cell_x = x;
+            int cell_y = cy;
+            int cell_z = z;
+            while (true) {
+                if (mirror) {
+                    mirror = false;
+                    cell_z = z - (cell_z - z);
+                }
+                else {
+                    bool hit = false;
+                    while (!hit) {
+                        if (cursor_y > max_y) {
+                            ++cursor_x;
+                            if (cursor_x > max_x) {
+                                ++depth;
+                                if (depth > max_depth) {
+                                    return;
+                                }
+                                max_x = std::min(reach_x, depth);
+                                cursor_x = -max_x;
+                            }
+                            max_y = std::min(reach_y, depth - std::abs(cursor_x));
+                            cursor_y = -max_y;
+                        }
+                        const int cursor_z = depth - std::abs(cursor_x) - std::abs(cursor_y);
+                        if (cursor_z <= reach_z) {
+                            mirror = cursor_z != 0;
+                            cell_x = x + cursor_x;
+                            cell_y = cy + cursor_y;
+                            cell_z = z + cursor_z;
+                            hit = true;
+                        }
+                        ++cursor_y;
+                    }
+                }
+                if (std::abs(cell_x - x) + std::abs(cell_y - cy) +
+                    std::abs(cell_z - z) > max_radius) {
+                    return;
+                }
+                if (current(pass, cell_x, cell_y, cell_z) == feature.target &&
+                    writable(pass, cell_x, cell_y, cell_z)) {
+                    write(pass, cell_x, cell_y, cell_z, feature.replace);
+                }
+            }
+        }
+
+        // A neighbor spread stamps its block at the origin and then tries offsets in its box.
+        // A cell is filled when the replace predicate holds and exactly one of its six
+        // neighbours is the accepted block.
+        void neighbor_spread(Pass& pass, const NeighborSpreadFeature& feature,
+            RandomSource& random, int x, int y, int z) const {
+            if (writable(pass, x, y, z)) {
+                write(pass, x, y, z, feature.state);
+            }
+            const int attempts = feature.attempts.sample(random);
+            for (int i = 0; i < attempts; ++i) {
+                const int offset_x = feature.xz_offset.sample(random);
+                const int offset_y = feature.y_offset.sample(random);
+                const int offset_z = feature.xz_offset.sample(random);
+                const int px = x + offset_x;
+                const int py = y + offset_y;
+                const int pz = z + offset_z;
+                if (!feature.can_replace.matches(pass, px, py, pz)) {
+                    continue;
+                }
+                int neighbours = 0;
+                for (int face = 0; face < 6; ++face) {
+                    const std::int32_t state = current(pass, px + kFaceDx[face],
+                        py + kFaceDy[face], pz + kFaceDz[face]);
+                    if (state >= 0 &&
+                        feature.accepted.find(state) != feature.accepted.end()) {
+                        ++neighbours;
+                    }
+                    if (neighbours > 1) {
+                        break;
+                    }
+                }
+                if (neighbours == 1 && writable(pass, px, py, pz)) {
+                    write(pass, px, py, pz, feature.state);
+                }
+            }
+        }
+
+        // A scattered ore drops a few small replacement spots near the anchor instead of a
+        // vein. Each axis offset is rounded from the difference of two floats, and the air
+        // exposure roll runs only for a partial discard chance.
+        void scattered_ore(Pass& pass, const OreFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const int tries = random.next_legacy_int(feature.size + 1);
+            const auto axis_offset = [&](int max_distance) {
+                const float first = random.next_legacy_float();
+                const float second = random.next_legacy_float();
+                return static_cast<int>(std::floor(
+                    (first - second) * static_cast<float>(max_distance) + 0.5f));
+            };
+            for (int i = 0; i < tries; ++i) {
+                const int distance = std::min(i, 7);
+                const int dx = axis_offset(distance);
+                const int dy = axis_offset(distance);
+                const int dz = axis_offset(distance);
+                const int px = x + dx;
+                const int py = y + dy;
+                const int pz = z + dz;
+                const std::int32_t state = current(pass, px, py, pz);
+                for (const Target& target : feature.targets) {
+                    if (!target.where.matches(state, py)) {
+                        continue;
+                    }
+                    bool skip_air_check = true;
+                    if (feature.discard > 0.0f) {
+                        skip_air_check = feature.discard < 1.0f &&
+                            random.next_legacy_float() >= feature.discard;
+                    }
+                    if ((skip_air_check || !touches_air(pass, px, py, pz)) &&
+                        writable(pass, px, py, pz)) {
+                        write(pass, px, py, pz, target.state);
+                    }
+                    break;
                 }
             }
         }
@@ -3902,6 +4425,9 @@ namespace terila::world::worldgen {
         std::vector<KelpFeature> kelps_;
         std::vector<SeagrassFeature> seagrasses_;
         std::vector<MultifaceFeature> multifaces_;
+        std::vector<SpringFeature> springs_;
+        std::vector<BlobFeature> blobs_;
+        std::vector<NeighborSpreadFeature> spreads_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;

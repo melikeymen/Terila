@@ -7,6 +7,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The other dimensions' features keep every slot in the decoration order, parsed or not,
+  so a new feature body no longer moves the seed position of an older one. The pinned
+  nether ore counts follow the full order: magma 383, gravel 237, blackstone 218, gold 87
+  and quartz 218.
 - The solid block predicate behind `environment_scan` now matches the game's solid
   test: a block without collision, such as a plant or glow lichen, no longer counts as
   a solid target. Before, a scan stopped at plants above the floor or at glow lichen
@@ -92,6 +96,21 @@ All notable changes to Terila, newest first. Format follows
   a warning instead of being placed everywhere.
 
 ### Added
+
+- Four more feature bodies run in the data-driven decoration pass.
+  `minecraft:spring_feature` drops a water or lava source into a rock pocket when the
+  rock and hole counts around the anchor match the data, `minecraft:netherrack_replace_blobs`
+  replaces netherrack with basalt or blackstone blobs in the game's Manhattan-depth
+  order, `minecraft:scattered_ore` places ancient debris spots near the anchor with the
+  air-exposure roll, and `minecraft:random_neighbor_spread` grows glowstone from the
+  origin and from air cells that touch exactly one glowstone neighbour. The placement
+  chain now reads the `biased_to_bottom` count, the `very_biased_to_bottom` height
+  provider and the trapezoid offsets these features use. The nine chunk parity sample
+  matched 868,728 of 884,736 blocks (98.19%, 16,008 mismatched blocks).
+- The worldgen feature tests grow from 84 to 87 cases. New cases cover basalt and
+  blackstone blobs with ancient debris in basalt deltas, glowstone spreading under the
+  nether roof, and water springs filling rock pockets with the exact rock and hole
+  counts.
 
 - Glow lichen is now placed by the data-driven decoration pass. The
   `minecraft:multiface_growth` feature is read from the 26.4 features and placed

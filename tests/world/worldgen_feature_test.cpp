@@ -757,11 +757,11 @@ TEST(NetherOreTest, NetherrackCarriesTheNetherOreVeins) {
     EXPECT_EQ(count_state(scene, require_state("minecraft:coal_ore")), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:diamond_ore")), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:iron_ore")), 0u);
-    EXPECT_EQ(magma_n, 382u);
-    EXPECT_EQ(gravel_n, 221u);
-    EXPECT_EQ(blackstone_n, 180u);
-    EXPECT_EQ(gold_n, 81u);
-    EXPECT_EQ(quartz_n, 221u);
+    EXPECT_EQ(magma_n, 383u);
+    EXPECT_EQ(gravel_n, 237u);
+    EXPECT_EQ(blackstone_n, 218u);
+    EXPECT_EQ(gold_n, 87u);
+    EXPECT_EQ(quartz_n, 218u);
 
     Decoration replay = make_decoration(12345);
     Scene again(false, 300, wastes, -1, netherrack);
@@ -2138,4 +2138,72 @@ TEST(PatchVegetationTest, CaveVinesCarryBothBerryStates) {
         count_state(scene, require_state("minecraft:cave_vines_plant[berries=false]"));
     EXPECT_GT(with_berries, 0u);
     EXPECT_GT(without_berries, 0u);
+}
+
+TEST(NetherFeatureTest, BasaltDeltasGrowBlobsAndAncientDebris) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int basalt_deltas = decoration.decoration.biome_id("minecraft:basalt_deltas");
+    ASSERT_GE(basalt_deltas, 0);
+    const std::int32_t netherrack = require_state("minecraft:netherrack");
+    Scene scene(false, 100, basalt_deltas, -1, netherrack);
+    decorate(decoration, scene, basalt_deltas);
+
+    EXPECT_GT(count_state(scene, require_state("minecraft:basalt")), 0u);
+    EXPECT_GT(count_state(scene, require_state("minecraft:blackstone")), 0u);
+    EXPECT_GT(count_state(scene, require_state("minecraft:ancient_debris")), 0u);
+    // The blobs only replace netherrack; no replacement lands in the air above the floor.
+    std::size_t high_debris = 0;
+    for (std::size_t i = 0; i < scene.blocks.size(); ++i) {
+        if (scene.blocks[i] == require_state("minecraft:ancient_debris") &&
+            Scene::min_y + static_cast<int>(i / 256) > 100) {
+            ++high_debris;
+        }
+    }
+    EXPECT_EQ(high_debris, 0u);
+}
+
+TEST(NetherFeatureTest, GlowstoneSpreadsUnderTheNetherRoof) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int soul = decoration.decoration.biome_id("minecraft:soul_sand_valley");
+    ASSERT_GE(soul, 0);
+    const std::int32_t netherrack = require_state("minecraft:netherrack");
+    const std::int32_t glowstone = require_state("minecraft:glowstone");
+    Scene scene(true, 10, soul, -1, netherrack);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, soul, scene, glowstone, cx, cz))
+        << "no chunk within 8 grew glowstone";
+    EXPECT_GT(count_state(scene, glowstone), 0u);
+}
+
+TEST(OverworldFeatureTest, WaterSpringFillsRockPockets) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int plains = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(plains, 0);
+    const std::int32_t air = block_id("minecraft:air").value_or(0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t water = require_state("minecraft:water");
+    Scene scene(false, 10, plains);
+    // A rock field with small one-block pockets: every pocket has four rock faces and
+    // exactly one open neighbour, the layout the spring feature asks for.
+    for (int y = Scene::min_y; y < 196; ++y) {
+        const int mod_y = ((y % 3) + 3) % 3;
+        for (int z = 0; z < 16; ++z) {
+            const int mod_z = ((z % 3) + 3) % 3;
+            for (int x = 0; x < 16; ++x) {
+                const int mod_x = ((x % 3) + 3) % 3;
+                const bool pocket = mod_y == 1 && mod_z == 0 &&
+                    (mod_x == 0 || mod_x == 1);
+                scene.blocks[scene.offset(x, y, z)] = pocket ? air : stone;
+            }
+        }
+    }
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, plains, scene, water, cx, cz))
+        << "no chunk within 8 placed a spring";
+    EXPECT_GT(count_state(scene, water), 0u);
 }
