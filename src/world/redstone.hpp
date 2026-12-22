@@ -88,7 +88,9 @@ namespace terila::world {
     // ids and properties, so the loader stays in charge of where they come from.
     struct RedstoneVariant {
         std::int32_t id = -1;
-        std::map<std::string, std::string> properties;
+        // The transparent comparator lets find() take a string_view, so callers do not
+        // build a temporary std::string for the property name.
+        std::map<std::string, std::string, std::less<>> properties;
     };
 
     // A block whose single boolean property flips between two values. Both directions are
@@ -223,7 +225,7 @@ namespace terila::world {
         std::unordered_map<std::string, std::int32_t> offs;
         std::unordered_map<std::string, std::int32_t> ons;
         for (const auto& variant : variants) {
-            const auto it = variant.properties.find(std::string(property));
+            const auto it = variant.properties.find(property);
             if (it == variant.properties.end()) {
                 continue;
             }
