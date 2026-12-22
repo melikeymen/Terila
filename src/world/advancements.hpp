@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "data/registry_data.hpp"
+
 namespace terila::world::advancements {
 
     // Lookups arrive as string_view from the gameplay path, so the maps hash the view
@@ -96,7 +98,7 @@ namespace terila::world::advancements {
         // `json` is the advancement pack dump, `item_tags_json` the item tag dump, and
         // `item_ids` resolves the icon names to the ids the packet carries.
         static Tree load(std::string_view json, std::string_view item_tags_json,
-            const std::unordered_map<std::string, std::int32_t>& item_ids);
+            const data::RegistryData::ItemIds& item_ids);
 
         const std::vector<Advancement>& all() const { return advances_; }
         const Advancement* find(std::string_view id) const;

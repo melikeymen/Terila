@@ -163,7 +163,7 @@ namespace terila::world::advancements {
     }
 
     Tree Tree::load(std::string_view text, std::string_view item_tags_json,
-        const std::unordered_map<std::string, std::int32_t>& item_ids) {
+        const data::RegistryData::ItemIds& item_ids) {
         Tree tree;
         tree.item_names_.reserve(item_ids.size());
         for (const auto& [name, id] : item_ids) {
@@ -195,8 +195,8 @@ namespace terila::world::advancements {
 
         // A tag that names another tag is folded into the one that names it, so a test never
         // has to walk a chain while a player is picking something up.
-        std::function<void(const std::string&, std::unordered_set<std::string>&, int)> fold =
-            [&](const std::string& tag, std::unordered_set<std::string>& out, int depth) {
+        std::function<void(const std::string&, TagItemSet&, int)> fold =
+            [&](const std::string& tag, TagItemSet& out, int depth) {
                 if (depth > 8) {
                     return;
                 }
@@ -214,7 +214,7 @@ namespace terila::world::advancements {
                 }
             };
         for (auto& entry : tree.tag_items_) {
-            std::unordered_set<std::string> folded;
+            TagItemSet folded;
             for (const auto& value : entry.second) {
                 if (!value.empty() && value.front() == '#') {
                     fold(value.substr(1), folded, 1);

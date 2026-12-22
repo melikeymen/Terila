@@ -31,11 +31,11 @@ namespace terila::item {
         if (registry == nullptr) {
             return -1;
         }
-        const auto it = registry->find(std::string(name));
+        const auto it = registry->find(name);
         return it == registry->end() ? -1 : it->second;
     }
 
-    ComponentIds component_ids(const std::unordered_map<std::string, std::int32_t>& registry,
+    ComponentIds component_ids(const terila::data::RegistryData::ComponentIds& registry,
         const std::unordered_map<std::string, std::int32_t>* enchantment_registry) {
         ComponentIds ids;
         ids.registry = &registry;

@@ -47,7 +47,7 @@ namespace terila::world::worldgen {
     // state and, when even that is missing, to air.
     template <typename Defaults>
     inline std::int32_t template_state_id(std::string_view text,
-        const std::unordered_map<std::string, std::vector<data::BlockStateInfo>>& block_states,
+        const data::RegistryData::BlockStates& block_states,
         const Defaults& defaults) {
         const std::size_t bracket = text.find('[');
         const std::string_view name =
@@ -122,7 +122,7 @@ namespace terila::world::worldgen {
     // table does not know the turned form of stays as it is.
     inline StateRotator template_rotator(const data::RegistryData& registry) {
         const auto property_text =
-            [](const std::unordered_map<std::string, std::string>& properties) {
+            [](const auto& properties) {
                 std::map<std::string, std::string> ordered(properties.begin(), properties.end());
                 std::string text;
                 for (const auto& [key, value] : ordered) {

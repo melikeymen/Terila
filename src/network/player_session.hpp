@@ -57,7 +57,7 @@ namespace terila::network {
     // reads the stacks back; an id this registry cannot name has no name to keep and is left
     // out instead of written under an empty one.
     inline terila::world::players::Profile profile_of(const PlayerSession& session,
-        const std::unordered_map<std::string, std::int32_t>& items) {
+        const terila::data::RegistryData::ItemIds& items) {
         terila::world::players::Profile profile;
         profile.valid = true;
         profile.dimension = session.dimension;
@@ -111,7 +111,7 @@ namespace terila::network {
     // The session a file restores, with the names turned back into this build's ids. A name
     // the registry does not carry leaves its slot empty, which beats an id nothing can name.
     inline PlayerSession session_of(const terila::world::players::Profile& profile,
-        const std::unordered_map<std::string, std::int32_t>& items) {
+        const terila::data::RegistryData::ItemIds& items) {
         PlayerSession session;
         session.dimension = profile.dimension;
         session.x = profile.x;

@@ -16,7 +16,7 @@ using terila::item::ComponentIds;
 using terila::item::Components;
 
 TEST(ItemComponentsTest, ComponentIdsComeFromTheRegistry) {
-    const std::unordered_map<std::string, std::int32_t> registry{
+    const terila::data::RegistryData::ComponentIds registry{
         { "minecraft:enchantments", 13 },
         { "minecraft:custom_name", 6 },
     };

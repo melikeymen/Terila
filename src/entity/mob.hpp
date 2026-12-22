@@ -12,6 +12,7 @@
 #include "entity/mob_ai.hpp"
 #include "entity/mob_data.hpp"
 #include "entity/villager.hpp"
+#include "data/registry_data.hpp"
 #include "log/logger.hpp"
 
 #include <algorithm>
@@ -171,7 +172,7 @@ namespace terila::entity {
         }
 
         // The protocol's entity type ids, so a spawned mob can be described to clients.
-        void set_entity_type_ids(const std::unordered_map<std::string, std::int32_t>* ids) {
+        void set_entity_type_ids(const terila::data::RegistryData::EntityTypeIds* ids) {
             type_ids_ = ids;
         }
 
@@ -1345,7 +1346,7 @@ namespace terila::entity {
         double roam_x_ = 0.0;
         double roam_z_ = 0.0;
         double roam_radius_ = 0.0;
-        const std::unordered_map<std::string, std::int32_t>* type_ids_ = nullptr;
+        const terila::data::RegistryData::EntityTypeIds* type_ids_ = nullptr;
         std::uint32_t rng_state_ = 0x9E3779B9u;
     };
 

@@ -50,10 +50,10 @@ namespace terila::commands {
         int text_mode = 0;   // 0 one word, 1 phrase, 2 greedy
 
         // The item ids and component registry /give needs, filled in by the registry.
-        const std::unordered_map<std::string, std::int32_t>* item_ids = nullptr;
+        const data::RegistryData::ItemIds* item_ids = nullptr;
         const item::ComponentIds* components = nullptr;
         // The block tables /setblock and /fill resolve their state against.
-        const std::unordered_map<std::string, std::vector<data::BlockStateInfo>>* block_states =
+        const data::RegistryData::BlockStates* block_states =
             nullptr;
         const data::RegistryData::BlockStateIds* block_state_ids = nullptr;
 

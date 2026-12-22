@@ -22,7 +22,7 @@ namespace terila::test {
         // whole syntax, and it keeps the target free of data files.
         inline const item::ComponentIds& component_ids() {
             static const item::ComponentIds ids = [] {
-                static const std::unordered_map<std::string, std::int32_t> components{
+                static const terila::data::RegistryData::ComponentIds components{
                     { "minecraft:enchantments", 1 },
                     { "minecraft:custom_name", 2 },
                     { "minecraft:item_name", 3 },

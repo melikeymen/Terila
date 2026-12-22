@@ -137,8 +137,8 @@ TEST(PlayerDataTest, AMissingOrForeignFileAnswersNothing) {
 // needs to turn a stack into a name and back.
 namespace {
 
-    const std::unordered_map<std::string, std::int32_t>& test_items() {
-        static const std::unordered_map<std::string, std::int32_t> items{
+    const terila::data::RegistryData::ItemIds& test_items() {
+        static const terila::data::RegistryData::ItemIds items{
             { "minecraft:diamond_sword", 44 },
             { "minecraft:stone", 1 },
             { "minecraft:bread", 9 },

@@ -691,7 +691,7 @@ namespace terila::world {
     };
 
     // Every property of a variant, sorted by name, so a placement can name all of them.
-    inline std::string variant_key(const std::map<std::string, std::string>& properties) {
+    inline std::string variant_key(const std::map<std::string, std::string, std::less<>>& properties) {
         std::string key;
         for (const auto& [name, value] : properties) {
             key.append(name);
@@ -792,7 +792,7 @@ namespace terila::world {
         std::int32_t placed_state(std::int32_t state, int face, float yaw,
             float pitch = 0.0f) const {
             const int player = direction_of_yaw(yaw);
-            std::map<std::string, std::string> properties;
+            std::map<std::string, std::string, std::less<>> properties;
             switch (kind_of(state)) {
             case Kind::Repeater:
                 properties = { { "facing", direction_name(opposite_direction(player)) },
@@ -1701,7 +1701,8 @@ namespace terila::world {
 
         static std::int32_t lookup_placement(
             const std::unordered_map<std::string, std::int32_t>& table,
-            const std::map<std::string, std::string>& properties, std::int32_t fallback) {
+            const std::map<std::string, std::string, std::less<>>& properties,
+            std::int32_t fallback) {
             const auto it = table.find(variant_key(properties));
             return it == table.end() ? fallback : it->second;
         }

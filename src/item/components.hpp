@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "data/registry_data.hpp"
+
 namespace terila::item {
 
     struct Enchantment {
@@ -76,14 +78,14 @@ namespace terila::item {
         std::int32_t damage = -1;            // minecraft:damage
         std::int32_t max_stack_size = -1;    // minecraft:max_stack_size
         std::int32_t unbreakable = -1;       // minecraft:unbreakable
-        const std::unordered_map<std::string, std::int32_t>* registry = nullptr;
+        const terila::data::RegistryData::ComponentIds* registry = nullptr;
         const std::unordered_map<std::string, std::int32_t>* enchantment_registry = nullptr;
 
         bool usable() const { return enchantments >= 0 || custom_name >= 0; }
         std::int32_t find(std::string_view name) const;
     };
 
-    ComponentIds component_ids(const std::unordered_map<std::string, std::int32_t>& registry,
+    ComponentIds component_ids(const terila::data::RegistryData::ComponentIds& registry,
         const std::unordered_map<std::string, std::int32_t>* enchantment_registry = nullptr);
 
     // Appends the component patch that follows the item id: added count, removed count,

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "data/input_store.hpp"
 #include "data/registry_data.hpp"
@@ -63,7 +63,7 @@ namespace terila::data {
 
 	// registries/dump/minecraft/data_component_type.json format:
 	//   { registries: { entries: [ { id: "minecraft:enchantments", protocol_id: N } ] } }
-	inline void load_data_component_ids(std::unordered_map<std::string, std::int32_t>& out, const std::string& path) {
+	inline void load_data_component_ids(RegistryData::ComponentIds& out, const std::string& path) {
 		std::string text;
 		if (!input::read_text(path, text)) {
 			LOG_WARN(Data, "cannot open {}", path);
@@ -92,7 +92,7 @@ namespace terila::data {
 
 	// The command tree has to name its arguments with the parser ids of this exact
 	// version, so they are read from the registry dump instead of being hardcoded.
-	inline void load_command_argument_types(std::unordered_map<std::string, std::int32_t>& out, const std::string& path) {
+	inline void load_command_argument_types(RegistryData::CommandArgumentTypes& out, const std::string& path) {
 		load_data_component_ids(out, path);
 	}
 
@@ -346,7 +346,7 @@ namespace terila::data {
 
 	// worldgen/biomes.json format:
 	//   { data: [ { id: "minecraft:badlands", protocol_id: N, data: {...} } ] }
-	inline void load_biome_ids(std::unordered_map<std::string, std::int32_t>& out, const std::string& path) {
+	inline void load_biome_ids(RegistryData::BiomeIds& out, const std::string& path) {
 		std::string text;
 		if (!input::read_text(path, text)) {
 			LOG_WARN(Data, "cannot open {}", path);
@@ -376,7 +376,7 @@ namespace terila::data {
 
 	// entities/minecraft.json format:
 	//   { data: [ { id: "minecraft:allay", protocol_id: N, ... } ] }
-	inline void load_entity_type_ids(std::unordered_map<std::string, std::int32_t>& out, const std::string& path) {
+	inline void load_entity_type_ids(RegistryData::EntityTypeIds& out, const std::string& path) {
 		std::string text;
 		if (!input::read_text(path, text)) {
 			LOG_WARN(Data, "cannot open {}", path);
@@ -406,7 +406,7 @@ namespace terila::data {
 
 	// items/minecraft.json format:
 	//   { data: [ { id: "minecraft:stone", protocol_id: N, ... } ] }
-	inline void load_item_ids(std::unordered_map<std::string, std::int32_t>& out, const std::string& path) {
+	inline void load_item_ids(RegistryData::ItemIds& out, const std::string& path) {
 		std::string text;
 		if (!input::read_text(path, text)) {
 			LOG_WARN(Data, "cannot open {}", path);

@@ -94,7 +94,7 @@ namespace {
       ]
     })";
 
-    std::unordered_map<std::string, std::int32_t> item_ids() {
+    terila::data::RegistryData::ItemIds item_ids() {
         return {
             { "minecraft:crafting_table", 5 },
             { "minecraft:wooden_pickaxe", 6 },

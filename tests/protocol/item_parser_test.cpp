@@ -11,7 +11,7 @@ namespace item = terila::item;
 namespace {
 
     struct Registry {
-        std::unordered_map<std::string, std::int32_t> components{
+        terila::data::RegistryData::ComponentIds components{
             { "minecraft:enchantments", 1 },
             { "minecraft:custom_name", 2 },
             { "minecraft:item_name", 3 },
