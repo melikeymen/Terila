@@ -260,7 +260,7 @@ namespace terila::plugin {
 
         // The store a plugin's calls run in, kept per plugin id so a released plugin leaves
         // nothing behind.
-        std::map<std::string, Slot>& slots();
+        std::map<std::string, Slot, std::less<>>& slots();
 
         wasmtime_store_t* open_store(wasm_engine_t* engine);
         void close_store(wasmtime_store_t* store);

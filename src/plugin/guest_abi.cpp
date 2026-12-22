@@ -22,8 +22,8 @@ namespace terila::plugin {
         // Loaded plugins own one store each, so a runaway plugin cannot disturb another one's
         // fuel or state. The instance is a handle and is kept by value, so there is no
         // allocation of its own that could be lost.
-        std::map<std::string, Slot>& slots() {
-            static std::map<std::string, Slot> store;
+        std::map<std::string, Slot, std::less<>>& slots() {
+            static std::map<std::string, Slot, std::less<>> store;
             return store;
         }
 

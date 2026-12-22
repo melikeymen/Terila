@@ -99,8 +99,8 @@ namespace terila::plugin {
 
         // A plugin's own key/value store. The host owns the file next to the grants, so the
         // plugin id is the namespace and one plugin's keys can never name another's data.
-        std::map<std::string, StorageStore>& storage_stores() {
-            static std::map<std::string, StorageStore> stores;
+        std::map<std::string, StorageStore, std::less<>>& storage_stores() {
+            static std::map<std::string, StorageStore, std::less<>> stores;
             return stores;
         }
 
@@ -246,7 +246,7 @@ namespace terila::plugin {
         }
 
         void close_storage(std::string_view id) {
-            const auto it = storage_stores().find(std::string(id));
+            const auto it = storage_stores().find(id);
             if (it == storage_stores().end()) return;
             flush_storage(it->second, id);
             storage_stores().erase(it);

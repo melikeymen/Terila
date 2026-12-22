@@ -131,7 +131,7 @@ namespace terila::plugin {
 
     void PluginHost::release(std::string_view id) {
 #if defined(TERILA_HAVE_WASMTIME)
-        const auto found = slots().find(std::string(id));
+        const auto found = slots().find(id);
         if (found != slots().end()) {
             close_store(found->second.store);
             slots().erase(found);
@@ -991,7 +991,7 @@ namespace terila::plugin {
     bool PluginHost::call(std::string_view id, std::string_view function, std::int32_t first,
         std::int32_t second, std::int32_t& result, std::string& error) {
 #if defined(TERILA_HAVE_WASMTIME)
-        const auto found = slots().find(std::string(id));
+        const auto found = slots().find(id);
         if (found == slots().end()) {
             error = "not loaded";
             return false;

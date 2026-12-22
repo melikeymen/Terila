@@ -62,7 +62,7 @@ namespace terila::plugin {
         // side; a build without a runtime has no stores to report.
         std::size_t& opened_stores();
 
-        std::map<std::string, StorageStore>& storage_stores();
+        std::map<std::string, StorageStore, std::less<>>& storage_stores();
         std::filesystem::path& storage_root();
 
         void write_storage(StorageStore& store, std::string_view id);
