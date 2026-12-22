@@ -171,7 +171,7 @@ namespace terila::world::worldgen {
         }
 
         DfPtr root(std::string_view name) const {
-            const auto found = router_.find(std::string(name));
+            const auto found = router_.find(name);
             return found == router_.end() ? nullptr : found->second;
         }
 
@@ -184,7 +184,7 @@ namespace terila::world::worldgen {
         };
 
         std::optional<Ground> ground(std::string_view biome) const {
-            const auto found = ground_.find(std::string(biome));
+            const auto found = ground_.find(biome);
             if (found == ground_.end()) {
                 return std::nullopt;
             }
@@ -238,7 +238,7 @@ namespace terila::world::worldgen {
         }
 
         DfPtr root_field(const char* name) const {
-            const auto found = router_.find(std::string(name));
+            const auto found = router_.find(name);
             return found == router_.end() ? nullptr : found->second;
         }
 
@@ -254,8 +254,18 @@ namespace terila::world::worldgen {
         BiomeParameters climate_;
         std::string material_rules_text_;
         std::string material_conditions_text_;
-        std::unordered_map<std::string, DfPtr> router_;
-        std::unordered_map<std::string, Ground> ground_;
+        // Density field roots and per-biome ground answers are read once per sampled cell,
+        // so the maps hash the name view instead of building a temporary std::string.
+        struct SettingNameHash {
+            using is_transparent = void;
+            std::size_t operator()(std::string_view name) const noexcept {
+                return std::hash<std::string_view>{}(name);
+            }
+        };
+        std::unordered_map<std::string, DfPtr, SettingNameHash,
+            std::equal_to<>> router_;
+        std::unordered_map<std::string, Ground, SettingNameHash,
+            std::equal_to<>> ground_;
         DfPtr final_density_;
         AquiferFunctions aquifer_functions_;
         Carvers carvers_;
