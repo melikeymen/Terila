@@ -308,6 +308,9 @@ namespace terila::world::worldgen {
             build_biomes();
             load_weather();
             load_tags();
+            if (const auto bedrock = block_("minecraft:bedrock")) {
+                bedrock_ = *bedrock;
+            }
             const auto floor = tags_.find("minecraft:blocks_motion_in_heightmap");
             if (floor != tags_.end()) {
                 floor_tag_ = floor->second;
@@ -437,7 +440,7 @@ namespace terila::world::worldgen {
                         entry.lake < 0 && entry.forest < 0 && entry.ice < 0 &&
                         entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
                         entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
-                        entry.freeze < 0) {
+                        entry.freeze < 0 && entry.delta < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -608,6 +611,14 @@ namespace terila::world::worldgen {
                                 crevasse(pass, feature, random, x, y, z);
                             });
                     }
+                    else if (entry.delta >= 0) {
+                        const DeltaFeature& feature =
+                            deltas_[static_cast<std::size_t>(entry.delta)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                delta(pass, feature, random, x, y, z);
+                            });
+                    }
                     else if (entry.freeze >= 0) {
                         const FreezeFeature& feature =
                             freezes_[static_cast<std::size_t>(entry.freeze)];
@@ -697,8 +708,8 @@ namespace terila::world::worldgen {
         // them, and every one of them may draw from the feature's stream.
         struct Modifier {
             enum class Kind : std::uint8_t {
-                Count, Rarity, InSquare, HeightRange, Biome, Heightmap, Filter, Offset,
-                EnvironmentScan, NoiseBasedCount, SurfaceThreshold,
+                Count, CountOnEveryLayer, Rarity, InSquare, HeightRange, Biome, Heightmap,
+                Filter, Offset, EnvironmentScan, NoiseBasedCount, SurfaceThreshold,
             };
 
             struct Anchor {
@@ -1271,6 +1282,19 @@ namespace terila::world::worldgen {
             std::int32_t state = -1;
         };
 
+        // A delta: a lava or block sheet set into a closed pocket under an air column, with
+        // an optional magma rim shifted by its own offset.
+        struct DeltaFeature {
+            std::string name;
+            std::int32_t contents = -1;
+            std::int32_t rim = -1;
+            Modifier::IntProvider size;
+            Modifier::IntProvider rim_size;
+            std::unordered_set<std::int32_t> cannot_replace;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // The freeze layer: ice on exposed water, a thin snow layer on cold ground and the
         // snowy flag on the blocks that carry one under that snow.
         struct FreezeFeature {
@@ -1318,6 +1342,7 @@ namespace terila::world::worldgen {
             int iceberg = -1;
             int crevasse = -1;
             int freeze = -1;
+            int delta = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -2315,6 +2340,13 @@ namespace terila::world::worldgen {
                         return false;
                     }
                 }
+                else if (type == "minecraft:count_on_every_layer") {
+                    modifier.kind = Modifier::Kind::CountOnEveryLayer;
+                    if (!parse_int_provider(entry.value("count", Json()), modifier.count) ||
+                        modifier.count.min < 0 || modifier.count.max > 256) {
+                        return false;
+                    }
+                }
                 else if (type == "minecraft:noise_based_count") {
                     modifier.kind = Modifier::Kind::NoiseBasedCount;
                     modifier.noise_factor =
@@ -3288,6 +3320,39 @@ namespace terila::world::worldgen {
                 feature.acceptable_barrier.kind != BlockPredicate::Kind::Never;
         }
 
+        // A delta: the contents and rim states, the two size ranges and the blocks the delta
+        // never replaces.
+        bool parse_delta_feature(const Json& config, DeltaFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:delta_feature") {
+                return false;
+            }
+            StateSpec contents;
+            StateSpec rim;
+            if (!parse_state_spec(config.value("contents", Json()), contents) ||
+                !parse_state_spec(config.value("rim", Json()), rim)) {
+                return false;
+            }
+            feature.contents = resolve_state(contents.block, contents.properties);
+            feature.rim = resolve_state(rim.block, rim.properties);
+            if (feature.contents < 0 || feature.rim < 0 ||
+                !parse_int_provider(config.value("size", Json()), feature.size) ||
+                !parse_int_provider(config.value("rim_size", Json()), feature.rim_size)) {
+                return false;
+            }
+            if (feature.size.min < 0 || feature.size.max > 16 ||
+                feature.rim_size.min < 0 || feature.rim_size.max > 16) {
+                return false;
+            }
+            for (const char* name : { "minecraft:bedrock", "minecraft:nether_bricks",
+                     "minecraft:nether_brick_fence", "minecraft:nether_brick_stairs",
+                     "minecraft:nether_wart", "minecraft:chest", "minecraft:spawner" }) {
+                if (const auto state = block_(name)) {
+                    feature.cannot_replace.insert(*state);
+                }
+            }
+            return true;
+        }
+
         bool parse_freeze_feature(FreezeFeature& feature) const {
             const auto block = [&](const char* name) -> std::int32_t {
                 const auto state = block_(name);
@@ -3337,6 +3402,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> iceberg_index_of;
             std::unordered_map<std::string, int> crevasse_index_of;
             std::unordered_map<std::string, int> freeze_index_of;
+            std::unordered_map<std::string, int> delta_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -3583,6 +3649,18 @@ namespace terila::world::worldgen {
                     crevasse_feature.biomes.assign(biome_names_.size(), 0);
                     crevasse_index_of[id] = static_cast<int>(crevasses_.size());
                     crevasses_.push_back(std::move(crevasse_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:delta_feature") {
+                    DeltaFeature delta_feature;
+                    delta_feature.name = id;
+                    if (!parse_delta_feature(config, delta_feature) ||
+                        !parse_modifiers(data["placement"], delta_feature.modifiers)) {
+                        continue;
+                    }
+                    delta_feature.biomes.assign(biome_names_.size(), 0);
+                    delta_index_of[id] = static_cast<int>(deltas_.size());
+                    deltas_.push_back(std::move(delta_feature));
                     continue;
                 }
                 if (configured_type == "minecraft:freeze_top_layer") {
@@ -3886,6 +3964,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto delta_index = delta_index_of.find(entry.get<std::string>());
+                        if (delta_index != delta_index_of.end()) {
+                            DeltaFeature& feature =
+                                deltas_[static_cast<std::size_t>(delta_index->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -3923,6 +4009,7 @@ namespace terila::world::worldgen {
             int iceberg = -1;
             int crevasse = -1;
             int freeze = -1;
+            int delta = -1;
         };
 
         void build_order() {
@@ -3985,6 +4072,7 @@ namespace terila::world::worldgen {
                                 node.iceberg = find_iceberg(name);
                                 node.crevasse = find_crevasse(name);
                                 node.freeze = find_freeze(name);
+                                node.delta = find_delta(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -4078,7 +4166,7 @@ namespace terila::world::worldgen {
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
-                    entry.crevasse, entry.freeze });
+                    entry.crevasse, entry.freeze, entry.delta });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -4164,6 +4252,7 @@ namespace terila::world::worldgen {
                             node.iceberg = find_iceberg(name);
                             node.crevasse = find_crevasse(name);
                             node.freeze = find_freeze(name);
+                            node.delta = find_delta(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -4189,7 +4278,7 @@ namespace terila::world::worldgen {
                         node.multiface, node.spring, node.blob, node.spread, node.room,
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
-                        node.crevasse, node.freeze });
+                        node.crevasse, node.freeze, node.delta });
                 }
             }
         }
@@ -4377,6 +4466,15 @@ namespace terila::world::worldgen {
         int find_crevasse(const std::string& name) const {
             for (std::size_t index = 0; index < crevasses_.size(); ++index) {
                 if (crevasses_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_delta(const std::string& name) const {
+            for (std::size_t index = 0; index < deltas_.size(); ++index) {
+                if (deltas_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -4794,6 +4892,31 @@ namespace terila::world::worldgen {
                     const int count = modifier.count.sample(random);
                     for (int i = 0; i < count; ++i) {
                         produced.push_back(current_pos);
+                    }
+                    break;
+                }
+                case Modifier::Kind::CountOnEveryLayer: {
+                    int layer = 0;
+                    while (true) {
+                        bool found_any = false;
+                        for (int i = 0; i < modifier.count.sample(random); ++i) {
+                            const int px = current_pos.x + random.next_legacy_int(16);
+                            const int pz = current_pos.z + random.next_legacy_int(16);
+                            const int start_y = floor_height(pass, px, pz, 1) + 1;
+                            const int py = layer_ground_y(pass, px, start_y, pz, layer);
+                            if (py != std::numeric_limits<int>::max()) {
+                                Pending next = current_pos;
+                                next.x = px;
+                                next.y = py;
+                                next.z = pz;
+                                produced.push_back(next);
+                                found_any = true;
+                            }
+                        }
+                        if (!found_any) {
+                            break;
+                        }
+                        ++layer;
                     }
                     break;
                 }
@@ -6941,6 +7064,96 @@ namespace terila::world::worldgen {
             }
         }
 
+        // A delta: rolls the rim flag, the rim offsets and the two radii, then walks the box
+        // around the anchor in order of Manhattan depth and x. A cell needs air above and a
+        // solid neighbour on every other face; it takes the rim, and the shifted cell takes
+        // the contents when its own test passes.
+        void delta(Pass& pass, const DeltaFeature& feature, RandomSource& random, int x, int y,
+            int z) const {
+            const bool spawn_rim = random.next_legacy_double() < 0.9;
+            const int rim_x = spawn_rim ? feature.rim_size.sample(random) : 0;
+            const int rim_z = spawn_rim ? feature.rim_size.sample(random) : 0;
+            const bool has_rim = spawn_rim && rim_x != 0 && rim_z != 0;
+            const int radius_x = feature.size.sample(random);
+            const int radius_z = feature.size.sample(random);
+            const int limit = std::max(radius_x, radius_z);
+            for (int depth = 0; depth <= limit; ++depth) {
+                const int max_x = std::min(radius_x, depth);
+                for (int dx = -max_x; dx <= max_x; ++dx) {
+                    const int dz = depth - std::abs(dx);
+                    if (dz > radius_z) {
+                        continue;
+                    }
+                    const int sides = dz != 0 ? 2 : 1;
+                    for (int mirror = 0; mirror < sides; ++mirror) {
+                        const int px = x + dx;
+                        const int pz = z + (mirror == 0 ? dz : -dz);
+                        if (!delta_clear(pass, feature, px, y, pz)) {
+                            continue;
+                        }
+                        if (has_rim && writable(pass, px, y, pz)) {
+                            write(pass, px, y, pz, feature.rim);
+                        }
+                        const int ox = px + rim_x;
+                        const int oz = pz + rim_z;
+                        if (delta_clear(pass, feature, ox, y, oz) &&
+                            writable(pass, ox, y, oz)) {
+                            write(pass, ox, y, oz, feature.contents);
+                        }
+                    }
+                }
+            }
+        }
+
+        bool delta_clear(const Pass& pass, const DeltaFeature& feature, int x, int y,
+            int z) const {
+            const std::int32_t state = current(pass, x, y, z);
+            if (state == feature.contents ||
+                feature.cannot_replace.find(state) != feature.cannot_replace.end()) {
+                return false;
+            }
+            for (int face = 0; face < 6; ++face) {
+                const std::int32_t neighbour = current(pass,
+                    x + kFaceDx[face], y + kFaceDy[face], z + kFaceDz[face]);
+                const bool air = neighbour >= 0 && is_air_state(pass, neighbour);
+                if (face == 1) {
+                    if (!air) {
+                        return false;
+                    }
+                }
+                else if (air) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool layer_empty(const Pass& pass, std::int32_t state) const {
+            return state < 0 || is_air_state(pass, state) ||
+                state == pass.view->water || state == pass.view->lava;
+        }
+
+        // The y of the given ground layer at a column for the every-layer count, or the
+        // largest int when the column has no such layer left.
+        int layer_ground_y(const Pass& pass, int x, int start_y, int z, int layer) const {
+            const DecorationView& view = *pass.view;
+            int current_y = std::clamp(start_y, view.min_y + 1, view.world_top - 1);
+            std::int32_t block_above = current(pass, x, current_y, z);
+            int current_layer = 0;
+            for (int y = current_y; y >= view.min_y + 1; --y) {
+                const std::int32_t block_below = current(pass, x, y - 1, z);
+                if (!layer_empty(pass, block_below) && layer_empty(pass, block_above) &&
+                    block_below != bedrock_) {
+                    if (current_layer == layer) {
+                        return y;
+                    }
+                    ++current_layer;
+                }
+                block_above = block_below;
+            }
+            return std::numeric_limits<int>::max();
+        }
+
         bool is_air_state(const Pass& pass, std::int32_t state) const {
             if (state == pass.view->air) {
                 return true;
@@ -8006,8 +8219,10 @@ namespace terila::world::worldgen {
         std::vector<IcebergFeature> icebergs_;
         std::vector<CrevasseFeature> crevasses_;
         std::vector<FreezeFeature> freezes_;
+        std::vector<DeltaFeature> deltas_;
         std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;
+        std::int32_t bedrock_ = -1;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;
         bool loaded_ = false;

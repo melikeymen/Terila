@@ -719,3 +719,17 @@ Ordered roughly by risk-of-silent-divergence:
   through the cannot support tag, the override tag accepts snow, and the motion blocking
   tag stands in for a full top face with a full snow layer as the other support. When the
   block below accepts snow and carries the snowy property, it takes its `snowy=true` state.
+
+## 18. Deltas and every-layer counts
+
+- `minecraft:count_on_every_layer` draws a start column from the chunk square, reads the
+  motion blocking height of that column and walks down to the selected ground layer: an
+  empty cell directly above a non-empty cell that is not bedrock, where air, water and
+  lava count as empty. It repeats down the column while any layer yields a position. The
+  count is sampled on every loop test, the way the game writes the loop.
+- `minecraft:delta_feature` rolls the rim flag with one double draw, then the two rim
+  offsets and the two radii. It walks the radius box in Manhattan depth order and in
+  ascending x, visiting the positive z side and its mirror. A cell passes when it is not
+  the contents block or one of the never-replaced blocks, the cell above is air and the
+  other five neighbours are not air. A passing cell takes the rim block, and the cell
+  shifted by the rim offsets takes the contents block when it passes the same test.

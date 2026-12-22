@@ -2610,3 +2610,35 @@ TEST(OverworldFeatureTest, FreezeTopLayerPutsIceOnExposedWater) {
     }
     EXPECT_TRUE(iced);
 }
+
+TEST(OverworldFeatureTest, DeltaFillsClosedPocketsWithLavaAndMagmaRim) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:basalt_deltas");
+    ASSERT_GE(biome, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t lava = require_state("minecraft:lava");
+    const std::int32_t magma = require_state("minecraft:magma_block");
+    Scene scene(false, 10, biome, -1, stone);
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            const bool hole = (z % 2 == 0) && (x % 2 == 0);
+            scene.blocks[scene.offset(x, 11, z)] = hole ? scene.air : stone;
+        }
+    }
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, lava, cx, cz));
+    EXPECT_GT(count_state(scene, lava), 0u);
+    EXPECT_GT(count_state(scene, magma), 0u);
+    bool at_ground = true;
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            const std::int32_t here = scene.at(x, 11, z);
+            if ((here == lava || here == magma) && scene.at(x, 12, z) != scene.air) {
+                at_ground = false;
+            }
+        }
+    }
+    EXPECT_TRUE(at_ground);
+}
