@@ -687,3 +687,15 @@ Ordered roughly by risk-of-silent-divergence:
   narrow pillar toward y 50, with extra corner length rolls, a run length that breaks
   into gaps and stops at the first cell that is neither air, the spike state nor
   replaceable.
+- `minecraft:crevasse` samples the carve depth and fill depth, picks a yaw and walks two
+  branches half the maximum length apart by half a turn. Each step moves the cursor by
+  the cosine and sine of the yaw, turns the yaw with a Gaussian draw, a float draw and
+  the accumulated acceleration, and searches down from the last surface height for a
+  carvable block with air above it. Columns inside the tapered circle are searched the
+  same way and get a depth from the consecutive carvable blocks below, capped by the
+  tapered carve depth. When the origin column has no steep neighbour, the pass keeps
+  only the connected columns that share that property and drops the rest. A footprint
+  smaller than the minimum stops the feature. Each column then carves from the surface
+  down, stops before a cell that would open a side liquid unless it is filling, seals
+  open sides with the original surface block, seals the filled bottom the same way and
+  finally writes the surface block on top.

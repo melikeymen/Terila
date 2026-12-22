@@ -103,11 +103,14 @@ All notable changes to Terila, newest first. Format follows
   branch out of one flank with the round and steep radius rolls and caps the top with
   snow. `minecraft:spike` walks down from its anchor to the block that accepts
   `can_place_on`, then grows a tapering square spire with cut corners mirrored below
-  the base and a support pillar that runs down toward y 50 in bursts. The legacy random
-  stream also exposes the coin roll the game uses for boolean draws. The nine chunk
-  parity sample matched 868,737 of 884,736 blocks (98.19%, 15,999 mismatched blocks);
-  the sample has no cold biome, so the number stays where it was. The worldgen feature
-  tests grow from 96 to 97 cases.
+  the base and a support pillar that runs down toward y 50 in bursts. `minecraft:crevasse`
+  grows two twisting branches of surface columns from the brittle ice layer, drops the
+  columns that are cut off from the origin, fills the low cells with the fill block,
+  seals open sides and the filled bottom with the original surface block and puts the
+  surface block on top. The legacy random stream also exposes the coin roll the game
+  uses for boolean draws. The nine chunk parity sample matched 868,737 of 884,736 blocks
+  (98.19%, 15,999 mismatched blocks); the sample has no cold biome, so the number stays
+  where it was. The worldgen feature tests grow from 96 to 98 cases.
 - The speleothem family runs in the data-driven decoration pass. `minecraft:speleothem`
   grows a pointed column from the base block above or below the anchor, first spreading a
   patch of base blocks over the horizontal neighbours with the directional and radius

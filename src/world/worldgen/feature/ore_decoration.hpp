@@ -319,7 +319,7 @@ namespace terila::world::worldgen {
                         entry.room < 0 && entry.magma < 0 && entry.vines < 0 &&
                         entry.lake < 0 && entry.forest < 0 && entry.ice < 0 &&
                         entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
-                        entry.spike < 0 && entry.iceberg < 0) {
+                        entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -480,6 +480,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 iceberg(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.crevasse >= 0) {
+                        const CrevasseFeature& feature =
+                            crevasses_[static_cast<std::size_t>(entry.crevasse)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                crevasse(pass, feature, random, x, y, z);
                             });
                     }
                     else {
@@ -1094,6 +1102,49 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // A crevasse: two twisting branches of columns carved out of brittle ice or rock,
+        // with the lower cells filled by water and the top cell replaced by surface ice.
+        struct CrevasseFeature {
+            std::string name;
+            int max_width = 4;
+            int max_length = 16;
+            int min_footprint = 1;
+            int cursor_surface_search_range = 8;
+            int column_surface_search_range = 8;
+            float twistiness = 4.0f;
+            float tapering = 0.6f;
+            float turn_factor = 0.05f;
+            Modifier::IntProvider carve_depth;
+            Modifier::IntProvider fill_depth;
+            std::int32_t surface_block = -1;
+            std::int32_t fill_block = -1;
+            BlockPredicate carvable_blocks;
+            BlockPredicate acceptable_barrier;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        struct CrevasseColumn {
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            std::int32_t original_surface = -1;
+            int depth = 0;
+
+            int bottom_y() const { return y - depth; }
+
+            bool contains_y(int value) const {
+                return value >= bottom_y() && value <= y;
+            }
+        };
+
+        struct CrevasseSurface {
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            std::int32_t state = -1;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -1118,6 +1169,7 @@ namespace terila::world::worldgen {
             int large = -1;
             int spike = -1;
             int iceberg = -1;
+            int crevasse = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -3028,6 +3080,50 @@ namespace terila::world::worldgen {
                 feature.snow_block >= 0 && feature.snow_layer >= 0 && feature.ice_block >= 0;
         }
 
+        bool parse_crevasse_feature(const Json& config, CrevasseFeature& feature) const {
+            feature.max_width = config.value("max_width", 0);
+            feature.max_length = config.value("max_length", 0);
+            feature.min_footprint = config.value("min_footprint", 0);
+            feature.cursor_surface_search_range =
+                config.value("cursor_surface_search_range", 0);
+            feature.column_surface_search_range =
+                config.value("column_surface_search_range", 0);
+            feature.twistiness = config.value("twistiness", 0.0f);
+            feature.tapering = config.value("tapering", 0.0f);
+            feature.turn_factor = config.value("turn_factor", 0.0f);
+            if (feature.max_width < 2 || feature.max_width > 8 || feature.max_length < 4 ||
+                feature.max_length > 16 || feature.min_footprint < 1 ||
+                feature.min_footprint > 32 ||
+                feature.cursor_surface_search_range < 0 ||
+                feature.column_surface_search_range < 0 || feature.twistiness < 0.0f ||
+                feature.twistiness > 16.0f || feature.tapering < 0.0f ||
+                feature.tapering > 1.0f || feature.turn_factor < 0.0f ||
+                feature.turn_factor > 1.0f) {
+                return false;
+            }
+            if (!parse_int_provider(config.value("carve_depth", Json()), feature.carve_depth) ||
+                !parse_int_provider(config.value("fill_depth", Json()), feature.fill_depth)) {
+                return false;
+            }
+            StateSpec surface;
+            StateSpec fill;
+            if (!parse_state_spec(config.value("surface_block", Json()), surface) ||
+                !parse_state_spec(config.value("fill_block", Json()), fill)) {
+                return false;
+            }
+            feature.surface_block = resolve_state(surface.block, surface.properties);
+            feature.fill_block = resolve_state(fill.block, fill.properties);
+            if (feature.surface_block < 0 || feature.fill_block < 0) {
+                return false;
+            }
+            feature.carvable_blocks =
+                parse_block_predicate(config.value("carvable_blocks", Json()));
+            feature.acceptable_barrier =
+                parse_block_predicate(config.value("acceptable_barrier", Json()));
+            return feature.carvable_blocks.kind != BlockPredicate::Kind::Never &&
+                feature.acceptable_barrier.kind != BlockPredicate::Kind::Never;
+        }
+
         void build_features() {
             std::unordered_map<std::string, int> index_of;
             std::unordered_map<std::string, int> disk_index_of;
@@ -3048,6 +3144,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> large_index_of;
             std::unordered_map<std::string, int> spike_index_of;
             std::unordered_map<std::string, int> iceberg_index_of;
+            std::unordered_map<std::string, int> crevasse_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -3282,6 +3379,18 @@ namespace terila::world::worldgen {
                     iceberg_feature.biomes.assign(biome_names_.size(), 0);
                     iceberg_index_of[id] = static_cast<int>(icebergs_.size());
                     icebergs_.push_back(std::move(iceberg_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:crevasse") {
+                    CrevasseFeature crevasse_feature;
+                    crevasse_feature.name = id;
+                    if (!parse_crevasse_feature(config, crevasse_feature) ||
+                        !parse_modifiers(data["placement"], crevasse_feature.modifiers)) {
+                        continue;
+                    }
+                    crevasse_feature.biomes.assign(biome_names_.size(), 0);
+                    crevasse_index_of[id] = static_cast<int>(crevasses_.size());
+                    crevasses_.push_back(std::move(crevasse_feature));
                     continue;
                 }
                 if (configured_type != "minecraft:ore" &&
@@ -3557,6 +3666,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto crevasse = crevasse_index_of.find(entry.get<std::string>());
+                        if (crevasse != crevasse_index_of.end()) {
+                            CrevasseFeature& feature =
+                                crevasses_[static_cast<std::size_t>(crevasse->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -3592,6 +3709,7 @@ namespace terila::world::worldgen {
             int large = -1;
             int spike = -1;
             int iceberg = -1;
+            int crevasse = -1;
         };
 
         void build_order() {
@@ -3652,6 +3770,7 @@ namespace terila::world::worldgen {
                                 node.large = find_large(name);
                                 node.spike = find_spike(name);
                                 node.iceberg = find_iceberg(name);
+                                node.crevasse = find_crevasse(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -3744,7 +3863,8 @@ namespace terila::world::worldgen {
                     entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass,
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
-                    entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg });
+                    entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
+                    entry.crevasse });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -3828,6 +3948,7 @@ namespace terila::world::worldgen {
                             node.large = find_large(name);
                             node.spike = find_spike(name);
                             node.iceberg = find_iceberg(name);
+                            node.crevasse = find_crevasse(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -3852,7 +3973,8 @@ namespace terila::world::worldgen {
                         node.ore, node.disk, node.patch, node.kelp, node.seagrass,
                         node.multiface, node.spring, node.blob, node.spread, node.room,
                         node.magma, node.vines, node.lake, node.forest, node.ice,
-                        node.selector, node.cluster, node.large, node.spike, node.iceberg });
+                        node.selector, node.cluster, node.large, node.spike, node.iceberg,
+                        node.crevasse });
                 }
             }
         }
@@ -4031,6 +4153,15 @@ namespace terila::world::worldgen {
         int find_iceberg(const std::string& name) const {
             for (std::size_t index = 0; index < icebergs_.size(); ++index) {
                 if (icebergs_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_crevasse(const std::string& name) const {
+            for (std::size_t index = 0; index < crevasses_.size(); ++index) {
+                if (crevasses_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -6174,6 +6305,269 @@ namespace terila::world::worldgen {
             }
         }
 
+        static std::int64_t column_key(int x, int z) {
+            return static_cast<std::int64_t>(
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) |
+                static_cast<std::uint32_t>(z));
+        }
+
+        static const std::array<std::array<int, 2>, 4>& crevasse_directions() {
+            static const std::array<std::array<int, 2>, 4> directions = {
+                { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } }
+            };
+            return directions;
+        }
+
+        const CrevasseColumn* find_crevasse_column(
+            const std::unordered_map<std::int64_t, CrevasseColumn>& columns, int x, int z) const {
+            const auto found = columns.find(column_key(x, z));
+            return found == columns.end() ? nullptr : &found->second;
+        }
+
+        bool find_crevasse_surface(const Pass& pass, const CrevasseFeature& feature, int x,
+            int center_y, int z, int search_range, CrevasseSurface& out) const {
+            const DecorationView& view = *pass.view;
+            const int start_y = center_y + search_range / 2;
+            bool above_empty = is_air_state(pass, current(pass, x, start_y + 1, z));
+            const int min_y = std::max(view.min_y, start_y - search_range);
+            for (int y = start_y; y >= min_y; --y) {
+                const std::int32_t state = current(pass, x, y, z);
+                if (above_empty && feature.carvable_blocks.matches(pass, x, y, z)) {
+                    out = { x, y, z, state };
+                    return true;
+                }
+                above_empty = is_air_state(pass, state);
+            }
+            return false;
+        }
+
+        bool crevasse_has_steep_neighbor(
+            const std::unordered_map<std::int64_t, CrevasseColumn>& columns,
+            const CrevasseColumn& column) const {
+            for (const auto& direction : crevasse_directions()) {
+                const CrevasseColumn* neighbor =
+                    find_crevasse_column(columns, column.x + direction[0], column.z + direction[1]);
+                if (neighbor != nullptr && std::abs(column.y - neighbor->y) > 1) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void crevasse_remove_disconnected(
+            std::unordered_map<std::int64_t, CrevasseColumn>& columns, int origin_x,
+            int origin_z) const {
+            const CrevasseColumn* origin = find_crevasse_column(columns, origin_x, origin_z);
+            if (origin != nullptr && !crevasse_has_steep_neighbor(columns, *origin)) {
+                std::vector<CrevasseColumn> connected;
+                std::unordered_set<std::int64_t> processed;
+                connected.push_back(*origin);
+                processed.insert(column_key(origin_x, origin_z));
+                for (std::size_t index = 0; index < connected.size(); ++index) {
+                    const CrevasseColumn column = connected[index];
+                    for (const auto& direction : crevasse_directions()) {
+                        const int nx = column.x + direction[0];
+                        const int nz = column.z + direction[1];
+                        const CrevasseColumn* neighbor = find_crevasse_column(columns, nx, nz);
+                        if (neighbor == nullptr) {
+                            continue;
+                        }
+                        const std::int64_t key = column_key(nx, nz);
+                        if (processed.find(key) == processed.end() &&
+                            !crevasse_has_steep_neighbor(columns, *neighbor)) {
+                            connected.push_back(*neighbor);
+                            processed.insert(key);
+                        }
+                    }
+                }
+                columns.clear();
+                for (const auto& column : connected) {
+                    columns.emplace(column_key(column.x, column.z), column);
+                }
+            }
+            else {
+                columns.clear();
+            }
+        }
+
+        void crevasse_append_branch(const CrevasseFeature& feature,
+            std::unordered_map<std::int64_t, CrevasseColumn>& columns, const Pass& pass,
+            int origin_x, int origin_y, int origin_z, int branch_length, int carve_depth,
+            float yaw, RandomSource& random) const {
+            double cursor_x = static_cast<double>(origin_x);
+            double cursor_z = static_cast<double>(origin_z);
+            int previous_surface_y = origin_y;
+            float yaw_acceleration = 0.0f;
+            for (int step = 0; step < branch_length; ++step) {
+                cursor_x += std::cos(static_cast<double>(yaw));
+                cursor_z += std::sin(static_cast<double>(yaw));
+                const float turn_direction = static_cast<float>(random.next_gaussian());
+                const float turn_magnitude = random.next_legacy_float();
+                const float previous_acceleration = yaw_acceleration * 0.5f;
+                yaw_acceleration = previous_acceleration +
+                    turn_direction * turn_magnitude * feature.twistiness;
+                yaw += yaw_acceleration * feature.turn_factor;
+                const int block_x = static_cast<int>(std::floor(cursor_x));
+                const int block_z = static_cast<int>(std::floor(cursor_z));
+                CrevasseSurface surface;
+                if (!find_crevasse_surface(pass, feature, block_x, previous_surface_y, block_z,
+                        feature.cursor_surface_search_range, surface)) {
+                    continue;
+                }
+                const float progress = static_cast<float>(step) / static_cast<float>(branch_length);
+                const float taper = 1.0f - progress * feature.tapering;
+                const float radius = std::max(
+                    static_cast<float>(feature.max_width) * 0.5f * taper, 0.5f);
+                const float radius_squared = radius * radius;
+                const int max_depth = std::max(
+                    static_cast<int>(static_cast<float>(carve_depth) * taper), 1);
+                const int expanded_radius = static_cast<int>(std::ceil(radius));
+                for (int x = block_x - expanded_radius; x <= block_x + expanded_radius; ++x) {
+                    for (int z = block_z - expanded_radius; z <= block_z + expanded_radius; ++z) {
+                        const int dx = x - block_x;
+                        const int dz = z - block_z;
+                        const float distance = static_cast<float>(dx) * static_cast<float>(dx) +
+                            static_cast<float>(dz) * static_cast<float>(dz);
+                        if (distance > radius_squared) {
+                            continue;
+                        }
+                        const std::int64_t key = column_key(x, z);
+                        if (columns.find(key) != columns.end()) {
+                            continue;
+                        }
+                        CrevasseSurface column_surface;
+                        if (!find_crevasse_surface(pass, feature, x, surface.y, z,
+                                feature.column_surface_search_range, column_surface)) {
+                            continue;
+                        }
+                        int depth = 1;
+                        int test_y = column_surface.y - 1;
+                        while (depth < max_depth &&
+                            feature.carvable_blocks.matches(pass, x, test_y, z)) {
+                            --test_y;
+                            ++depth;
+                        }
+                        columns.emplace(key, CrevasseColumn{ x, column_surface.y, z,
+                            column_surface.state, depth - 1 });
+                    }
+                }
+                previous_surface_y = surface.y;
+            }
+        }
+
+        bool crevasse_exposes_side_liquid(const Pass& pass, int x, int y, int z) const {
+            const DecorationView& view = *pass.view;
+            for (const auto& direction : crevasse_directions()) {
+                const std::int32_t state =
+                    current(pass, x + direction[0], y, z + direction[1]);
+                if (state == view.water || state == view.lava) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void crevasse_seal_sides(const CrevasseFeature& feature,
+            const std::unordered_map<std::int64_t, CrevasseColumn>& columns,
+            const CrevasseColumn& column, Pass& pass, int x, int y, int z,
+            std::int32_t placement) const {
+            for (const auto& direction : crevasse_directions()) {
+                const int nx = x + direction[0];
+                const int nz = z + direction[1];
+                if (feature.acceptable_barrier.matches(pass, nx, y, nz)) {
+                    continue;
+                }
+                const CrevasseColumn* neighbor = find_crevasse_column(columns, nx, nz);
+                if (neighbor != nullptr && neighbor->contains_y(y)) {
+                    continue;
+                }
+                if (current(pass, nx, y, nz) != placement && writable(pass, nx, y, nz)) {
+                    write(pass, nx, y, nz, column.original_surface);
+                }
+            }
+        }
+
+        void crevasse_carve_column(const CrevasseFeature& feature,
+            const std::unordered_map<std::int64_t, CrevasseColumn>& columns,
+            const CrevasseColumn& column, Pass& pass, int fill_level) const {
+            const DecorationView& view = *pass.view;
+            const int carve_min_y = column.bottom_y();
+            bool carved_any = false;
+            for (int y = column.y; y >= carve_min_y; --y) {
+                const std::int32_t fill = feature.fill_block;
+                const bool should_fill = fill >= 0 && y <= fill_level;
+                if (!should_fill && crevasse_exposes_side_liquid(pass, column.x, y, column.z)) {
+                    break;
+                }
+                const std::int32_t placement = should_fill ? fill : view.air;
+                crevasse_seal_sides(feature, columns, column, pass, column.x, y, column.z,
+                    placement);
+                if (writable(pass, column.x, y, column.z)) {
+                    write(pass, column.x, y, column.z, should_fill ? fill : view.air);
+                }
+                if (should_fill && y == carve_min_y) {
+                    const int below_y = y - 1;
+                    if (!feature.acceptable_barrier.matches(pass, column.x, below_y, column.z) &&
+                        current(pass, column.x, below_y, column.z) != fill &&
+                        writable(pass, column.x, below_y, column.z)) {
+                        write(pass, column.x, below_y, column.z, column.original_surface);
+                    }
+                }
+                carved_any = true;
+            }
+            if (carved_any && feature.surface_block >= 0 &&
+                writable(pass, column.x, column.y, column.z)) {
+                write(pass, column.x, column.y, column.z, feature.surface_block);
+            }
+        }
+
+        void crevasse(Pass& pass, const CrevasseFeature& feature, RandomSource& random, int x,
+            int y, int z) const {
+            const DecorationView& view = *pass.view;
+            const int carve_depth = feature.carve_depth.sample(random);
+            if (y <= view.min_y + carve_depth) {
+                return;
+            }
+            const int branch_length = feature.max_length / 2;
+            float yaw = random.next_legacy_float() * 6.2831855f;
+            const int fill_depth = feature.fill_depth.sample(random);
+            std::unordered_map<std::int64_t, CrevasseColumn> columns;
+            columns.reserve(64);
+            for (int direction = 0; direction < 2; ++direction) {
+                crevasse_append_branch(feature, columns, pass, x, y, z,
+                    branch_length, carve_depth,
+                    yaw + static_cast<float>(direction) * 3.1415927f, random);
+            }
+            crevasse_remove_disconnected(columns, x, z);
+            if (static_cast<int>(columns.size()) < feature.min_footprint) {
+                return;
+            }
+            int lowest_y = 0;
+            bool first = true;
+            for (const auto& entry : columns) {
+                if (first || entry.second.y < lowest_y) {
+                    lowest_y = entry.second.y;
+                    first = false;
+                }
+            }
+            const int fill_level = std::min(y - fill_depth, lowest_y - 1);
+            std::vector<CrevasseColumn> ordered;
+            ordered.reserve(columns.size());
+            for (const auto& entry : columns) {
+                ordered.push_back(entry.second);
+            }
+            std::sort(ordered.begin(), ordered.end(),
+                [](const CrevasseColumn& a, const CrevasseColumn& b) {
+                    if (a.x != b.x) {
+                        return a.x < b.x;
+                    }
+                    return a.z < b.z;
+                });
+            for (const auto& column : ordered) {
+                crevasse_carve_column(feature, columns, column, pass, fill_level);
+            }
+        }
+
         bool is_air_state(const Pass& pass, std::int32_t state) const {
             if (state == pass.view->air) {
                 return true;
@@ -7237,6 +7631,7 @@ namespace terila::world::worldgen {
         std::vector<LargeSpeleothemFeature> larges_;
         std::vector<SpikeFeature> spikes_;
         std::vector<IcebergFeature> icebergs_;
+        std::vector<CrevasseFeature> crevasses_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;

@@ -2512,3 +2512,50 @@ TEST(WaterFeatureTest, IcebergRisesAboveTheSeaSurface) {
     }
     ASSERT_TRUE(found) << "no chunk within 3 grew an iceberg";
 }
+
+TEST(OverworldFeatureTest, CrevasseCutsBrittleIceIntoStone) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:ice_caves");
+    ASSERT_GE(biome, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t brittle_ice = require_state("minecraft:brittle_ice");
+    const std::int32_t water = require_state("minecraft:water[level=0]");
+    Scene scene(false, 10, biome, -1, stone);
+    const auto has_crevasse = [&](const Scene& trial) {
+        bool top_ice = false;
+        bool filled = false;
+        for (int y = trial.min_y; y < trial.world_top; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    const std::int32_t state = trial.blocks[trial.offset(x, y, z)];
+                    if (state == brittle_ice) {
+                        top_ice = true;
+                    }
+                    else if (state == water) {
+                        filled = true;
+                    }
+                }
+            }
+        }
+        return top_ice && filled;
+    };
+    bool found = false;
+    for (int radius = 0; radius <= 3 && !found; ++radius) {
+        for (int dz = -radius; dz <= radius && !found; ++dz) {
+            for (int dx = -radius; dx <= radius && !found; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial = scene;
+                const worldgen::DecorationView view = trial.view(biome, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (has_crevasse(trial)) {
+                    scene.blocks = std::move(trial.blocks);
+                    found = true;
+                }
+            }
+        }
+    }
+    ASSERT_TRUE(found) << "no chunk within 3 cut a crevasse";
+}
