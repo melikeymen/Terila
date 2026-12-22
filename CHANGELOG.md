@@ -100,6 +100,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `minecraft:bamboo` grows in the data-driven decoration pass from the placed feature
+  data of the jungle biomes. On an empty cell above a block in the bamboo support tag the
+  feature rolls the stalk height, optionally turns the surface block of a small disc
+  around its foot into podzol, grows the trunk while the cells above stay empty and
+  writes the leafed tip pair when the stalk is at least three blocks tall. The feature
+  keeps its slot in the decoration order, so the seed streams of the other features stay
+  the same. New tests cover the stalk, its leafed tip and the podzol disc.
 - `minecraft:freeze_top_layer` runs in the data-driven decoration pass and again after
   the chunk's trees and plants are placed, where the game runs it. Each column reads its
   motion blocking height, freezes exposed water below the surface into ice and leaves a

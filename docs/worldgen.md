@@ -719,3 +719,15 @@ Ordered roughly by risk-of-silent-divergence:
   through the cannot support tag, the override tag accepts snow, and the motion blocking
   tag stands in for a full top face with a full snow layer as the other support. When the
   block below accepts snow and carries the snowy property, it takes its `snowy=true` state.
+
+## 18. Bamboo
+
+- `minecraft:bamboo` carries only its podzol chance. The anchor must be an air cell above a
+  block in the `supports_bamboo` tag. The feature rolls the stalk height from a draw of 5
+  to 16 and then rolls the podzol chance.
+- On a podzol roll, a disc of radius 1 to 4 turns the top non-air block of each column into
+  podzol when it is in the `beneath_bamboo_podzol_replaceable` tag. The top comes from the
+  column's current blocks, so earlier placements count.
+- The stalk writes the trunk state upward while the cells stay air, up to its rolled
+  height. A stalk of at least three blocks gets the final large state at the first cell
+  past its height and the large and small top states one and two cells below it.
