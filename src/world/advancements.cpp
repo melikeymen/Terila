@@ -132,11 +132,11 @@ namespace terila::world::advancements {
     }
 
     bool Progress::done(std::string_view advancement, std::string_view criterion) const {
-        const auto found = criteria.find(std::string(advancement));
+        const auto found = criteria.find(advancement);
         if (found == criteria.end()) {
             return false;
         }
-        return found->second.count(std::string(criterion)) != 0;
+        return found->second.count(criterion) != 0;
     }
 
     bool Progress::grant(std::string_view advancement, std::string_view criterion,
@@ -147,15 +147,15 @@ namespace terila::world::advancements {
     }
 
     bool Progress::revoke(std::string_view advancement, std::string_view criterion) {
-        const auto found = criteria.find(std::string(advancement));
+        const auto found = criteria.find(advancement);
         if (found == criteria.end()) {
             return false;
         }
-        return found->second.erase(std::string(criterion)) != 0;
+        return found->second.erase(criterion) != 0;
     }
 
-    std::unordered_map<std::string, std::int64_t> Progress::of(std::string_view advancement) const {
-        const auto found = criteria.find(std::string(advancement));
+    CriterionTimes Progress::of(std::string_view advancement) const {
+        const auto found = criteria.find(advancement);
         if (found == criteria.end()) {
             return {};
         }
@@ -365,7 +365,7 @@ namespace terila::world::advancements {
     }
 
     const Advancement* Tree::find(std::string_view id) const {
-        const auto found = index_.find(std::string(id));
+        const auto found = index_.find(id);
         if (found == index_.end()) {
             return nullptr;
         }

@@ -16,6 +16,18 @@
 
 namespace terila::world::advancements {
 
+    // Lookups arrive as string_view from the gameplay path, so the maps hash the view
+    // instead of building a temporary std::string for every criterion check.
+    struct NameHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view name) const noexcept {
+            return std::hash<std::string_view>{}(name);
+        }
+    };
+    using CriterionTimes = std::unordered_map<std::string, std::int64_t,
+        NameHash, std::equal_to<>>;
+    using TagItemSet = std::unordered_set<std::string, NameHash, std::equal_to<>>;
+
     // The parts of a display the client draws: two text components, the icon and the frame
     // the title is written in. A hidden advancement is still sent; the client keeps it out
     // of the tree until a parent shows it.
@@ -62,7 +74,7 @@ namespace terila::world::advancements {
     // client prints next to a finished criterion, so it is kept per criterion, not per
     // advancement.
     struct Progress {
-        std::unordered_map<std::string, std::unordered_map<std::string, std::int64_t>> criteria;
+        std::unordered_map<std::string, CriterionTimes, NameHash, std::equal_to<>> criteria;
 
         bool done(std::string_view advancement, std::string_view criterion) const;
         // False when the criterion was already met, so a caller can tell a change from a
@@ -71,7 +83,7 @@ namespace terila::world::advancements {
             std::int64_t millis);
         bool revoke(std::string_view advancement, std::string_view criterion);
         // Every criterion of one advancement, in the order the tree lists them.
-        std::unordered_map<std::string, std::int64_t> of(std::string_view advancement) const;
+        CriterionTimes of(std::string_view advancement) const;
     };
 
     struct InventoryItem {
@@ -116,10 +128,10 @@ namespace terila::world::advancements {
 
     private:
         std::vector<Advancement> advances_;
-        std::unordered_map<std::string, std::size_t> index_;
+        std::unordered_map<std::string, std::size_t, NameHash, std::equal_to<>> index_;
         // The criteria an inventory can finish, so a pickup does not walk all 1866.
         std::vector<std::pair<std::size_t, std::size_t>> inventory_criteria_;
-        std::unordered_map<std::string, std::unordered_set<std::string>> tag_items_;
+        std::unordered_map<std::string, TagItemSet, NameHash, std::equal_to<>> tag_items_;
         std::unordered_map<std::int32_t, std::string> item_names_;
 
         void lay_out();
