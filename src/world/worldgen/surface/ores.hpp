@@ -56,7 +56,8 @@ namespace terila::world::worldgen {
             int sea_level,
             const std::function<int(std::int32_t, int, std::int32_t)>& biome_at,
             const std::function<std::int32_t(std::int32_t, int, std::int32_t)>& terrain_at = {},
-            const std::function<int(std::int32_t, std::int32_t)>& column_top = {}) const {
+            const std::function<int(std::int32_t, std::int32_t)>& column_top = {},
+            bool include_freeze = true) const {
             if (!decoration_.loaded()) {
                 return;
             }
@@ -76,7 +77,7 @@ namespace terila::world::worldgen {
             view.column_top = column_top;
 
             OreDecoration::Overlay overlay;
-            decoration_.decorate(view, overlay);
+            decoration_.decorate(view, overlay, include_freeze);
             if (overlay.empty()) {
                 return;
             }
@@ -104,6 +105,60 @@ namespace terila::world::worldgen {
                 victim->blocks = std::move(overlay);
                 store_->filled = true;
             }
+        }
+
+        // Runs the freeze layer after the trees and plants of the chunk, when the final
+        // heightmap of the column is known. The new states join the chunk's decoration layer
+        // so a later block read of the chunk answers them as well.
+        void freeze_top_layer(std::int32_t cx, std::int32_t cz,
+            std::vector<std::int32_t>& blocks, int sea_level,
+            const std::function<int(std::int32_t, int, std::int32_t)>& biome_at) const {
+            if (!decoration_.loaded()) {
+                return;
+            }
+            DecorationView view;
+            view.cx = cx;
+            view.cz = cz;
+            view.min_y = min_y_;
+            view.world_top = max_y_ + 1;
+            view.sea_level = sea_level;
+            view.blocks = &blocks;
+            view.air = air_;
+            view.water = water_;
+            view.lava = lava_;
+            view.biome_at = biome_at;
+            view.solid = blocks_.stone;
+
+            OreDecoration::Overlay overlay;
+            decoration_.freeze_top_layer(view, overlay);
+            if (overlay.empty()) {
+                return;
+            }
+            std::unique_lock lock(store_->mutex);
+            Layer* target = nullptr;
+            for (Layer& layer : store_->layers) {
+                if (layer.owner == store_.get() && layer.cx == cx && layer.cz == cz) {
+                    target = &layer;
+                    break;
+                }
+            }
+            if (target == nullptr) {
+                target = &store_->layers[0];
+                for (Layer& layer : store_->layers) {
+                    if (layer.owner != store_.get() || layer.stamp < target->stamp) {
+                        target = &layer;
+                    }
+                }
+                target->owner = store_.get();
+                target->cx = cx;
+                target->cz = cz;
+                target->stamp = ++store_->stamp;
+                target->blocks.clear();
+            }
+            for (const auto& [key, state] : overlay) {
+                (*target).blocks[key] = state;
+            }
+            store_->filled = true;
         }
 
         // The block a decoration feature wrote into a chunk that this pass already finished,

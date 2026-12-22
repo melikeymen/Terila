@@ -1591,12 +1591,19 @@ TEST(WaterFeatureTest, IcePatchLeavesDirtAlone) {
     // The ice patch filter requires the placement block to be snow; on dirt the disk
     // never runs, even though the other ice-spike disks still paint the dirt floor.
     const std::int32_t dirt = require_state("minecraft:dirt");
+    const std::int32_t snow = require_state("minecraft:snow[layers=1]");
     Scene scene(false, 30, ice_spikes, -1, dirt);
-    const std::vector<std::int32_t> before = scene.blocks;
+    std::vector<std::int32_t> expected = scene.blocks;
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            expected[scene.offset(x, 31, z)] = snow;
+        }
+    }
     decorate(decoration, scene, ice_spikes);
     EXPECT_EQ(count_state(scene, require_state("minecraft:packed_ice")), 0u);
-    // The ocean disks also want water above the floor, so the dry dirt stays as it is.
-    EXPECT_EQ(scene.blocks, before);
+    // The ocean disks also want water above the floor, so the dirt stays and only the
+    // freeze layer leaves its snow on top.
+    EXPECT_EQ(scene.blocks, expected);
 }
 
 TEST(WaterFeatureTest, MangroveGrassDiskMakesGrassOnDryMud) {
@@ -2558,4 +2565,48 @@ TEST(OverworldFeatureTest, CrevasseCutsBrittleIceIntoStone) {
         }
     }
     ASSERT_TRUE(found) << "no chunk within 3 cut a crevasse";
+}
+
+TEST(OverworldFeatureTest, FreezeTopLayerSnowsColdGroundAndMarksItSnowy) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:snowy_plains");
+    ASSERT_GE(biome, 0);
+    const std::int32_t grass = require_state("minecraft:grass_block[snowy=false]");
+    const std::int32_t snowy_grass = require_state("minecraft:grass_block[snowy=true]");
+    const std::int32_t snow = require_state("minecraft:snow[layers=1]");
+    Scene scene(false, 10, biome, -1, grass);
+    decorate(decoration, scene, biome);
+    EXPECT_GT(count_state(scene, snow), 0u);
+    EXPECT_GT(count_state(scene, snowy_grass), 0u);
+    bool grass_snowy = false;
+    for (int z = 0; z < 16 && !grass_snowy; ++z) {
+        for (int x = 0; x < 16 && !grass_snowy; ++x) {
+            if (scene.at(x, 11, z) == snow && scene.at(x, 10, z) == snowy_grass) {
+                grass_snowy = true;
+            }
+        }
+    }
+    EXPECT_TRUE(grass_snowy);
+}
+
+TEST(OverworldFeatureTest, FreezeTopLayerPutsIceOnExposedWater) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:frozen_river");
+    ASSERT_GE(biome, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t ice = require_state("minecraft:ice");
+    Scene scene(false, 10, biome, 11, stone);
+    decorate(decoration, scene, biome);
+    EXPECT_GT(count_state(scene, ice), 0u);
+    bool iced = false;
+    for (int z = 0; z < 16 && !iced; ++z) {
+        for (int x = 0; x < 16 && !iced; ++x) {
+            if (scene.at(x, 11, z) == ice && scene.at(x, 12, z) == scene.air) {
+                iced = true;
+            }
+        }
+    }
+    EXPECT_TRUE(iced);
 }

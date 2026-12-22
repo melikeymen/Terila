@@ -524,13 +524,6 @@ namespace terila::world::worldgen {
                             return blocks_.air;
                         },
                         [&](const Column& column, int y) { return frozen_at(column, y); });
-
-                    // The sky of a cold biome leaves a layer on whatever the rules painted,
-                    // above the water line too, where the same cold has just frozen the sea.
-                    const int top = std::max(col.height + 1, sea_level_);
-                    if (frozen_at(col, top)) {
-                        put_if_air(wx, top, wz, blocks_.snow);
-                    }
                 }
             }
 
@@ -620,7 +613,8 @@ namespace terila::world::worldgen {
                             static_cast<std::size_t>(z & 15) * 16 +
                             static_cast<std::size_t>(x & 15)];
                     },
-                    [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); });
+                    [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); },
+                    false);
             }
 
             // Trees and cacti first, so a canopy that leans into a neighbouring column keeps
@@ -702,6 +696,15 @@ namespace terila::world::worldgen {
                     center.height, height_sum / 256, height_min, height_max);
             }
             mark("plants");
+
+            if (kind_ == DimensionKind::Overworld) {
+                ores_.freeze_top_layer(cx, cz, blocks, sea_level_,
+                    [this](std::int32_t x, int y, std::int32_t z) {
+                        const std::string* name = block_biome_name_at(x, y, z);
+                        return name == nullptr ? -1 : ores_.biome_id(*name);
+                    });
+            }
+            mark("freeze");
 
             chunk.heightmaps = pipeline::pack_heightmaps(blocks.data(), min_y_, world_height,
                 blocks_.air);
@@ -1324,10 +1327,6 @@ namespace terila::world::worldgen {
                             return blocks_.air;
                         },
                         [&](const Column& column, int y) { return frozen_at(column, y); });
-                    const int top = std::max(col.height + 1, sea_level_);
-                    if (frozen_at(col, top)) {
-                        side.set_if_air(wx, top, wz, blocks_.snow, blocks_.air);
-                    }
                 }
             }
             if (!settings_.carvers().empty()) {

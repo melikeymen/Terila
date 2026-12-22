@@ -699,3 +699,23 @@ Ordered roughly by risk-of-silent-divergence:
   down, stops before a cell that would open a side liquid unless it is filling, seals
   open sides with the original surface block, seals the filled bottom the same way and
   finally writes the surface block on top.
+
+## 17. Freeze top layer
+
+- `minecraft:freeze_top_layer` has no configuration. It walks the 16 by 16 chunk columns
+  and reads the motion blocking height of each column from the current chunk blocks, so
+  a tree canopy or a placed block raises the top cell. In the game it is the last feature
+  of the decoration steps, so the generator leaves its slot in the decoration order, runs
+  the rest of the pass first, and calls the freeze layer again after the trees and plants.
+- The column temperature is the biome base temperature, the `frozen` modifier patch noise
+  when the data names it, and the height falloff above sea level plus 17 with the
+  temperature noise. The frozen modifier combines the three layer frozen temperature noise
+  stack with the biome info noise; the height term uses the simplex noise seeded with
+  1234 and the float coordinates the game passes.
+- For each column the cell below the top is checked first: when it is exposed water and
+  the temperature of that cell is under 0.15, it becomes ice. The top cell then becomes a
+  one layer snow block when the biome has precipitation, the temperature there is under
+  0.15, the cell is air or snow, and the block below accepts snow. Ice rejects snow
+  through the cannot support tag, the override tag accepts snow, and the motion blocking
+  tag stands in for a full top face with a full snow layer as the other support. When the
+  block below accepts snow and carries the snowy property, it takes its `snowy=true` state.

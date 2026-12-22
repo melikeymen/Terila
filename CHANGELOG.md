@@ -100,6 +100,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `minecraft:freeze_top_layer` runs in the data-driven decoration pass and again after
+  the chunk's trees and plants are placed, where the game runs it. Each column reads its
+  motion blocking height, freezes exposed water below the surface into ice and leaves a
+  snow layer on air when the biome is cold enough and the block below accepts snow. The
+  block below also takes its `snowy=true` state when it is grass, mycelium or podzol. The
+  temperature uses the biome base value, the frozen modifier patch noise for the frozen
+  ocean biomes and the height falloff above sea level plus 17 with the game's temperature
+  noise. Snow no longer comes from the terrain fill, so plants can grow first and the
+  snow sits on the final surface. New tests cover snowy grass and ice on exposed water.
 - Icebergs and ice spikes grow in the data-driven decoration pass. `minecraft:iceberg`
   builds a rounded or elliptical body of packed or blue ice around sea level from the
   height curves for the cap and the underwater part, smooths loose edges, carves a

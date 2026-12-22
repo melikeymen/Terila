@@ -178,6 +178,89 @@ namespace terila::world::worldgen {
 
             std::uint8_t perms_[256]{};
         };
+
+        // A simplex noise field drawn from a legacy stream, with the two dimensional lookup
+        // the game's temperature noise uses.
+        class LegacySimplex {
+        public:
+            void init(LegacyLcg& random, bool discard_offset) {
+                const double scale = discard_offset ? 0.0 : 256.0;
+                offset_x_ = random.next_double() * scale;
+                offset_y_ = random.next_double() * scale;
+                (void)random.next_double();
+                for (int i = 0; i < 256; ++i) {
+                    perms_[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(i);
+                }
+                for (int i = 0; i < 256; ++i) {
+                    const int offset = random.next_int(256 - i);
+                    const std::uint8_t temporary = perms_[static_cast<std::size_t>(i)];
+                    perms_[static_cast<std::size_t>(i)] =
+                        perms_[static_cast<std::size_t>(offset + i)];
+                    perms_[static_cast<std::size_t>(offset + i)] = temporary;
+                }
+            }
+
+            float get(double x_in, double y_in) const {
+                constexpr double kSqrt3 = 1.7320508075688772;
+                constexpr double kF2 = 0.5 * (kSqrt3 - 1.0);
+                constexpr double kG2 = (3.0 - kSqrt3) / 6.0;
+                const double x = x_in + offset_x_;
+                const double y = y_in + offset_y_;
+                const double s = (x + y) * kF2;
+                const int i = static_cast<int>(std::floor(x + s));
+                const int j = static_cast<int>(std::floor(y + s));
+                const double t = static_cast<double>(i + j) * kG2;
+                const double x0 = x - (static_cast<double>(i) - t);
+                const double y0 = y - (static_cast<double>(j) - t);
+                int i1 = 0;
+                int j1 = 0;
+                if (x0 > y0) {
+                    i1 = 1;
+                }
+                else {
+                    j1 = 1;
+                }
+                const double x1 = x0 - static_cast<double>(i1) + kG2;
+                const double y1 = y0 - static_cast<double>(j1) + kG2;
+                const double x2 = x0 - 1.0 + 2.0 * kG2;
+                const double y2 = y0 - 1.0 + 2.0 * kG2;
+                const int ii = i & 0xFF;
+                const int jj = j & 0xFF;
+                const int gi0 = permute(ii + permute(jj)) % 12;
+                const int gi1 = permute(ii + i1 + permute(jj + j1)) % 12;
+                const int gi2 = permute(ii + 1 + permute(jj + 1)) % 12;
+                const double n0 = corner(gi0, x0, y0);
+                const double n1 = corner(gi1, x1, y1);
+                const double n2 = corner(gi2, x2, y2);
+                return static_cast<float>(70.0 * (n0 + n1 + n2));
+            }
+
+        private:
+            int permute(int x) const {
+                return perms_[static_cast<std::size_t>(x & 0xFF)];
+            }
+
+            static double corner(int index, double x, double y) {
+                double t = 0.5 - x * x - y * y;
+                if (t < 0.0) {
+                    return 0.0;
+                }
+                t *= t;
+                t *= t;
+                static constexpr int kGradients[12][2] = {
+                    { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 },
+                    { 1, 0 }, { -1, 0 }, { 1, 0 }, { -1, 0 },
+                    { 0, 1 }, { 0, -1 }, { 0, 1 }, { 0, -1 },
+                };
+                const int gradient = index & 15;
+                return t * (static_cast<double>(kGradients[gradient][0]) * x +
+                    static_cast<double>(kGradients[gradient][1]) * y);
+            }
+
+            std::uint8_t perms_[256]{};
+            double offset_x_ = 0.0;
+            double offset_y_ = 0.0;
+        };
     } // namespace detail
 
     class OreDecoration {
@@ -223,6 +306,7 @@ namespace terila::world::worldgen {
                 return false;
             }
             build_biomes();
+            load_weather();
             load_tags();
             const auto floor = tags_.find("minecraft:blocks_motion_in_heightmap");
             if (floor != tags_.end()) {
@@ -252,13 +336,15 @@ namespace terila::world::worldgen {
         // Runs every ore feature of this chunk into `overlay`, and writes the same blocks into
         // the chunk the view points at. The game places features after the carvers, so the view
         // is the carved chunk and a vein sees the caves around it.
-        void decorate(const DecorationView& view, Overlay& overlay) const {
+        void decorate(const DecorationView& view, Overlay& overlay,
+            bool include_freeze = true) const {
             if (!loaded_ || view.blocks == nullptr) {
                 return;
             }
             Pass pass;
             pass.view = &view;
             pass.overlay = &overlay;
+            pass.run_freeze = include_freeze;
             pass.heights.resize(256);
             pass.motion_heights.resize(256);
             pass.no_leaves_heights.resize(256);
@@ -278,6 +364,33 @@ namespace terila::world::worldgen {
             }
         }
 
+        // Runs the freeze layer on its own, after the trees and plants of the chunk exist.
+        // The feature draws no random numbers, so it can wait until the chunk is complete.
+        void freeze_top_layer(const DecorationView& view, Overlay& overlay) const {
+            if (!loaded_ || view.blocks == nullptr || freezes_.empty()) {
+                return;
+            }
+            Pass pass;
+            pass.view = &view;
+            pass.overlay = &overlay;
+            pass.floor_tag = &floor_tag_;
+            pass.no_leaves_tag = &no_leaves_tag_;
+            pass.origin_x = view.cx * 16;
+            pass.origin_z = view.cz * 16;
+            for (const FreezeFeature& feature : freezes_) {
+                bool allowed = true;
+                if (view.biome_at) {
+                    const int biome = view.biome_at(pass.origin_x, view.min_y, pass.origin_z);
+                    allowed = biome >= 0 &&
+                        static_cast<std::size_t>(biome) < feature.biomes.size() &&
+                        feature.biomes[static_cast<std::size_t>(biome)] != 0;
+                }
+                if (allowed) {
+                    freeze_layer(pass, feature, pass.origin_x, pass.origin_z);
+                }
+            }
+        }
+
     private:
         // Everything one chunk needs while the pass runs, carried explicitly so two threads
         // generating two chunks cannot see each other's chunk.
@@ -289,6 +402,7 @@ namespace terila::world::worldgen {
             std::vector<int> no_leaves_heights;
             std::int32_t origin_x = 0;
             std::int32_t origin_z = 0;
+            bool run_freeze = true;
             const std::unordered_set<std::int32_t>* floor_tag = nullptr;
             const std::unordered_set<std::int32_t>* no_leaves_tag = nullptr;
             std::array<std::vector<std::pair<std::uint64_t, int>>, 3> height_cache;
@@ -313,13 +427,17 @@ namespace terila::world::worldgen {
                 const std::vector<Entry>& order = steps_[step];
                 for (std::size_t position = 0; position < order.size(); ++position) {
                     const Entry& entry = order[position];
+                    if (entry.freeze >= 0 && !pass.run_freeze) {
+                        continue;
+                    }
                     if (entry.ore < 0 && entry.disk < 0 && entry.patch < 0 &&
                         entry.kelp < 0 && entry.seagrass < 0 && entry.multiface < 0 &&
                         entry.spring < 0 && entry.blob < 0 && entry.spread < 0 &&
                         entry.room < 0 && entry.magma < 0 && entry.vines < 0 &&
                         entry.lake < 0 && entry.forest < 0 && entry.ice < 0 &&
                         entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
-                        entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0) {
+                        entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
+                        entry.freeze < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -488,6 +606,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 crevasse(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.freeze >= 0) {
+                        const FreezeFeature& feature =
+                            freezes_[static_cast<std::size_t>(entry.freeze)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                freeze_layer(pass, feature, x, z);
                             });
                     }
                     else {
@@ -1145,6 +1271,27 @@ namespace terila::world::worldgen {
             std::int32_t state = -1;
         };
 
+        // The freeze layer: ice on exposed water, a thin snow layer on cold ground and the
+        // snowy flag on the blocks that carry one under that snow.
+        struct FreezeFeature {
+            std::string name;
+            std::int32_t ice_state = -1;
+            std::int32_t snow_state = -1;
+            std::int32_t snow_full_state = -1;
+            std::unordered_set<std::int32_t> snow_states;
+            std::unordered_map<std::int32_t, std::int32_t> snowy_states;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // What a biome's sky says about the freeze: its base temperature, whether anything
+        // falls out of it and whether the frozen modifier replaces the temperature in patches.
+        struct BiomeWeather {
+            float temperature = 0.5f;
+            bool precipitation = true;
+            bool frozen = false;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -1170,6 +1317,7 @@ namespace terila::world::worldgen {
             int spike = -1;
             int iceberg = -1;
             int crevasse = -1;
+            int freeze = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -1251,6 +1399,22 @@ namespace terila::world::worldgen {
                         states.insert(*state);
                     }
                 }
+            }
+        }
+
+        void load_weather() {
+            weather_.assign(biome_names_.size(), BiomeWeather{});
+            for (std::size_t index = 0; index < biome_names_.size(); ++index) {
+                const auto found = biomes_.find(biome_names_[index]);
+                if (found == biomes_.end()) {
+                    continue;
+                }
+                BiomeWeather weather;
+                weather.temperature = static_cast<float>(found->second.value("temperature", 0.5));
+                weather.precipitation = found->second.value("has_precipitation", true);
+                weather.frozen = found->second.value("temperature_modifier", std::string()) ==
+                    "frozen";
+                weather_[index] = weather;
             }
         }
 
@@ -3124,6 +3288,33 @@ namespace terila::world::worldgen {
                 feature.acceptable_barrier.kind != BlockPredicate::Kind::Never;
         }
 
+        bool parse_freeze_feature(FreezeFeature& feature) const {
+            const auto block = [&](const char* name) -> std::int32_t {
+                const auto state = block_(name);
+                return state ? *state : -1;
+            };
+            feature.ice_state = block("minecraft:ice");
+            feature.snow_state = block("minecraft:snow");
+            feature.snow_full_state = resolve_state("minecraft:snow", { { "layers", "8" } });
+            for (int layers = 1; layers <= 8; ++layers) {
+                const std::int32_t state = resolve_state("minecraft:snow",
+                    { { "layers", std::to_string(layers) } });
+                if (state >= 0) {
+                    feature.snow_states.insert(state);
+                }
+            }
+            for (const char* name : { "minecraft:grass_block", "minecraft:mycelium",
+                     "minecraft:podzol" }) {
+                const std::int32_t base = block(name);
+                const std::int32_t snowy = resolve_state(name, { { "snowy", "true" } });
+                if (base >= 0 && snowy >= 0) {
+                    feature.snowy_states[base] = snowy;
+                }
+            }
+            return feature.ice_state >= 0 && feature.snow_state >= 0 &&
+                feature.snow_full_state >= 0 && !feature.snow_states.empty();
+        }
+
         void build_features() {
             std::unordered_map<std::string, int> index_of;
             std::unordered_map<std::string, int> disk_index_of;
@@ -3145,6 +3336,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> spike_index_of;
             std::unordered_map<std::string, int> iceberg_index_of;
             std::unordered_map<std::string, int> crevasse_index_of;
+            std::unordered_map<std::string, int> freeze_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -3391,6 +3583,18 @@ namespace terila::world::worldgen {
                     crevasse_feature.biomes.assign(biome_names_.size(), 0);
                     crevasse_index_of[id] = static_cast<int>(crevasses_.size());
                     crevasses_.push_back(std::move(crevasse_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:freeze_top_layer") {
+                    FreezeFeature freeze_feature;
+                    freeze_feature.name = id;
+                    if (!parse_freeze_feature(freeze_feature) ||
+                        !parse_modifiers(data["placement"], freeze_feature.modifiers)) {
+                        continue;
+                    }
+                    freeze_feature.biomes.assign(biome_names_.size(), 0);
+                    freeze_index_of[id] = static_cast<int>(freezes_.size());
+                    freezes_.push_back(std::move(freeze_feature));
                     continue;
                 }
                 if (configured_type != "minecraft:ore" &&
@@ -3674,6 +3878,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto freeze = freeze_index_of.find(entry.get<std::string>());
+                        if (freeze != freeze_index_of.end()) {
+                            FreezeFeature& feature =
+                                freezes_[static_cast<std::size_t>(freeze->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -3710,6 +3922,7 @@ namespace terila::world::worldgen {
             int spike = -1;
             int iceberg = -1;
             int crevasse = -1;
+            int freeze = -1;
         };
 
         void build_order() {
@@ -3771,6 +3984,7 @@ namespace terila::world::worldgen {
                                 node.spike = find_spike(name);
                                 node.iceberg = find_iceberg(name);
                                 node.crevasse = find_crevasse(name);
+                                node.freeze = find_freeze(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -3864,7 +4078,7 @@ namespace terila::world::worldgen {
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
-                    entry.crevasse });
+                    entry.crevasse, entry.freeze });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -3949,6 +4163,7 @@ namespace terila::world::worldgen {
                             node.spike = find_spike(name);
                             node.iceberg = find_iceberg(name);
                             node.crevasse = find_crevasse(name);
+                            node.freeze = find_freeze(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -3974,7 +4189,7 @@ namespace terila::world::worldgen {
                         node.multiface, node.spring, node.blob, node.spread, node.room,
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
-                        node.crevasse });
+                        node.crevasse, node.freeze });
                 }
             }
         }
@@ -4168,6 +4383,15 @@ namespace terila::world::worldgen {
             return -1;
         }
 
+        int find_freeze(const std::string& name) const {
+            for (std::size_t index = 0; index < freezes_.size(); ++index) {
+                if (freezes_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
         // The order the biome source hands its biomes to the sorter. The parameter list of the
         // source is that order; a checkout without it falls back to the registry order.
         // The overworld biome list on its own, the way the pass has always read it: the
@@ -4299,6 +4523,155 @@ namespace terila::world::worldgen {
         static const detail::BiomeInfoNoise& biome_info_noise() {
             static const detail::BiomeInfoNoise noise;
             return noise;
+        }
+
+        static const detail::LegacySimplex& temperature_noise() {
+            static const detail::LegacySimplex noise = [] {
+                detail::LegacyLcg random(1234);
+                detail::LegacySimplex value;
+                value.init(random, true);
+                return value;
+            }();
+            return noise;
+        }
+
+        class FrozenTemperatureNoise {
+        public:
+            FrozenTemperatureNoise() {
+                detail::LegacyLcg random(3456);
+                for (auto& layer : layers_) {
+                    layer.init(random, true);
+                }
+            }
+
+            float get(double x, double y) const {
+                float value = 0.0f;
+                value += 0.14285715f * layers_[0].get(x, y);
+                value += 0.2857143f * layers_[1].get(x * 0.5, y * 0.5);
+                value += 0.5714286f * layers_[2].get(x * 0.25, y * 0.25);
+                return value;
+            }
+
+        private:
+            std::array<detail::LegacySimplex, 3> layers_{};
+        };
+
+        static const FrozenTemperatureNoise& frozen_temperature_noise() {
+            static const FrozenTemperatureNoise noise;
+            return noise;
+        }
+
+        float freeze_temperature(int biome, int x, int y, int z, int sea_level) const {
+            if (biome < 0 || static_cast<std::size_t>(biome) >= weather_.size()) {
+                return 1.0f;
+            }
+            const BiomeWeather& weather = weather_[static_cast<std::size_t>(biome)];
+            float base = weather.temperature;
+            if (weather.frozen) {
+                const float large = frozen_temperature_noise().get(
+                    static_cast<double>(x) * 0.05, static_cast<double>(z) * 0.05) * 7.0f;
+                const double patches = static_cast<double>(large) +
+                    static_cast<double>(biome_info_noise().get(
+                        static_cast<double>(x) * 0.2, static_cast<double>(z) * 0.2));
+                if (patches < 0.3) {
+                    const float small = biome_info_noise().get(
+                        static_cast<double>(x) * 0.09, static_cast<double>(z) * 0.09);
+                    if (small < 0.8) {
+                        base = 0.2f;
+                    }
+                }
+            }
+            const int snow_line = sea_level + 17;
+            if (y > snow_line) {
+                const float noise = temperature_noise().get(
+                    static_cast<double>(static_cast<float>(x) / 8.0f),
+                    static_cast<double>(static_cast<float>(z) / 8.0f)) * 8.0f;
+                return base - (noise + static_cast<float>(y) -
+                    static_cast<float>(snow_line)) * 0.05f / 40.0f;
+            }
+            return base;
+        }
+
+        bool freeze_warm_enough_to_rain(int biome, int x, int y, int z,
+            const DecorationView& view) const {
+            return freeze_temperature(biome, x, y, z, view.sea_level) >= 0.15f;
+        }
+
+        bool snow_can_survive(const Pass& pass, int x, int below_y, int z,
+            const FreezeFeature& feature) const {
+            if (below_y < pass.view->min_y) {
+                return false;
+            }
+            const std::int32_t state = current(pass, x, below_y, z);
+            if (state < 0) {
+                return false;
+            }
+            if (state_in_tag("minecraft:cannot_support_snow_layer", state)) {
+                return false;
+            }
+            if (state_in_tag("minecraft:support_override_snow_layer", state)) {
+                return true;
+            }
+            if (state == feature.snow_full_state) {
+                return true;
+            }
+            return pass.floor_tag != nullptr &&
+                pass.floor_tag->find(state) != pass.floor_tag->end();
+        }
+
+        void freeze_layer(Pass& pass, const FreezeFeature& feature, int origin_x,
+            int origin_z) const {
+            const DecorationView& view = *pass.view;
+            for (int dx = 0; dx < 16; ++dx) {
+                for (int dz = 0; dz < 16; ++dz) {
+                    const int x = origin_x + dx;
+                    const int z = origin_z + dz;
+                    int top = view.min_y;
+                    for (int y = view.world_top - 1; y >= view.min_y; --y) {
+                        const std::int32_t state = current(pass, x, y, z);
+                        if (state == view.water || state == view.lava ||
+                            (pass.floor_tag != nullptr &&
+                                pass.floor_tag->find(state) != pass.floor_tag->end())) {
+                            top = y + 1;
+                            break;
+                        }
+                    }
+                    if (top >= view.world_top) {
+                        continue;
+                    }
+                    const int below = top - 1;
+                    const int biome = view.biome_at ? view.biome_at(x, top, z) : -1;
+                    if (biome >= 0 && below >= view.min_y && below < view.world_top &&
+                        current(pass, x, below, z) == view.water &&
+                        !freeze_warm_enough_to_rain(biome, x, below, z, view)) {
+                        if (writable(pass, x, below, z)) {
+                            write(pass, x, below, z, feature.ice_state);
+                        }
+                    }
+                    if (biome < 0 || static_cast<std::size_t>(biome) >= weather_.size() ||
+                        !weather_[static_cast<std::size_t>(biome)].precipitation ||
+                        freeze_warm_enough_to_rain(biome, x, top, z, view)) {
+                        continue;
+                    }
+                    const std::int32_t top_state = current(pass, x, top, z);
+                    if (top_state != view.air &&
+                        feature.snow_states.find(top_state) == feature.snow_states.end()) {
+                        continue;
+                    }
+                    if (!snow_can_survive(pass, x, below, z, feature)) {
+                        continue;
+                    }
+                    if (writable(pass, x, top, z)) {
+                        write(pass, x, top, z, feature.snow_state);
+                    }
+                    const std::int32_t under = current(pass, x, below, z);
+                    const auto snowy = feature.snowy_states.find(under);
+                    if (snowy != feature.snowy_states.end() &&
+                        writable(pass, x, below, z)) {
+                        write(pass, x, below, z, snowy->second);
+                    }
+                }
+            }
         }
 
         bool state_in_tag(const char* name, std::int32_t state) const {
@@ -7632,6 +8005,8 @@ namespace terila::world::worldgen {
         std::vector<SpikeFeature> spikes_;
         std::vector<IcebergFeature> icebergs_;
         std::vector<CrevasseFeature> crevasses_;
+        std::vector<FreezeFeature> freezes_;
+        std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;
