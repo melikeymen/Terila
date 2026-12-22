@@ -662,7 +662,7 @@ namespace terila::world::worldgen {
         }
 
         const NormalNoise* find(std::string_view id) const {
-            const auto it = noises_.find(std::string(id));
+            const auto it = noises_.find(id);
             return it == noises_.end() ? nullptr : &it->second;
         }
 
@@ -676,7 +676,16 @@ namespace terila::world::worldgen {
             return root["data"];
         }
 
-        std::unordered_map<std::string, NormalNoise> noises_;
+        // Lookups come in as string_view from the density sampling path, so the map hashes
+        // the view directly instead of building a temporary std::string per cell.
+        struct NoiseNameHash {
+            using is_transparent = void;
+            std::size_t operator()(std::string_view name) const noexcept {
+                return std::hash<std::string_view>{}(name);
+            }
+        };
+        std::unordered_map<std::string, NormalNoise, NoiseNameHash,
+            std::equal_to<>> noises_;
     };
 
 } // namespace terila::world::worldgen
