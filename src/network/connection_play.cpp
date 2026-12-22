@@ -202,6 +202,26 @@ namespace terila::network {
                 return;
             }
 
+            // The packet writes the creative inventory directly, so outside creative it is
+            // an item spawn primitive: a survival client must not reach it at all.
+            if (gamemode_ != 1) {
+                LOG_WARN(Network, "{} sent set_creative_mode_slot in gamemode {}",
+                    username_, gamemode_);
+                return;
+            }
+
+            // The slot numbering is the protocol's: only the player inventory range maps
+            // onto this server's 36 slots, and a stack never exceeds the item cap.
+            const std::int32_t index = update->slot - kFirstInventorySlot;
+            if (index < 0 || index >= kInventorySlots || update->count < 0 ||
+                update->count > kMaxStackSize ||
+                (update->count == 0) != (update->item_id == 0)) {
+                LOG_WARN(Network, "{} sent out-of-range set_creative_mode_slot (slot {}, "
+                    "item {}, count {})", username_, update->slot, update->item_id,
+                    update->count);
+                return;
+            }
+
             if (update->item_id > 0) {
                 creative_slots_[update->slot] = update->item_id;
             }
