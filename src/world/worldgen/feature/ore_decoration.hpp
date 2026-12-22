@@ -318,7 +318,8 @@ namespace terila::world::worldgen {
                         entry.spring < 0 && entry.blob < 0 && entry.spread < 0 &&
                         entry.room < 0 && entry.magma < 0 && entry.vines < 0 &&
                         entry.lake < 0 && entry.forest < 0 && entry.ice < 0 &&
-                        entry.selector < 0 && entry.cluster < 0 && entry.large < 0) {
+                        entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
+                        entry.spike < 0 && entry.iceberg < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -463,6 +464,22 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 large_speleothem(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.spike >= 0) {
+                        const SpikeFeature& feature =
+                            spikes_[static_cast<std::size_t>(entry.spike)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                spike(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.iceberg >= 0) {
+                        const IcebergFeature& feature =
+                            icebergs_[static_cast<std::size_t>(entry.iceberg)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                iceberg(pass, feature, random, x, y, z);
                             });
                     }
                     else {
@@ -1052,6 +1069,31 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // An ice spike: a tapering packed ice spire built on a snow block, with the same
+        // profile mirrored below the base and a thin support pillar dropping toward y 50.
+        struct SpikeFeature {
+            std::string name;
+            std::int32_t state = -1;
+            BlockPredicate can_place_on;
+            BlockPredicate can_replace;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
+        // An iceberg: a rounded or elliptical body of packed or blue ice with a snowy cap
+        // and the shape carved out of one flank, built around the sea level height.
+        struct IcebergFeature {
+            std::string name;
+            std::int32_t state = -1;
+            std::int32_t packed_ice = -1;
+            std::int32_t blue_ice = -1;
+            std::int32_t snow_block = -1;
+            std::int32_t snow_layer = -1;
+            std::int32_t ice_block = -1;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -1074,6 +1116,8 @@ namespace terila::world::worldgen {
             int selector = -1;
             int cluster = -1;
             int large = -1;
+            int spike = -1;
+            int iceberg = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -2952,6 +2996,38 @@ namespace terila::world::worldgen {
             return seagrass_only && !feature.branches.empty() && feature.total_weight > 0;
         }
 
+        bool parse_spike_feature(const Json& config, SpikeFeature& feature) const {
+            StateSpec spec;
+            if (!parse_state_spec(config.value("state", Json()), spec)) {
+                return false;
+            }
+            feature.state = resolve_state(spec.block, spec.properties);
+            feature.can_place_on =
+                parse_block_predicate(config.value("can_place_on", Json()));
+            feature.can_replace =
+                parse_block_predicate(config.value("can_replace", Json()));
+            return feature.state >= 0;
+        }
+
+        bool parse_iceberg_feature(const Json& config, IcebergFeature& feature) const {
+            StateSpec spec;
+            if (!parse_state_spec(config.value("state", Json()), spec)) {
+                return false;
+            }
+            feature.state = resolve_state(spec.block, spec.properties);
+            const auto block = [&](const char* name) -> std::int32_t {
+                const auto state = block_(name);
+                return state ? *state : -1;
+            };
+            feature.packed_ice = block("minecraft:packed_ice");
+            feature.blue_ice = block("minecraft:blue_ice");
+            feature.snow_block = block("minecraft:snow_block");
+            feature.snow_layer = block("minecraft:snow");
+            feature.ice_block = block("minecraft:ice");
+            return feature.state >= 0 && feature.packed_ice >= 0 && feature.blue_ice >= 0 &&
+                feature.snow_block >= 0 && feature.snow_layer >= 0 && feature.ice_block >= 0;
+        }
+
         void build_features() {
             std::unordered_map<std::string, int> index_of;
             std::unordered_map<std::string, int> disk_index_of;
@@ -2970,6 +3046,8 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> selector_index_of;
             std::unordered_map<std::string, int> cluster_index_of;
             std::unordered_map<std::string, int> large_index_of;
+            std::unordered_map<std::string, int> spike_index_of;
+            std::unordered_map<std::string, int> iceberg_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -3180,6 +3258,30 @@ namespace terila::world::worldgen {
                     large_feature.biomes.assign(biome_names_.size(), 0);
                     large_index_of[id] = static_cast<int>(larges_.size());
                     larges_.push_back(std::move(large_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:spike") {
+                    SpikeFeature spike_feature;
+                    spike_feature.name = id;
+                    if (!parse_spike_feature(config, spike_feature) ||
+                        !parse_modifiers(data["placement"], spike_feature.modifiers)) {
+                        continue;
+                    }
+                    spike_feature.biomes.assign(biome_names_.size(), 0);
+                    spike_index_of[id] = static_cast<int>(spikes_.size());
+                    spikes_.push_back(std::move(spike_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:iceberg") {
+                    IcebergFeature iceberg_feature;
+                    iceberg_feature.name = id;
+                    if (!parse_iceberg_feature(config, iceberg_feature) ||
+                        !parse_modifiers(data["placement"], iceberg_feature.modifiers)) {
+                        continue;
+                    }
+                    iceberg_feature.biomes.assign(biome_names_.size(), 0);
+                    iceberg_index_of[id] = static_cast<int>(icebergs_.size());
+                    icebergs_.push_back(std::move(iceberg_feature));
                     continue;
                 }
                 if (configured_type != "minecraft:ore" &&
@@ -3440,6 +3542,21 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto spike = spike_index_of.find(entry.get<std::string>());
+                        if (spike != spike_index_of.end()) {
+                            SpikeFeature& feature = spikes_[static_cast<std::size_t>(spike->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
+                        const auto iceberg = iceberg_index_of.find(entry.get<std::string>());
+                        if (iceberg != iceberg_index_of.end()) {
+                            IcebergFeature& feature =
+                                icebergs_[static_cast<std::size_t>(iceberg->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -3473,6 +3590,8 @@ namespace terila::world::worldgen {
             int selector = -1;
             int cluster = -1;
             int large = -1;
+            int spike = -1;
+            int iceberg = -1;
         };
 
         void build_order() {
@@ -3531,6 +3650,8 @@ namespace terila::world::worldgen {
                                 node.selector = find_selector(name);
                                 node.cluster = find_cluster(name);
                                 node.large = find_large(name);
+                                node.spike = find_spike(name);
+                                node.iceberg = find_iceberg(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -3623,7 +3744,7 @@ namespace terila::world::worldgen {
                     entry.ore, entry.disk, entry.patch, entry.kelp, entry.seagrass,
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
-                    entry.selector, entry.cluster, entry.large });
+                    entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -3705,6 +3826,8 @@ namespace terila::world::worldgen {
                             node.selector = find_selector(name);
                             node.cluster = find_cluster(name);
                             node.large = find_large(name);
+                            node.spike = find_spike(name);
+                            node.iceberg = find_iceberg(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -3729,7 +3852,7 @@ namespace terila::world::worldgen {
                         node.ore, node.disk, node.patch, node.kelp, node.seagrass,
                         node.multiface, node.spring, node.blob, node.spread, node.room,
                         node.magma, node.vines, node.lake, node.forest, node.ice,
-                        node.selector, node.cluster, node.large });
+                        node.selector, node.cluster, node.large, node.spike, node.iceberg });
                 }
             }
         }
@@ -3890,6 +4013,24 @@ namespace terila::world::worldgen {
         int find_large(const std::string& name) const {
             for (std::size_t index = 0; index < larges_.size(); ++index) {
                 if (larges_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_spike(const std::string& name) const {
+            for (std::size_t index = 0; index < spikes_.size(); ++index) {
+                if (spikes_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_iceberg(const std::string& name) const {
+            for (std::size_t index = 0; index < icebergs_.size(); ++index) {
+                if (icebergs_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -5668,6 +5809,371 @@ namespace terila::world::worldgen {
             }
         }
 
+        void spike(Pass& pass, const SpikeFeature& feature, RandomSource& random, int x, int y,
+            int z) const {
+            const DecorationView& view = *pass.view;
+            while (current(pass, x, y, z) == view.air && y > view.min_y + 2) {
+                --y;
+            }
+            if (!feature.can_place_on.matches(pass, x, y, z)) {
+                return;
+            }
+            y += random.next_legacy_int(4);
+            const int height = random.next_legacy_int(4) + 7;
+            int width = height / 4 + random.next_legacy_int(2);
+            if (width > 1 && random.next_legacy_int(60) == 0) {
+                y += 10 + random.next_legacy_int(30);
+            }
+            for (int y_off = 0; y_off < height; ++y_off) {
+                const float scale = (1.0f - static_cast<float>(y_off) /
+                    static_cast<float>(height)) * static_cast<float>(width);
+                const int new_width = static_cast<int>(std::ceil(scale));
+                for (int xo = -new_width; xo <= new_width; ++xo) {
+                    const float dx = static_cast<float>(std::abs(xo)) - 0.25f;
+                    for (int zo = -new_width; zo <= new_width; ++zo) {
+                        const float dz = static_cast<float>(std::abs(zo)) - 0.25f;
+                        const bool inside = (xo == 0 && zo == 0) ||
+                            !(dx * dx + dz * dz > scale * scale);
+                        if (!inside) {
+                            continue;
+                        }
+                        const bool boundary = xo == -new_width || xo == new_width ||
+                            zo == -new_width || zo == new_width;
+                        if (boundary && random.next_legacy_float() > 0.75f) {
+                            continue;
+                        }
+                        const std::int32_t state = current(pass, x + xo, y + y_off, z + zo);
+                        if (is_air_state(pass, state) ||
+                            feature.can_replace.matches(pass, x + xo, y + y_off, z + zo)) {
+                            if (writable(pass, x + xo, y + y_off, z + zo)) {
+                                write(pass, x + xo, y + y_off, z + zo, feature.state);
+                            }
+                        }
+                        if (y_off != 0 && new_width > 1) {
+                            const std::int32_t below_state =
+                                current(pass, x + xo, y - y_off, z + zo);
+                            if (is_air_state(pass, below_state) ||
+                                feature.can_replace.matches(pass, x + xo, y - y_off, z + zo)) {
+                                if (writable(pass, x + xo, y - y_off, z + zo)) {
+                                    write(pass, x + xo, y - y_off, z + zo, feature.state);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            int pillar_width = std::clamp(width - 1, 0, 1);
+            for (int xo = -pillar_width; xo <= pillar_width; ++xo) {
+                for (int zo = -pillar_width; zo <= pillar_width; ++zo) {
+                    int cursor_y = y - 1;
+                    int run_length = 50;
+                    if (std::abs(xo) == 1 && std::abs(zo) == 1) {
+                        run_length = random.next_legacy_int(5);
+                    }
+                    while (cursor_y > 50) {
+                        const std::int32_t state = current(pass, x + xo, cursor_y, z + zo);
+                        if (!is_air_state(pass, state) &&
+                            state != feature.state &&
+                            !feature.can_replace.matches(pass, x + xo, cursor_y, z + zo)) {
+                            break;
+                        }
+                        if (writable(pass, x + xo, cursor_y, z + zo)) {
+                            write(pass, x + xo, cursor_y, z + zo, feature.state);
+                        }
+                        --cursor_y;
+                        if (--run_length <= 0) {
+                            cursor_y -= random.next_legacy_int(5) + 1;
+                            run_length = random.next_legacy_int(5);
+                        }
+                    }
+                }
+            }
+        }
+
+        bool iceberg_state(const IcebergFeature& feature, std::int32_t state) const {
+            return state == feature.packed_ice || state == feature.blue_ice ||
+                state == feature.snow_block;
+        }
+
+        double iceberg_ellipse_distance(int xo, int zo, int ox, int oz, int a, int c,
+            double angle) const {
+            const double dx = static_cast<double>(xo - ox);
+            const double dz = static_cast<double>(zo - oz);
+            return std::pow((dx * std::cos(angle) - dz * std::sin(angle)) /
+                static_cast<double>(a), 2.0) +
+                std::pow((dx * std::sin(angle) + dz * std::cos(angle)) /
+                    static_cast<double>(c), 2.0) - 1.0;
+        }
+
+        double iceberg_circle_distance(int xo, int zo, int radius,
+            RandomSource& random) const {
+            const float offset = 10.0f * std::clamp(random.next_legacy_float(), 0.2f, 0.8f) /
+                static_cast<float>(radius);
+            return static_cast<double>(offset) +
+                std::pow(static_cast<double>(xo), 2.0) +
+                std::pow(static_cast<double>(zo), 2.0) -
+                std::pow(static_cast<double>(radius), 2.0);
+        }
+
+        int iceberg_radius_round(RandomSource& random, int y_off, int height,
+            int width) const {
+            const float k = 3.5f - random.next_legacy_float();
+            float scale = (1.0f - static_cast<float>(std::pow(
+                static_cast<double>(y_off), 2.0)) /
+                (static_cast<float>(height) * k)) * static_cast<float>(width);
+            if (height > 15 + random.next_legacy_int(5)) {
+                const int threshold = 3 + random.next_legacy_int(6);
+                const int temp_y = y_off < threshold ? y_off / 2 : y_off;
+                scale = (1.0f - static_cast<float>(temp_y) /
+                    (static_cast<float>(height) * k * 0.4f)) * static_cast<float>(width);
+            }
+            return static_cast<int>(std::ceil(scale / 2.0f));
+        }
+
+        int iceberg_radius_ellipse(int y_off, int height, int width) const {
+            const float k = 1.0f;
+            const float scale = (1.0f - static_cast<float>(std::pow(
+                static_cast<double>(y_off), 2.0)) /
+                (static_cast<float>(height) * k)) * static_cast<float>(width);
+            return static_cast<int>(std::ceil(scale / 2.0f));
+        }
+
+        int iceberg_radius_steep(RandomSource& random, int y_off, int height,
+            int width) const {
+            const float k = 1.0f + random.next_legacy_float() / 2.0f;
+            const float scale = (1.0f - static_cast<float>(y_off) /
+                (static_cast<float>(height) * k)) * static_cast<float>(width);
+            return static_cast<int>(std::ceil(scale / 2.0f));
+        }
+
+        int iceberg_ellipse_c(int y_off, int height, int shape_c) const {
+            int c = shape_c;
+            if (y_off > 0 && height - y_off <= 3) {
+                c = shape_c - (4 - (height - y_off));
+            }
+            return c;
+        }
+
+        void iceberg_block(Pass& pass, const IcebergFeature& feature, RandomSource& random,
+            int ox, int oy, int oz, int height, int xo, int y_off, int zo, int radius, int a,
+            bool ellipse, int shape_c, double angle, bool snow_on_top) const {
+            const DecorationView& view = *pass.view;
+            const double distance = ellipse
+                ? iceberg_ellipse_distance(xo, zo, 0, 0, a,
+                    iceberg_ellipse_c(y_off, height, shape_c), angle)
+                : iceberg_circle_distance(xo, zo, radius, random);
+            if (distance >= 0.0) {
+                return;
+            }
+            const int px = ox + xo;
+            const int py = oy + y_off;
+            const int pz = oz + zo;
+            const double compare = ellipse ? -0.5
+                : static_cast<double>(-6 - random.next_legacy_int(3));
+            if (distance > compare && random.next_legacy_double() > 0.9) {
+                return;
+            }
+            const std::int32_t state = current(pass, px, py, pz);
+            if (state != view.air && state != feature.snow_block &&
+                state != feature.ice_block && state != view.water) {
+                return;
+            }
+            const bool randomness = !ellipse || random.next_legacy_double() > 0.05;
+            const int divisor = ellipse ? 3 : 2;
+            const int h_diff = height - y_off;
+            if (snow_on_top && state != view.water &&
+                static_cast<double>(h_diff) <=
+                    static_cast<double>(random.next_legacy_int(std::max(1, height / divisor))) +
+                        static_cast<double>(height) * 0.6 &&
+                randomness) {
+                if (writable(pass, px, py, pz)) {
+                    write(pass, px, py, pz, feature.snow_block);
+                }
+            }
+            else if (writable(pass, px, py, pz)) {
+                write(pass, px, py, pz, feature.state);
+            }
+        }
+
+        void iceberg_smooth(Pass& pass, const IcebergFeature& feature, int ox, int oy, int oz,
+            int width, int height, bool ellipse, int shape_a) const {
+            const DecorationView& view = *pass.view;
+            const int a = ellipse ? shape_a : width / 2;
+            for (int x = -a; x <= a; ++x) {
+                for (int z = -a; z <= a; ++z) {
+                    for (int y_off = 0; y_off <= height; ++y_off) {
+                        const int px = ox + x;
+                        const int py = oy + y_off;
+                        const int pz = oz + z;
+                        const std::int32_t state = current(pass, px, py, pz);
+                        if (!iceberg_state(feature, state) && state != feature.snow_layer) {
+                            continue;
+                        }
+                        if (current(pass, px, py - 1, pz) == view.air) {
+                            if (writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, view.air);
+                            }
+                            if (writable(pass, px, py + 1, pz)) {
+                                write(pass, px, py + 1, pz, view.air);
+                            }
+                        }
+                        else if (iceberg_state(feature, state)) {
+                            int counter = 0;
+                            if (!iceberg_state(feature, current(pass, px - 1, py, pz))) {
+                                ++counter;
+                            }
+                            if (!iceberg_state(feature, current(pass, px + 1, py, pz))) {
+                                ++counter;
+                            }
+                            if (!iceberg_state(feature, current(pass, px, py, pz - 1))) {
+                                ++counter;
+                            }
+                            if (!iceberg_state(feature, current(pass, px, py, pz + 1))) {
+                                ++counter;
+                            }
+                            if (counter >= 3 && writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, view.air);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        void iceberg_carve(Pass& pass, const IcebergFeature& feature, int radius, int y_off,
+            int ox, int oy, int oz, bool under_water, double angle, int local_x, int local_z,
+            int shape_a, int shape_c) const {
+            const DecorationView& view = *pass.view;
+            const int a = radius + 1 + shape_a / 3;
+            const int c = std::min(radius - 3, 3) + shape_c / 2 - 1;
+            for (int xo = -a; xo < a; ++xo) {
+                for (int zo = -a; zo < a; ++zo) {
+                    const double distance =
+                        iceberg_ellipse_distance(xo, zo, local_x, local_z, a, c, angle);
+                    if (distance >= 0.0) {
+                        continue;
+                    }
+                    const int px = ox + xo;
+                    const int py = oy + y_off;
+                    const int pz = oz + zo;
+                    const std::int32_t state = current(pass, px, py, pz);
+                    if (iceberg_state(feature, state) || state == feature.snow_block) {
+                        if (under_water) {
+                            if (writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, view.water);
+                            }
+                        }
+                        else {
+                            if (writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, view.air);
+                            }
+                            if (current(pass, px, py + 1, pz) == feature.snow_layer &&
+                                writable(pass, px, py + 1, pz)) {
+                                write(pass, px, py + 1, pz, view.air);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        void iceberg_cutout(Pass& pass, const IcebergFeature& feature, RandomSource& random,
+            int width, int height, int ox, int oy, int oz, bool ellipse, int shape_a,
+            double angle, int shape_c) const {
+            const DecorationView& view = *pass.view;
+            (void)view;
+            const int sign_x = random.next_legacy_boolean() ? -1 : 1;
+            const int sign_z = random.next_legacy_boolean() ? -1 : 1;
+            int x_off = random.next_legacy_int(std::max(width / 2 - 2, 1));
+            if (random.next_legacy_boolean()) {
+                x_off = width / 2 + 1 - random.next_legacy_int(
+                    std::max(width - width / 2 - 1, 1));
+            }
+            int z_off = random.next_legacy_int(std::max(width / 2 - 2, 1));
+            if (random.next_legacy_boolean()) {
+                z_off = width / 2 + 1 - random.next_legacy_int(
+                    std::max(width - width / 2 - 1, 1));
+            }
+            if (ellipse) {
+                x_off = z_off = random.next_legacy_int(std::max(shape_a - 5, 1));
+            }
+            const int local_x = sign_x * x_off;
+            const int local_z = sign_z * z_off;
+            const double carve_angle = ellipse ? angle + 3.141592653589793
+                : random.next_legacy_double() * 2.0 * 3.141592653589793;
+            for (int y_off = 0; y_off < height - 3; ++y_off) {
+                const int radius = iceberg_radius_round(random, y_off, height, width);
+                iceberg_carve(pass, feature, radius, y_off, ox, oy, oz, false, carve_angle,
+                    local_x, local_z, shape_a, shape_c);
+            }
+            int y_off = -1;
+            while (y_off > -height + random.next_legacy_int(5)) {
+                const int radius = iceberg_radius_steep(random, -y_off, height, width);
+                iceberg_carve(pass, feature, radius, y_off, ox, oy, oz, true, carve_angle,
+                    local_x, local_z, shape_a, shape_c);
+                --y_off;
+            }
+        }
+
+        void iceberg(Pass& pass, const IcebergFeature& feature, RandomSource& random, int x,
+            int y, int z) const {
+            (void)y;
+            const int oy = pass.view->sea_level;
+            const bool snow_on_top = random.next_legacy_double() > 0.7;
+            const double shape_angle = random.next_legacy_double() * 2.0 * 3.141592653589793;
+            const int shape_a = 11 - random.next_legacy_int(5);
+            const int shape_c = 3 + random.next_legacy_int(3);
+            const bool ellipse = random.next_legacy_double() > 0.7;
+            int over_water = ellipse ? random.next_legacy_int(6) + 6
+                : random.next_legacy_int(15) + 3;
+            if (!ellipse && random.next_legacy_double() > 0.9) {
+                over_water += random.next_legacy_int(19) + 7;
+            }
+            const int under_water = std::min(over_water + random.next_legacy_int(11), 18);
+            const int width = std::min(over_water + random.next_legacy_int(7) -
+                random.next_legacy_int(5), 11);
+            const int a = ellipse ? shape_a : 11;
+            for (int xo = -a; xo < a; ++xo) {
+                for (int zo = -a; zo < a; ++zo) {
+                    for (int y_off = 0; y_off < over_water; ++y_off) {
+                        const int radius = ellipse
+                            ? iceberg_radius_ellipse(y_off, over_water, width)
+                            : iceberg_radius_round(random, y_off, over_water, width);
+                        if (ellipse || xo < radius) {
+                            iceberg_block(pass, feature, random, x, oy, z, over_water, xo,
+                                y_off, zo, radius, a, ellipse, shape_c, shape_angle,
+                                snow_on_top);
+                        }
+                    }
+                }
+            }
+            iceberg_smooth(pass, feature, x, oy, z, width, over_water, ellipse, shape_a);
+            for (int xo = -a; xo < a; ++xo) {
+                for (int zo = -a; zo < a; ++zo) {
+                    for (int y_off = -1; y_off > -under_water; --y_off) {
+                        const int new_a = ellipse
+                            ? static_cast<int>(std::ceil(static_cast<float>(a) * (1.0f -
+                                static_cast<float>(std::pow(static_cast<double>(y_off), 2.0)) /
+                                    (static_cast<float>(under_water) * 8.0f))))
+                            : a;
+                        const int radius = iceberg_radius_steep(random, -y_off, under_water,
+                            width);
+                        if (xo < radius) {
+                            iceberg_block(pass, feature, random, x, oy, z, under_water, xo,
+                                y_off, zo, radius, new_a, ellipse, shape_c, shape_angle,
+                                snow_on_top);
+                        }
+                    }
+                }
+            }
+            const bool do_cutout = ellipse ? random.next_legacy_double() > 0.1
+                : random.next_legacy_double() > 0.7;
+            if (do_cutout) {
+                iceberg_cutout(pass, feature, random, width, over_water, x, oy, z, ellipse,
+                    shape_a, shape_angle, shape_c);
+            }
+        }
+
         bool is_air_state(const Pass& pass, std::int32_t state) const {
             if (state == pass.view->air) {
                 return true;
@@ -6729,6 +7235,8 @@ namespace terila::world::worldgen {
         std::vector<SelectorFeature> selectors_;
         std::vector<SpeleothemClusterFeature> clusters_;
         std::vector<LargeSpeleothemFeature> larges_;
+        std::vector<SpikeFeature> spikes_;
+        std::vector<IcebergFeature> icebergs_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;

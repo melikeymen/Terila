@@ -97,6 +97,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Icebergs and ice spikes grow in the data-driven decoration pass. `minecraft:iceberg`
+  builds a rounded or elliptical body of packed or blue ice around sea level from the
+  height curves for the cap and the underwater part, smooths loose edges, carves a
+  branch out of one flank with the round and steep radius rolls and caps the top with
+  snow. `minecraft:spike` walks down from its anchor to the block that accepts
+  `can_place_on`, then grows a tapering square spire with cut corners mirrored below
+  the base and a support pillar that runs down toward y 50 in bursts. The legacy random
+  stream also exposes the coin roll the game uses for boolean draws. The nine chunk
+  parity sample matched 868,737 of 884,736 blocks (98.19%, 15,999 mismatched blocks);
+  the sample has no cold biome, so the number stays where it was. The worldgen feature
+  tests grow from 96 to 97 cases.
 - The speleothem family runs in the data-driven decoration pass. `minecraft:speleothem`
   grows a pointed column from the base block above or below the anchor, first spreading a
   patch of base blocks over the horizontal neighbours with the directional and radius

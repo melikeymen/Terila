@@ -1543,8 +1543,27 @@ TEST(WaterFeatureTest, IceSpikesFreezesTheGroundWithPackedIce) {
     Scene scene(false, 30, ice_spikes, -1, snow_block);
     decorate(decoration, scene, ice_spikes);
     EXPECT_GT(count_state(scene, packed_ice), 0u);
-    // The ice patch has half height 1 and sits on the snow surface.
-    EXPECT_LE(highest_y(scene, { packed_ice }), 30);
+    // The ice patch has half height 1 and sits on the snow surface, while the spikes
+    // rise well above it.
+    int surface_ice = 0;
+    int spire_ice = 0;
+    for (int y = scene.min_y; y < scene.world_top; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                if (scene.blocks[scene.offset(x, y, z)] != packed_ice) {
+                    continue;
+                }
+                if (y <= 30) {
+                    ++surface_ice;
+                }
+                else {
+                    ++spire_ice;
+                }
+            }
+        }
+    }
+    EXPECT_GT(surface_ice, 0);
+    EXPECT_GT(spire_ice, 0);
     // The other ice-spike disks target dirt and grass, so they leave the snow alone.
     EXPECT_EQ(count_state(scene, require_state("minecraft:gravel")), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:sand")), 0u);
@@ -2452,4 +2471,44 @@ TEST(OverworldFeatureTest, LargeDripstoneFillsCaveWithDripstone) {
         }
     }
     ASSERT_TRUE(found) << "no chunk within 3 grew a large dripstone";
+}
+
+TEST(WaterFeatureTest, IcebergRisesAboveTheSeaSurface) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int frozen_ocean = decoration.decoration.biome_id("minecraft:frozen_ocean");
+    ASSERT_GE(frozen_ocean, 0);
+    const std::int32_t packed_ice = require_state("minecraft:packed_ice");
+    const std::int32_t stone = require_state("minecraft:stone");
+    Scene scene(false, 10, frozen_ocean, 63, stone);
+    const auto has_iceberg = [&](const Scene& trial) {
+        for (int y = 64; y < trial.world_top; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    if (trial.blocks[trial.offset(x, y, z)] == packed_ice) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    bool found = false;
+    for (int radius = 0; radius <= 3 && !found; ++radius) {
+        for (int dz = -radius; dz <= radius && !found; ++dz) {
+            for (int dx = -radius; dx <= radius && !found; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial = scene;
+                const worldgen::DecorationView view = trial.view(frozen_ocean, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (has_iceberg(trial)) {
+                    scene.blocks = std::move(trial.blocks);
+                    found = true;
+                }
+            }
+        }
+    }
+    ASSERT_TRUE(found) << "no chunk within 3 grew an iceberg";
 }

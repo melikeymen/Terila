@@ -664,3 +664,26 @@ Ordered roughly by risk-of-silent-divergence:
 - The provider readers add the `clamped` integer type, the `clamped_normal` integer and
   float types and the `uniform` float type. The legacy random stream carries the game's
   Marsaglia polar Gaussian so normal draws keep the same pair caching as the game.
+
+## 16. Icebergs and ice spikes
+
+- `minecraft:iceberg` moves its origin to sea level and rolls the snow cap flag, the
+  shape angle, the ellipse radii, the ellipse flag, the heights above and below water
+  and the width in the game's order. The above-water pass walks a square box and fills
+  cells inside the round or elliptical distance, taking corner cells on the edge only
+  when the float roll passes and rejecting cells whose strike roll fails. The round
+  distance uses a jittered offset. A cell of air, snow block, ice or water becomes snow
+  block under the snow cap when its depth fits the random cap draw, otherwise the
+  configured state. The smooth pass removes iceberg cells that hang over air together
+  with the cell above them and shaves cells that have three or more exposed sides. The
+  below-water pass mirrors the cap with the steep radius curve, then the cutout pass
+  picks a corner, carves a rounded opening above water with air and a steep opening
+  below water with water, and removes a snow layer left floating above the carved cells.
+- `minecraft:spike` walks down from the anchor while the cell is air and the height is
+  above the world floor plus two, rejects the anchor when the base predicate fails and
+  rolls a small upward shift, the height, the width and the rare tall spike shift. The
+  spire fills square layers with the corner test and the edge coin roll, writes in air
+  or replaceable cells and repeats the profile below the base. The base then grows a
+  narrow pillar toward y 50, with extra corner length rolls, a run length that breaks
+  into gaps and stops at the first cell that is neither air, the spike state nor
+  replaceable.
