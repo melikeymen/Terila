@@ -557,7 +557,7 @@ namespace terila::network {
         portal_ids_ready_ = true;
 
         const auto item = [this](std::string_view name) {
-            const auto it = data_.item_ids.find(std::string(name));
+            const auto it = data_.item_ids.find(name);
             return it == data_.item_ids.end() ? 0 : it->second;
         };
         flint_and_steel_item_ = item("minecraft:flint_and_steel");

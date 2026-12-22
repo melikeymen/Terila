@@ -82,13 +82,19 @@ namespace terila::data {
         using BiomeIds = std::unordered_map<std::string, std::int32_t,
             BlockStateHash, std::equal_to<>>;
         BiomeIds biome_ids;
-        std::unordered_map<std::string, std::int32_t> entity_type_ids;
+        using EntityTypeIds = std::unordered_map<std::string, std::int32_t,
+            BlockStateHash, std::equal_to<>>;
+        EntityTypeIds entity_type_ids;
         std::unordered_map<std::string, std::string>  entity_categories;
-        std::unordered_map<std::string, std::int32_t> item_ids;
+        using ItemIds = std::unordered_map<std::string, std::int32_t,
+            BlockStateHash, std::equal_to<>>;
+        ItemIds item_ids;
         std::unordered_map<std::string, std::int32_t> component_ids;
         std::unordered_map<std::string, std::int32_t> enchantment_ids;
         // minecraft:command_argument_type, needed to describe arguments in the command tree.
-        std::unordered_map<std::string, std::int32_t> command_argument_types;
+        using CommandArgumentTypes = std::unordered_map<std::string, std::int32_t,
+            BlockStateHash, std::equal_to<>>;
+        CommandArgumentTypes command_argument_types;
         // minecraft:command_suggestion_type, the words the client asks the server to fill in.
         std::unordered_map<std::string, std::int32_t> command_suggestion_types;
         // The tree the client is shown. Shared because every connection reads the same one

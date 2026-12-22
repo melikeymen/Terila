@@ -185,7 +185,7 @@ namespace terila::commands {
     }
 
     std::int32_t Registry::parser_id(std::string_view wire, std::int32_t fallback) const {
-        const auto found = data_.command_argument_types.find(std::string(wire));
+        const auto found = data_.command_argument_types.find(wire);
         return found == data_.command_argument_types.end() ? fallback : found->second;
     }
 

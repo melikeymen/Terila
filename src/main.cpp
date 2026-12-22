@@ -709,7 +709,7 @@ int main() {
     const auto map_block_to_item = [&](std::string_view block_name,
         std::string_view item_name) {
         const auto block = data.block_states.find(std::string(block_name));
-        const auto item = data.item_ids.find(std::string(item_name));
+        const auto item = data.item_ids.find(item_name);
         if (block == data.block_states.end() || item == data.item_ids.end()) {
             return;
         }
