@@ -95,7 +95,7 @@ namespace terila::network {
         };
         const auto resolve_biome = [registry](std::string_view name)
             -> std::optional<std::int32_t> {
-            const auto found = registry->biome_ids.find(std::string(name));
+            const auto found = registry->biome_ids.find(name);
             if (found == registry->biome_ids.end()) {
                 return std::nullopt;
             }

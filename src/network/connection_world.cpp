@@ -21,7 +21,7 @@ namespace terila::network {
     }
 
     std::optional<std::int32_t> Connection::biome_state(std::string_view name) const {
-        const auto it = data_.biome_ids.find(std::string(name));
+        const auto it = data_.biome_ids.find(name);
         if (it == data_.biome_ids.end()) return std::nullopt;
         return it->second;
     }

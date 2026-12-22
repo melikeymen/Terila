@@ -79,7 +79,9 @@ namespace terila::data {
         // Which tags each block answers to, and what each tool item is good at.
         std::unordered_map<std::string, std::unordered_set<std::string>> block_tags;
         std::unordered_map<std::int32_t, std::vector<world::ToolRule>> tool_rules;
-        std::unordered_map<std::string, std::int32_t> biome_ids;
+        using BiomeIds = std::unordered_map<std::string, std::int32_t,
+            BlockStateHash, std::equal_to<>>;
+        BiomeIds biome_ids;
         std::unordered_map<std::string, std::int32_t> entity_type_ids;
         std::unordered_map<std::string, std::string>  entity_categories;
         std::unordered_map<std::string, std::int32_t> item_ids;

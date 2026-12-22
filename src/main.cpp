@@ -460,7 +460,7 @@ int main() {
             : std::optional<std::int32_t>(it->second);
     };
     const auto resolve_biome_id = [&data](std::string_view name) -> std::optional<std::int32_t> {
-        const auto it = data.biome_ids.find(std::string(name));
+        const auto it = data.biome_ids.find(name);
         return it == data.biome_ids.end() ? std::nullopt
             : std::optional<std::int32_t>(it->second);
     };
