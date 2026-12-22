@@ -440,7 +440,7 @@ namespace terila::world::worldgen {
                         entry.lake < 0 && entry.forest < 0 && entry.ice < 0 &&
                         entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
                         entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
-                        entry.freeze < 0 && entry.delta < 0) {
+                        entry.freeze < 0 && entry.delta < 0 && entry.fungus < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -617,6 +617,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 delta(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.fungus >= 0) {
+                        const HugeFungusFeature& feature =
+                            funguses_[static_cast<std::size_t>(entry.fungus)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                huge_fungus(pass, feature, random, x, y, z);
                             });
                     }
                     else if (entry.freeze >= 0) {
@@ -1295,6 +1303,24 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // A huge fungus: a stem pillar on nylium under a broad hat. The crimson variant
+        // hangs weeping vines under its nether wart hat; the planted variant grows every
+        // stem cell and skips the height limit.
+        struct HugeFungusFeature {
+            std::string name;
+            std::int32_t valid_base = -1;
+            std::int32_t stem = -1;
+            std::int32_t hat = -1;
+            std::int32_t decor = -1;
+            std::int32_t weeping_head[3] = { -1, -1, -1 };
+            std::int32_t weeping_plant = -1;
+            BlockPredicate replaceable;
+            bool place_vines = false;
+            bool planted = false;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // The freeze layer: ice on exposed water, a thin snow layer on cold ground and the
         // snowy flag on the blocks that carry one under that snow.
         struct FreezeFeature {
@@ -1343,6 +1369,7 @@ namespace terila::world::worldgen {
             int crevasse = -1;
             int freeze = -1;
             int delta = -1;
+            int fungus = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -3353,6 +3380,51 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        // A huge fungus: the base, stem, hat and decor states, the predicate over blocks the
+        // stem may grow through, the planted flag and the weeping vine head ages.
+        bool parse_huge_fungus_feature(const Json& config, HugeFungusFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:huge_fungus") {
+                return false;
+            }
+            StateSpec base;
+            StateSpec stem;
+            StateSpec hat;
+            StateSpec decor;
+            if (!parse_state_spec(config.value("valid_base_block", Json()), base) ||
+                !parse_state_spec(config.value("stem_state", Json()), stem) ||
+                !parse_state_spec(config.value("hat_state", Json()), hat) ||
+                !parse_state_spec(config.value("decor_state", Json()), decor)) {
+                return false;
+            }
+            feature.valid_base = resolve_state(base.block, base.properties);
+            feature.stem = resolve_state(stem.block, stem.properties);
+            feature.hat = resolve_state(hat.block, hat.properties);
+            feature.decor = resolve_state(decor.block, decor.properties);
+            feature.planted = config.value("planted", false);
+            feature.replaceable = parse_block_predicate(config.value("replaceable_blocks", Json()));
+            if (feature.valid_base < 0 || feature.stem < 0 || feature.hat < 0 ||
+                feature.decor < 0 ||
+                feature.replaceable.kind == BlockPredicate::Kind::Never) {
+                return false;
+            }
+            feature.place_vines = hat.block == "minecraft:nether_wart_block";
+            if (feature.place_vines) {
+                for (int age = 0; age < 3; ++age) {
+                    feature.weeping_head[age] = resolve_state("minecraft:weeping_vines",
+                        { { "age", std::to_string(23 + age) } });
+                    if (feature.weeping_head[age] < 0) {
+                        return false;
+                    }
+                }
+                const auto plant = block_("minecraft:weeping_vines_plant");
+                if (!plant) {
+                    return false;
+                }
+                feature.weeping_plant = *plant;
+            }
+            return true;
+        }
+
         bool parse_freeze_feature(FreezeFeature& feature) const {
             const auto block = [&](const char* name) -> std::int32_t {
                 const auto state = block_(name);
@@ -3403,6 +3475,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> crevasse_index_of;
             std::unordered_map<std::string, int> freeze_index_of;
             std::unordered_map<std::string, int> delta_index_of;
+            std::unordered_map<std::string, int> fungus_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -3661,6 +3734,18 @@ namespace terila::world::worldgen {
                     delta_feature.biomes.assign(biome_names_.size(), 0);
                     delta_index_of[id] = static_cast<int>(deltas_.size());
                     deltas_.push_back(std::move(delta_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:huge_fungus") {
+                    HugeFungusFeature fungus_feature;
+                    fungus_feature.name = id;
+                    if (!parse_huge_fungus_feature(config, fungus_feature) ||
+                        !parse_modifiers(data["placement"], fungus_feature.modifiers)) {
+                        continue;
+                    }
+                    fungus_feature.biomes.assign(biome_names_.size(), 0);
+                    fungus_index_of[id] = static_cast<int>(funguses_.size());
+                    funguses_.push_back(std::move(fungus_feature));
                     continue;
                 }
                 if (configured_type == "minecraft:freeze_top_layer") {
@@ -3972,6 +4057,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto fungus_index = fungus_index_of.find(entry.get<std::string>());
+                        if (fungus_index != fungus_index_of.end()) {
+                            HugeFungusFeature& feature =
+                                funguses_[static_cast<std::size_t>(fungus_index->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -4010,6 +4103,7 @@ namespace terila::world::worldgen {
             int crevasse = -1;
             int freeze = -1;
             int delta = -1;
+            int fungus = -1;
         };
 
         void build_order() {
@@ -4073,6 +4167,7 @@ namespace terila::world::worldgen {
                                 node.crevasse = find_crevasse(name);
                                 node.freeze = find_freeze(name);
                                 node.delta = find_delta(name);
+                            node.fungus = find_fungus(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -4166,7 +4261,7 @@ namespace terila::world::worldgen {
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
-                    entry.crevasse, entry.freeze, entry.delta });
+                    entry.crevasse, entry.freeze, entry.delta, entry.fungus });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -4253,6 +4348,7 @@ namespace terila::world::worldgen {
                             node.crevasse = find_crevasse(name);
                             node.freeze = find_freeze(name);
                             node.delta = find_delta(name);
+                            node.fungus = find_fungus(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -4278,7 +4374,7 @@ namespace terila::world::worldgen {
                         node.multiface, node.spring, node.blob, node.spread, node.room,
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
-                        node.crevasse, node.freeze, node.delta });
+                        node.crevasse, node.freeze, node.delta, node.fungus });
                 }
             }
         }
@@ -4475,6 +4571,15 @@ namespace terila::world::worldgen {
         int find_delta(const std::string& name) const {
             for (std::size_t index = 0; index < deltas_.size(); ++index) {
                 if (deltas_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_fungus(const std::string& name) const {
+            for (std::size_t index = 0; index < funguses_.size(); ++index) {
+                if (funguses_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -7154,6 +7259,180 @@ namespace terila::world::worldgen {
             return std::numeric_limits<int>::max();
         }
 
+        bool fungus_replaceable(const Pass& pass, const HugeFungusFeature& feature, int x,
+            int y, int z, bool check_predicate) const {
+            const std::int32_t state = current(pass, x, y, z);
+            if (state >= 0) {
+                const auto tag = tags_.find("minecraft:replaceable");
+                if (tag != tags_.end() && tag->second.find(state) != tag->second.end()) {
+                    return true;
+                }
+            }
+            return check_predicate && feature.replaceable.matches(pass, x, y, z);
+        }
+
+        void huge_fungus_weeping_vines(Pass& pass, const HugeFungusFeature& feature,
+            RandomSource& random, int x, int y, int z) const {
+            int py = y - 1;
+            if (!is_air_state(pass, current(pass, x, py, z))) {
+                return;
+            }
+            int goal = 1 + random.next_legacy_int(5);
+            if (random.next_legacy_int(7) == 0) {
+                goal *= 2;
+            }
+            for (int height = 0; height <= goal; ++height) {
+                if (is_air_state(pass, current(pass, x, py, z))) {
+                    if (height == goal ||
+                        !is_air_state(pass, current(pass, x, py - 1, z))) {
+                        const std::int32_t head =
+                            feature.weeping_head[random.next_legacy_int(3)];
+                        if (writable(pass, x, py, z)) {
+                            write(pass, x, py, z, head);
+                        }
+                        break;
+                    }
+                    if (writable(pass, x, py, z)) {
+                        write(pass, x, py, z, feature.weeping_plant);
+                    }
+                }
+                --py;
+            }
+        }
+
+        void huge_fungus_hat_block(Pass& pass, const HugeFungusFeature& feature,
+            RandomSource& random, int x, int y, int z, float decor_probability,
+            float hat_probability, float vines_probability) const {
+            if (random.next_legacy_float() < decor_probability) {
+                if (writable(pass, x, y, z)) {
+                    write(pass, x, y, z, feature.decor);
+                }
+            }
+            else if (random.next_legacy_float() < hat_probability) {
+                if (writable(pass, x, y, z)) {
+                    write(pass, x, y, z, feature.hat);
+                }
+                if (random.next_legacy_float() < vines_probability) {
+                    huge_fungus_weeping_vines(pass, feature, random, x, y, z);
+                }
+            }
+        }
+
+        void huge_fungus_hat_drop(Pass& pass, const HugeFungusFeature& feature,
+            RandomSource& random, int x, int y, int z, bool place_vines) const {
+            if (current(pass, x, y - 1, z) == feature.hat) {
+                if (writable(pass, x, y, z)) {
+                    write(pass, x, y, z, feature.hat);
+                }
+            }
+            else if (static_cast<double>(random.next_legacy_float()) < 0.15) {
+                if (writable(pass, x, y, z)) {
+                    write(pass, x, y, z, feature.hat);
+                }
+                if (place_vines && random.next_legacy_int(11) == 0) {
+                    huge_fungus_weeping_vines(pass, feature, random, x, y, z);
+                }
+            }
+        }
+
+        // A huge fungus: on a valid base block below the anchor it rolls the stem height, the
+        // rare doubled and thick rolls, grows the stem cells, then the layered hat with its
+        // decor, hat and hanging vine rolls.
+        void huge_fungus(Pass& pass, const HugeFungusFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const DecorationView& view = *pass.view;
+            if (current(pass, x, y - 1, z) != feature.valid_base) {
+                return;
+            }
+            int total_height = 4 + random.next_legacy_int(10);
+            if (random.next_legacy_int(12) == 0) {
+                total_height *= 2;
+            }
+            if (!feature.planted &&
+                y + total_height + 1 >= view.world_top - view.min_y) {
+                return;
+            }
+            const bool is_huge = !feature.planted && random.next_legacy_float() < 0.06f;
+            if (writable(pass, x, y, z)) {
+                write(pass, x, y, z, view.air);
+            }
+            const int stem_radius = is_huge ? 1 : 0;
+            for (int dx = -stem_radius; dx <= stem_radius; ++dx) {
+                for (int dz = -stem_radius; dz <= stem_radius; ++dz) {
+                    const bool corner = is_huge && std::abs(dx) == stem_radius &&
+                        std::abs(dz) == stem_radius;
+                    for (int dy = 0; dy < total_height; ++dy) {
+                        const int px = x + dx;
+                        const int py = y + dy;
+                        const int pz = z + dz;
+                        if (!fungus_replaceable(pass, feature, px, py, pz, true)) {
+                            continue;
+                        }
+                        if (feature.planted) {
+                            if (writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, feature.stem);
+                            }
+                        }
+                        else if (corner) {
+                            if (random.next_legacy_float() < 0.1f &&
+                                writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, feature.stem);
+                            }
+                        }
+                        else if (writable(pass, px, py, pz)) {
+                            write(pass, px, py, pz, feature.stem);
+                        }
+                    }
+                }
+            }
+            const bool place_vines = feature.place_vines;
+            const int hat_height = std::min(
+                random.next_legacy_int(1 + total_height / 3) + 5, total_height);
+            const int hat_start = total_height - hat_height;
+            for (int dy = hat_start; dy <= total_height; ++dy) {
+                int radius = dy < total_height - random.next_legacy_int(3) ? 2 : 1;
+                if (hat_height > 8 && dy < hat_start + 4) {
+                    radius = 3;
+                }
+                if (is_huge) {
+                    ++radius;
+                }
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    for (int dz = -radius; dz <= radius; ++dz) {
+                        const bool edge_x = dx == -radius || dx == radius;
+                        const bool edge_z = dz == -radius || dz == radius;
+                        const bool inside = !edge_x && !edge_z && dy != total_height;
+                        const bool corner = edge_x && edge_z;
+                        const bool hat_bottom = dy < hat_start + 3;
+                        const int px = x + dx;
+                        const int py = y + dy;
+                        const int pz = z + dz;
+                        if (!fungus_replaceable(pass, feature, px, py, pz, false)) {
+                            continue;
+                        }
+                        if (hat_bottom) {
+                            if (!inside) {
+                                huge_fungus_hat_drop(pass, feature, random, px, py, pz,
+                                    place_vines);
+                            }
+                        }
+                        else if (inside) {
+                            huge_fungus_hat_block(pass, feature, random, px, py, pz, 0.1f,
+                                0.2f, place_vines ? 0.1f : 0.0f);
+                        }
+                        else if (corner) {
+                            huge_fungus_hat_block(pass, feature, random, px, py, pz, 0.01f,
+                                0.7f, place_vines ? 0.083f : 0.0f);
+                        }
+                        else {
+                            huge_fungus_hat_block(pass, feature, random, px, py, pz, 5.0e-4f,
+                                0.98f, place_vines ? 0.07f : 0.0f);
+                        }
+                    }
+                }
+            }
+        }
+
         bool is_air_state(const Pass& pass, std::int32_t state) const {
             if (state == pass.view->air) {
                 return true;
@@ -8220,6 +8499,7 @@ namespace terila::world::worldgen {
         std::vector<CrevasseFeature> crevasses_;
         std::vector<FreezeFeature> freezes_;
         std::vector<DeltaFeature> deltas_;
+        std::vector<HugeFungusFeature> funguses_;
         std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::int32_t bedrock_ = -1;

@@ -2642,3 +2642,56 @@ TEST(OverworldFeatureTest, DeltaFillsClosedPocketsWithLavaAndMagmaRim) {
     }
     EXPECT_TRUE(at_ground);
 }
+
+TEST(NetherFeatureTest, HugeFungusGrowsStemHatAndWeepingVines) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:crimson_forest");
+    ASSERT_GE(biome, 0);
+    const std::int32_t nylium = require_state("minecraft:crimson_nylium");
+    const std::int32_t stem = require_state("minecraft:crimson_stem");
+    const std::int32_t wart = require_state("minecraft:nether_wart_block");
+    const std::int32_t shroomlight = require_state("minecraft:shroomlight");
+    const std::int32_t vine_plant = require_state("minecraft:weeping_vines_plant");
+    Scene scene(false, 10, biome, -1, nylium);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, vine_plant, cx, cz))
+        << "no chunk within 8 hung weeping vines";
+    EXPECT_GT(count_state(scene, stem), 0u);
+    EXPECT_GT(count_state(scene, wart), 0u);
+    EXPECT_GT(count_state(scene, shroomlight), 0u);
+    std::size_t vines = count_state(scene, vine_plant);
+    for (int age = 23; age <= 25; ++age) {
+        vines += count_state(scene,
+            require_state("minecraft:weeping_vines[age=" + std::to_string(age) + "]"));
+    }
+    EXPECT_GT(vines, 0u);
+    bool anchored = false;
+    for (int z = 0; z < 16 && !anchored; ++z) {
+        for (int x = 0; x < 16 && !anchored; ++x) {
+            if (scene.at(x, 11, z) == stem && scene.at(x, 10, z) == nylium) {
+                anchored = true;
+            }
+        }
+    }
+    EXPECT_TRUE(anchored);
+}
+
+TEST(NetherFeatureTest, WarpedFungusGrowsWithoutWeepingVines) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:warped_forest");
+    ASSERT_GE(biome, 0);
+    const std::int32_t nylium = require_state("minecraft:warped_nylium");
+    const std::int32_t stem = require_state("minecraft:warped_stem");
+    const std::int32_t wart = require_state("minecraft:warped_wart_block");
+    Scene scene(false, 10, biome, -1, nylium);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, stem, cx, cz))
+        << "no chunk within 8 grew a warped stem";
+    EXPECT_GT(count_state(scene, stem), 0u);
+    EXPECT_GT(count_state(scene, wart), 0u);
+    EXPECT_EQ(count_state(scene, require_state("minecraft:weeping_vines_plant")), 0u);
+}
