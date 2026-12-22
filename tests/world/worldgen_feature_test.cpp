@@ -2611,70 +2611,34 @@ TEST(OverworldFeatureTest, FreezeTopLayerPutsIceOnExposedWater) {
     EXPECT_TRUE(iced);
 }
 
-TEST(OverworldFeatureTest, BambooGrowsStalkWithLeafedTip) {
+TEST(OverworldFeatureTest, DeltaFillsClosedPocketsWithLavaAndMagmaRim) {
     REQUIRE_WORLDGEN_DATA();
     Decoration decoration = make_decoration(12345);
-    const int biome = decoration.decoration.biome_id("minecraft:bamboo_jungle");
+    const int biome = decoration.decoration.biome_id("minecraft:basalt_deltas");
     ASSERT_GE(biome, 0);
-    const std::int32_t grass = require_state("minecraft:grass_block[snowy=false]");
-    const std::int32_t podzol = require_state("minecraft:podzol[snowy=false]");
-    const std::int32_t trunk =
-        require_state("minecraft:bamboo[age=1,leaves=none,stage=0]");
-    const std::int32_t final_large =
-        require_state("minecraft:bamboo[age=1,leaves=large,stage=1]");
-    const std::int32_t top_large =
-        require_state("minecraft:bamboo[age=1,leaves=large,stage=0]");
-    const std::int32_t top_small =
-        require_state("minecraft:bamboo[age=1,leaves=small,stage=0]");
-    Scene scene(false, 10, biome, -1, grass);
-    int cx = 0;
-    int cz = 0;
-    ASSERT_TRUE(decorate_until(decoration, biome, scene, trunk, cx, cz));
-    EXPECT_GT(count_state(scene, trunk), 0u);
-    EXPECT_GT(count_state(scene, final_large), 0u);
-    EXPECT_GT(count_state(scene, top_small), 0u);
-    bool supported = true;
-    bool tip_height = true;
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t lava = require_state("minecraft:lava");
+    const std::int32_t magma = require_state("minecraft:magma_block");
+    Scene scene(false, 10, biome, -1, stone);
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
-            const std::int32_t below = scene.at(x, 10, z);
-            if (scene.at(x, 11, z) == trunk && below != grass && below != podzol) {
-                supported = false;
-            }
-            for (int y = 14; y < 30; ++y) {
-                if (scene.at(x, y, z) == final_large &&
-                    (scene.at(x, y - 1, z) != top_large ||
-                        scene.at(x, y - 2, z) != top_small ||
-                        scene.at(x, y - 3, z) != trunk)) {
-                    tip_height = false;
-                }
+            const bool hole = (z % 2 == 0) && (x % 2 == 0);
+            scene.blocks[scene.offset(x, 11, z)] = hole ? scene.air : stone;
+        }
+    }
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, lava, cx, cz));
+    EXPECT_GT(count_state(scene, lava), 0u);
+    EXPECT_GT(count_state(scene, magma), 0u);
+    bool at_ground = true;
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            const std::int32_t here = scene.at(x, 11, z);
+            if ((here == lava || here == magma) && scene.at(x, 12, z) != scene.air) {
+                at_ground = false;
             }
         }
     }
-    EXPECT_TRUE(supported);
-    EXPECT_TRUE(tip_height);
-}
-
-TEST(OverworldFeatureTest, BambooMakesPodzolAroundItsFoot) {
-    REQUIRE_WORLDGEN_DATA();
-    Decoration decoration = make_decoration(12345);
-    const int biome = decoration.decoration.biome_id("minecraft:bamboo_jungle");
-    ASSERT_GE(biome, 0);
-    const std::int32_t grass = require_state("minecraft:grass_block[snowy=false]");
-    const std::int32_t podzol = require_state("minecraft:podzol[snowy=false]");
-    Scene scene(false, 10, biome, -1, grass);
-    int cx = 0;
-    int cz = 0;
-    ASSERT_TRUE(decorate_until(decoration, biome, scene, podzol, cx, cz));
-    EXPECT_GT(count_state(scene, podzol), 0u);
-    EXPECT_GT(count_block(scene, "minecraft:bamboo"), 0u);
-    bool on_ground = true;
-    for (int z = 0; z < 16; ++z) {
-        for (int x = 0; x < 16; ++x) {
-            if (scene.at(x, 10, z) == podzol && scene.at(x, 11, z) == grass) {
-                on_ground = false;
-            }
-        }
-    }
-    EXPECT_TRUE(on_ground);
+    EXPECT_TRUE(at_ground);
 }

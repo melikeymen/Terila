@@ -720,14 +720,16 @@ Ordered roughly by risk-of-silent-divergence:
   tag stands in for a full top face with a full snow layer as the other support. When the
   block below accepts snow and carries the snowy property, it takes its `snowy=true` state.
 
-## 18. Bamboo
+## 18. Deltas and every-layer counts
 
-- `minecraft:bamboo` carries only its podzol chance. The anchor must be an air cell above a
-  block in the `supports_bamboo` tag. The feature rolls the stalk height from a draw of 5
-  to 16 and then rolls the podzol chance.
-- On a podzol roll, a disc of radius 1 to 4 turns the top non-air block of each column into
-  podzol when it is in the `beneath_bamboo_podzol_replaceable` tag. The top comes from the
-  column's current blocks, so earlier placements count.
-- The stalk writes the trunk state upward while the cells stay air, up to its rolled
-  height. A stalk of at least three blocks gets the final large state at the first cell
-  past its height and the large and small top states one and two cells below it.
+- `minecraft:count_on_every_layer` draws a start column from the chunk square, reads the
+  motion blocking height of that column and walks down to the selected ground layer: an
+  empty cell directly above a non-empty cell that is not bedrock, where air, water and
+  lava count as empty. It repeats down the column while any layer yields a position. The
+  count is sampled on every loop test, the way the game writes the loop.
+- `minecraft:delta_feature` rolls the rim flag with one double draw, then the two rim
+  offsets and the two radii. It walks the radius box in Manhattan depth order and in
+  ascending x, visiting the positive z side and its mirror. A cell passes when it is not
+  the contents block or one of the never-replaced blocks, the cell above is air and the
+  other five neighbours are not air. A passing cell takes the rim block, and the cell
+  shifted by the rim offsets takes the contents block when it passes the same test.

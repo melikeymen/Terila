@@ -100,13 +100,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
-- `minecraft:bamboo` grows in the data-driven decoration pass from the placed feature
-  data of the jungle biomes. On an empty cell above a block in the bamboo support tag the
-  feature rolls the stalk height, optionally turns the surface block of a small disc
-  around its foot into podzol, grows the trunk while the cells above stay empty and
-  writes the leafed tip pair when the stalk is at least three blocks tall. The feature
-  keeps its slot in the decoration order, so the seed streams of the other features stay
-  the same. New tests cover the stalk, its leafed tip and the podzol disc.
+- `minecraft:delta_feature` and the `minecraft:count_on_every_layer` placement modifier
+  work in the data-driven decoration pass. The modifier rolls a count per ground layer
+  under the start height and repeats down the column while a layer yields a position.
+  The delta feature walks its box in Manhattan depth order, keeps a cell only when its
+  ceiling is air and its other five faces are not air, places the rim block there and the
+  contents block at the shifted rim offset. The basalt deltas biome now grows its lava
+  deltas with magma rims. New tests cover the multi-layer count and the delta pocket.
 - `minecraft:freeze_top_layer` runs in the data-driven decoration pass and again after
   the chunk's trees and plants are placed, where the game runs it. Each column reads its
   motion blocking height, freezes exposed water below the surface into ice and leaves a
