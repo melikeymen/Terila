@@ -151,7 +151,7 @@ namespace terila::world::advancements {
         if (found == criteria.end()) {
             return false;
         }
-        return found->second.erase(criterion) != 0;
+        return found->second.erase(std::string(criterion)) != 0;
     }
 
     CriterionTimes Progress::of(std::string_view advancement) const {

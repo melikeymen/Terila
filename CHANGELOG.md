@@ -7,6 +7,9 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Revoking an advancement criterion converts the criterion name to a string before it
+  erases it from the map. The C++ standard library on Linux has no string_view overload
+  for map erase, so the CI build failed while MSVC accepted it.
 - The other dimensions' features keep every slot in the decoration order, parsed or not,
   so a new feature body no longer moves the seed position of an older one. The pinned
   nether ore counts follow the full order: magma 383, gravel 237, blackstone 218, gold 87
