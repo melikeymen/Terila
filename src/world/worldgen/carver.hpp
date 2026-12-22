@@ -697,7 +697,7 @@ namespace terila::world::worldgen {
         const ConfiguredCarver& at(int index) const { return configured_[static_cast<std::size_t>(index)]; }
 
         const std::vector<int>& list_for_biome(std::string_view biome) const {
-            const auto found = per_biome_.find(std::string(biome));
+            const auto found = per_biome_.find(biome);
             if (found == per_biome_.end() || found->second.empty()) {
                 return default_list_;
             }
@@ -723,7 +723,16 @@ namespace terila::world::worldgen {
 
     private:
         std::vector<ConfiguredCarver> configured_;
-        std::unordered_map<std::string, std::vector<int>> per_biome_;
+        // list_for_biome is asked once per biome cell of a section, so the map hashes the
+        // name view instead of building a temporary std::string for every cell.
+        struct BiomeListHash {
+            using is_transparent = void;
+            std::size_t operator()(std::string_view name) const noexcept {
+                return std::hash<std::string_view>{}(name);
+            }
+        };
+        std::unordered_map<std::string, std::vector<int>, BiomeListHash,
+            std::equal_to<>> per_biome_;
         std::vector<int> default_list_;
     };
 
