@@ -82,7 +82,7 @@ namespace terila::world::worldgen {
                 }
                 bool matches = true;
                 for (const auto& [key, value] : wanted) {
-                    const auto property = variant.properties.find(std::string(key));
+                    const auto property = variant.properties.find(key);
                     if (property == variant.properties.end() || property->second != value) {
                         matches = false;
                         break;

@@ -34,10 +34,23 @@ namespace terila::data {
         int monster_spawn_block_light_limit = 0;
     };
 
+    // Transparent hash and equality so lookups take a string_view without a temporary
+    // std::string allocation. The nested marker is what the standard library checks
+    // before it enables a heterogeneous find.
+    struct BlockStateHash {
+        using is_transparent = void;
+
+        std::size_t operator()(std::string_view text) const noexcept {
+            return std::hash<std::string_view>{}(text);
+        }
+    };
+
     // One variant of a block, as listed by blocks/state_ids.json.
     struct BlockStateInfo {
         std::int32_t id = -1;
-        std::unordered_map<std::string, std::string> properties;
+        using BlockStateProperties = std::unordered_map<std::string, std::string,
+            BlockStateHash, std::equal_to<>>;
+        BlockStateProperties properties;
     };
 
     // What a block does when it is dug at, as far as breaking is concerned.
@@ -58,20 +71,12 @@ namespace terila::data {
         std::vector<std::uint8_t> advancement_payload;
         std::vector<std::uint8_t> command_tree_payload;
 
-        // Transparent hash and equality so lookups take a string_view without a temporary
-        // std::string allocation. The nested marker is what the standard library checks
-        // before it enables a heterogeneous find.
-        struct BlockStateHash {
-            using is_transparent = void;
-
-            std::size_t operator()(std::string_view text) const noexcept {
-                return std::hash<std::string_view>{}(text);
-            }
-        };
         using BlockStateIds = std::unordered_map<std::string, std::int32_t,
             BlockStateHash, std::equal_to<>>;
         BlockStateIds block_state_ids;
-        std::unordered_map<std::string, std::vector<BlockStateInfo>> block_states;
+        using BlockStates = std::unordered_map<std::string,
+            std::vector<BlockStateInfo>, BlockStateHash, std::equal_to<>>;
+        BlockStates block_states;
         // Per state: light emission, light dampening and the collision answer.
         std::unordered_map<std::int32_t, BlockLightInfo> block_light;
         // Keyed by state id because a dig names the block it hits, not the block kind.

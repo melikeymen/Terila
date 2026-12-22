@@ -708,7 +708,7 @@ int main() {
     // separate block from the torch that placed it.
     const auto map_block_to_item = [&](std::string_view block_name,
         std::string_view item_name) {
-        const auto block = data.block_states.find(std::string(block_name));
+        const auto block = data.block_states.find(block_name);
         const auto item = data.item_ids.find(item_name);
         if (block == data.block_states.end() || item == data.item_ids.end()) {
             return;
@@ -839,7 +839,7 @@ int main() {
     {
         const auto load_levels = [&data](std::string_view name,
             terila::world::FluidFlow::Fluid& out) {
-            const auto block = data.block_states.find(std::string(name));
+            const auto block = data.block_states.find(name);
             if (block == data.block_states.end()) {
                 return false;
             }
@@ -931,7 +931,7 @@ int main() {
         };
         std::unordered_map<std::string, std::vector<terila::world::RedstoneVariant>> named;
         const auto collect = [&](std::string_view name) {
-            const auto it = data.block_states.find(std::string(name));
+            const auto it = data.block_states.find(name);
             if (it == data.block_states.end()) {
                 return;
             }
@@ -1083,7 +1083,7 @@ int main() {
                  "minecraft:command_block", "minecraft:chain_command_block",
                  "minecraft:repeating_command_block", "minecraft:jigsaw",
                  "minecraft:structure_block", "minecraft:moving_piston" }) {
-            const auto block = data.block_states.find(std::string(name));
+            const auto block = data.block_states.find(name);
             if (block == data.block_states.end()) {
                 continue;
             }
