@@ -23,7 +23,9 @@ namespace terila::nbt {
 
     struct NbtValue;
     using NbtList = std::vector<NbtValue>;
-    using NbtCompound = std::map<std::string, NbtValue>;
+    // The transparent comparator lets find() take a string_view, so tag lookups do not
+    // build a temporary std::string for every member name.
+    using NbtCompound = std::map<std::string, NbtValue, std::less<>>;
     using NbtBytes = std::vector<std::uint8_t>;
     using NbtInts = std::vector<std::int32_t>;
     using NbtLongs = std::vector<std::int64_t>;
@@ -122,12 +124,12 @@ namespace terila::nbt {
         // A map holds children under their name; the helpers below keep the call sites from
         // spelling out the variant every time.
         inline const NbtValue* map_get(const NbtCompound& map, std::string_view name) {
-            const auto it = map.find(std::string(name));
+            const auto it = map.find(name);
             return it == map.end() ? nullptr : &it->second;
         }
 
         inline NbtValue* map_get(NbtCompound& map, std::string_view name) {
-            const auto it = map.find(std::string(name));
+            const auto it = map.find(name);
             return it == map.end() ? nullptr : &it->second;
         }
 

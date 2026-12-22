@@ -72,7 +72,7 @@ namespace terila::world::players {
     namespace detail {
 
         inline const nbt::NbtValue* member(const nbt::NbtCompound& map, std::string_view name) {
-            const auto found = map.find(std::string(name));
+            const auto found = map.find(name);
             return found == map.end() ? nullptr : &found->second;
         }
 
