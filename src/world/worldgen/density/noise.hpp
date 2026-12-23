@@ -357,7 +357,10 @@ namespace terila::world::worldgen {
             perms_.fill(0);
         }
 
-        void init(RandomSource& random) {
+        // Any stream with the same two draws works: the xoroshiro source the density fields
+        // use and the legacy LCG the inline feature noises are seeded through.
+        template <typename RNG>
+        void init(RNG& random) {
             offset_x_ = random.next_double() * 256.0;
             offset_y_ = random.next_double() * 256.0;
             offset_z_ = random.next_double() * 256.0;

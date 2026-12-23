@@ -290,6 +290,7 @@ namespace terila::world::worldgen {
         bool load(std::uint64_t seed, const terrain::IdResolver& block,
             const std::function<std::int32_t(std::string_view)>& state = {}) {
             seed_ = seed;
+            geode_noise_.init(seed);
             block_ = block;
             state_ = state;
             configured_doc_ = read_json("worldgen/features.json");
@@ -440,7 +441,8 @@ namespace terila::world::worldgen {
                         entry.lake < 0 && entry.forest < 0 && entry.ice < 0 &&
                         entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
                         entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
-                        entry.freeze < 0 && entry.delta < 0 && entry.fungus < 0) {
+                        entry.freeze < 0 && entry.delta < 0 && entry.fungus < 0 &&
+                        entry.geode < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -625,6 +627,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 huge_fungus(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.geode >= 0) {
+                        const GeodeFeature& feature =
+                            geodes_[static_cast<std::size_t>(entry.geode)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                geode(pass, feature, random, x, y, z);
                             });
                     }
                     else if (entry.freeze >= 0) {
@@ -1342,6 +1352,44 @@ namespace terila::world::worldgen {
             bool frozen = false;
         };
 
+        // One amethyst bud orientation: six facings, each dry or waterlogged.
+        struct GeodeBud {
+            std::int32_t states[6][2] = {};
+        };
+
+        // An amethyst geode: a hollow shell of smooth basalt, calcite and amethyst around a
+        // noise shaped cluster of points, with an optional crack and crystal buds inside.
+        struct GeodeFeature {
+            std::string name;
+            std::int32_t filling = -1;
+            std::int32_t inner = -1;
+            std::int32_t alternate_inner = -1;
+            std::int32_t middle = -1;
+            std::int32_t outer = -1;
+            std::vector<GeodeBud> buds;
+            std::unordered_set<std::int32_t> cannot_replace;
+            std::unordered_set<std::int32_t> invalid_blocks;
+            double filling_layer = 1.7;
+            double inner_layer = 2.2;
+            double middle_layer = 3.2;
+            double outer_layer = 4.2;
+            double generate_crack_chance = 1.0;
+            double base_crack_size = 2.0;
+            int crack_point_offset = 2;
+            double potential_placements_chance = 0.35;
+            double alternate_layer0_chance = 0.0;
+            bool placements_require_alternate = true;
+            Modifier::IntProvider outer_wall_distance;
+            Modifier::IntProvider distribution_points;
+            Modifier::IntProvider point_offset;
+            int min_gen_offset = -16;
+            int max_gen_offset = 16;
+            double noise_multiplier = 0.05;
+            int invalid_blocks_threshold = 0;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // A placed feature in the game's order: its name for the log, and the body it grows
         // when this checkout grows one.
         struct Entry {
@@ -1370,6 +1418,7 @@ namespace terila::world::worldgen {
             int freeze = -1;
             int delta = -1;
             int fungus = -1;
+            int geode = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -3425,6 +3474,124 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        // An amethyst geode: the layer states, the bud placements, the cannot-replace and
+        // invalid block sets, the layer distances, the crack settings and the generation
+        // offsets, with the defaults the game reads for every missing key.
+        bool parse_geode_feature(const Json& config, GeodeFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:geode") {
+                return false;
+            }
+            const Json& blocks = config.contains("blocks") ? config["blocks"] : Json();
+            if (!blocks.is_object()) {
+                return false;
+            }
+            const auto provider = [&](const char* key, std::int32_t& out) -> bool {
+                StateSpec spec;
+                if (!parse_state_spec(blocks.value(key, Json()), spec)) {
+                    return false;
+                }
+                out = resolve_state(spec.block, spec.properties);
+                return out >= 0;
+            };
+            if (!provider("filling_provider", feature.filling) ||
+                !provider("inner_layer_provider", feature.inner) ||
+                !provider("alternate_inner_layer_provider", feature.alternate_inner) ||
+                !provider("middle_layer_provider", feature.middle) ||
+                !provider("outer_layer_provider", feature.outer)) {
+                return false;
+            }
+            if (!blocks.contains("inner_placements") || !blocks["inner_placements"].is_array()) {
+                return false;
+            }
+            static constexpr const char* kFacings[6] = {
+                "down", "up", "north", "south", "west", "east" };
+            for (const auto& entry : blocks["inner_placements"]) {
+                StateSpec spec;
+                if (!parse_state_spec(entry, spec)) {
+                    return false;
+                }
+                GeodeBud bud;
+                for (int face = 0; face < 6; ++face) {
+                    for (int waterlogged = 0; waterlogged < 2; ++waterlogged) {
+                        const std::int32_t state = resolve_state(spec.block,
+                            { { "facing", kFacings[face] },
+                                { "waterlogged", waterlogged != 0 ? "true" : "false" } });
+                        if (state < 0) {
+                            return false;
+                        }
+                        bud.states[face][waterlogged] = state;
+                    }
+                }
+                feature.buds.push_back(bud);
+            }
+            if (feature.buds.empty() ||
+                !parse_replaceable(blocks.value("cannot_replace", Json()),
+                    feature.cannot_replace, false) ||
+                !parse_replaceable(blocks.value("invalid_blocks", Json()),
+                    feature.invalid_blocks, false)) {
+                return false;
+            }
+            const Json& layers = config.contains("layers") ? config["layers"] : Json();
+            if (layers.is_object()) {
+                feature.filling_layer = layers.value("filling", 1.7);
+                feature.inner_layer = layers.value("inner_layer", 2.2);
+                feature.middle_layer = layers.value("middle_layer", 3.2);
+                feature.outer_layer = layers.value("outer_layer", 4.2);
+            }
+            if (feature.filling_layer < 0.01 || feature.filling_layer > 50.0 ||
+                feature.inner_layer < 0.01 || feature.inner_layer > 50.0 ||
+                feature.middle_layer < 0.01 || feature.middle_layer > 50.0 ||
+                feature.outer_layer < 0.01 || feature.outer_layer > 50.0) {
+                return false;
+            }
+            const Json& crack = config.contains("crack") ? config["crack"] : Json();
+            if (crack.is_object()) {
+                feature.generate_crack_chance = crack.value("generate_crack_chance", 1.0);
+                feature.base_crack_size = crack.value("base_crack_size", 2.0);
+                feature.crack_point_offset = crack.value("crack_point_offset", 2);
+            }
+            if (feature.generate_crack_chance < 0.0 || feature.generate_crack_chance > 1.0 ||
+                feature.base_crack_size < 0.0 || feature.base_crack_size > 5.0 ||
+                feature.crack_point_offset < 0 || feature.crack_point_offset > 10) {
+                return false;
+            }
+            feature.potential_placements_chance =
+                config.value("use_potential_placements_chance", 0.35);
+            feature.alternate_layer0_chance =
+                config.value("use_alternate_layer0_chance", 0.0);
+            feature.placements_require_alternate =
+                config.value("placements_require_layer0_alternate", true);
+            feature.noise_multiplier = config.value("noise_multiplier", 0.05);
+            feature.min_gen_offset = config.value("min_gen_offset", -16);
+            feature.max_gen_offset = config.value("max_gen_offset", 16);
+            if (!config.contains("invalid_blocks_threshold")) {
+                return false;
+            }
+            feature.invalid_blocks_threshold = config.value("invalid_blocks_threshold", 0);
+            if (feature.potential_placements_chance < 0.0 ||
+                feature.potential_placements_chance > 1.0 ||
+                feature.alternate_layer0_chance < 0.0 ||
+                feature.alternate_layer0_chance > 1.0 ||
+                feature.noise_multiplier < 0.0 || feature.noise_multiplier > 1.0 ||
+                feature.crack_point_offset < 0) {
+                return false;
+            }
+            const auto range = [&](const char* key, Modifier::IntProvider& out,
+                int low, int high) -> bool {
+                if (!config.contains(key)) {
+                    out = Modifier::IntProvider{};
+                    out.kind = Modifier::IntProvider::Kind::Uniform;
+                    out.min = low;
+                    out.max = high;
+                    return true;
+                }
+                return parse_int_provider(config[key], out) && out.min >= 1 && out.max <= 20;
+            };
+            return range("outer_wall_distance", feature.outer_wall_distance, 4, 5) &&
+                range("distribution_points", feature.distribution_points, 3, 4) &&
+                range("point_offset", feature.point_offset, 1, 2);
+        }
+
         bool parse_freeze_feature(FreezeFeature& feature) const {
             const auto block = [&](const char* name) -> std::int32_t {
                 const auto state = block_(name);
@@ -3476,6 +3643,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> freeze_index_of;
             std::unordered_map<std::string, int> delta_index_of;
             std::unordered_map<std::string, int> fungus_index_of;
+            std::unordered_map<std::string, int> geode_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -3746,6 +3914,18 @@ namespace terila::world::worldgen {
                     fungus_feature.biomes.assign(biome_names_.size(), 0);
                     fungus_index_of[id] = static_cast<int>(funguses_.size());
                     funguses_.push_back(std::move(fungus_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:geode") {
+                    GeodeFeature geode_feature;
+                    geode_feature.name = id;
+                    if (!parse_geode_feature(config, geode_feature) ||
+                        !parse_modifiers(data["placement"], geode_feature.modifiers)) {
+                        continue;
+                    }
+                    geode_feature.biomes.assign(biome_names_.size(), 0);
+                    geode_index_of[id] = static_cast<int>(geodes_.size());
+                    geodes_.push_back(std::move(geode_feature));
                     continue;
                 }
                 if (configured_type == "minecraft:freeze_top_layer") {
@@ -4065,6 +4245,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto geode_index = geode_index_of.find(entry.get<std::string>());
+                        if (geode_index != geode_index_of.end()) {
+                            GeodeFeature& feature =
+                                geodes_[static_cast<std::size_t>(geode_index->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -4104,6 +4292,7 @@ namespace terila::world::worldgen {
             int freeze = -1;
             int delta = -1;
             int fungus = -1;
+            int geode = -1;
         };
 
         void build_order() {
@@ -4168,6 +4357,7 @@ namespace terila::world::worldgen {
                                 node.freeze = find_freeze(name);
                                 node.delta = find_delta(name);
                             node.fungus = find_fungus(name);
+                            node.geode = find_geode(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -4261,7 +4451,8 @@ namespace terila::world::worldgen {
                     entry.multiface, entry.spring, entry.blob, entry.spread, entry.room,
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
-                    entry.crevasse, entry.freeze, entry.delta, entry.fungus });
+                    entry.crevasse, entry.freeze, entry.delta, entry.fungus,
+                    entry.geode });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -4349,6 +4540,7 @@ namespace terila::world::worldgen {
                             node.freeze = find_freeze(name);
                             node.delta = find_delta(name);
                             node.fungus = find_fungus(name);
+                            node.geode = find_geode(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -4374,7 +4566,7 @@ namespace terila::world::worldgen {
                         node.multiface, node.spring, node.blob, node.spread, node.room,
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
-                        node.crevasse, node.freeze, node.delta, node.fungus });
+                        node.crevasse, node.freeze, node.delta, node.fungus, node.geode });
                 }
             }
         }
@@ -4580,6 +4772,15 @@ namespace terila::world::worldgen {
         int find_fungus(const std::string& name) const {
             for (std::size_t index = 0; index < funguses_.size(); ++index) {
                 if (funguses_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_geode(const std::string& name) const {
+            for (std::size_t index = 0; index < geodes_.size(); ++index) {
+                if (geodes_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -7433,6 +7634,240 @@ namespace terila::world::worldgen {
             }
         }
 
+        // The geode shell noise: NormalNoise.create(legacy(world_seed), -4, 1.0) — two
+        // Perlin octaves named "octave_-4" off the legacy positional path, the second
+        // sampled slightly faster, at the parity normalization gain.
+        struct GeodeNoise {
+            Perlin first_;
+            Perlin second_;
+
+            // nextLong on the legacy source sign-extends both halves before combining
+            // them, so a negative upper draw borrows into the low word.
+            static std::uint64_t legacy_next_long(detail::LegacyLcg& random) {
+                const std::int64_t upper =
+                    static_cast<std::int32_t>(random.next(32));
+                const std::int64_t lower =
+                    static_cast<std::int32_t>(random.next(32));
+                return static_cast<std::uint64_t>((upper << 32) + lower);
+            }
+
+            static void init_octave(Perlin& noise, std::uint64_t factory_seed) {
+                // The legacy FromHashOf: the java string hash of the octave name xored into
+                // the factory seed, widened into a LegacyLcg. The name is plain ASCII, so
+                // the surrogate pair branch never applies.
+                std::int32_t hash = 0;
+                for (const char c : std::string_view("octave_-4")) {
+                    hash = hash * 31 + static_cast<std::int32_t>(c);
+                }
+                detail::LegacyLcg octave(
+                    static_cast<std::int64_t>(static_cast<std::int32_t>(hash)) ^
+                        static_cast<std::int64_t>(factory_seed));
+                noise.init(octave);
+            }
+
+            void init(std::uint64_t world_seed) {
+                // ForkPositional on the legacy source hands out one nextLong per factory.
+                detail::LegacyLcg random(static_cast<std::int64_t>(world_seed));
+                const std::uint64_t first_factory = legacy_next_long(random);
+                const std::uint64_t second_factory = legacy_next_long(random);
+                init_octave(first_, first_factory);
+                init_octave(second_, second_factory);
+            }
+
+            float get(double x, double y, double z) const {
+                static constexpr double kFrequency = 0.0625;
+                static constexpr double kSecondScale = 1.0181268882175227;
+                const float amplitude = static_cast<float>(
+                    0.5 * 0.3333333333333333 / 0.2);
+                return amplitude * first_.get(x * kFrequency, y * kFrequency,
+                    z * kFrequency) +
+                    amplitude * second_.get(x * kFrequency * kSecondScale,
+                        y * kFrequency * kSecondScale, z * kFrequency * kSecondScale);
+            }
+        };
+
+        static double geode_distance(int x, int y, int z, int px, int py, int pz) {
+            const double dx = static_cast<double>(x - px);
+            const double dy = static_cast<double>(y - py);
+            const double dz = static_cast<double>(z - pz);
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        static double geode_inv_sqrt(double value) { return 1.0 / std::sqrt(value); }
+
+        // Writes one geode cell when the block there is not in the cannot-replace set. The
+        // write zone of the origin still bounds it.
+        void geode_set(Pass& pass, const GeodeFeature& feature, int x, int y, int z,
+            std::int32_t state) const {
+            if (!writable(pass, x, y, z)) {
+                return;
+            }
+            const std::int32_t here = current(pass, x, y, z);
+            if (feature.cannot_replace.find(here) != feature.cannot_replace.end()) {
+                return;
+            }
+            write(pass, x, y, z, state);
+        }
+
+        // An amethyst geode: rolls the point count, the crack size and the crack flag, picks
+        // the cluster points on the positive octant of the anchor, then walks the cube
+        // around the anchor in z, y, x order and layers the shell by its summed inverse
+        // distance field. The inner layer may become budding amethyst and collect crystal
+        // buds, which take the first of the six neighbours that can hold one.
+        void geode(Pass& pass, const GeodeFeature& feature, RandomSource& random, int x, int y,
+            int z) const {
+            const DecorationView& view = *pass.view;
+            // Vanilla refuses the geode when a water source already stands
+            // max_gen_offset/3 above the anchor; the check precedes every draw.
+            if (current(pass, x, y + feature.max_gen_offset / 3, z) == view.water) {
+                return;
+            }
+            struct GeodePoint {
+                int x = 0;
+                int y = 0;
+                int z = 0;
+                int offset = 0;
+            };
+            const int num_points = feature.distribution_points.sample(random);
+            const double crack_adjust = static_cast<double>(num_points) /
+                static_cast<double>(feature.outer_wall_distance.max);
+            const double inner_air = 1.0 / std::sqrt(feature.filling_layer);
+            const double innermost_block = 1.0 /
+                std::sqrt(feature.inner_layer + crack_adjust);
+            const double inner_crust = 1.0 /
+                std::sqrt(feature.middle_layer + crack_adjust);
+            const double outer_crust = 1.0 /
+                std::sqrt(feature.outer_layer + crack_adjust);
+            const double crack_size = 1.0 / std::sqrt(feature.base_crack_size +
+                random.next_legacy_double() / 2.0 +
+                (num_points > 3 ? crack_adjust : 0.0));
+            const bool generate_crack =
+                static_cast<double>(random.next_legacy_float()) <
+                feature.generate_crack_chance;
+            std::vector<GeodePoint> points;
+            points.reserve(8);
+            int invalid_points = 0;
+            for (int i = 0; i < num_points; ++i) {
+                const int offset_x = feature.outer_wall_distance.sample(random);
+                const int offset_y = feature.outer_wall_distance.sample(random);
+                const int offset_z = feature.outer_wall_distance.sample(random);
+                const int px = x + offset_x;
+                const int py = y + offset_y;
+                const int pz = z + offset_z;
+                const std::int32_t state = current(pass, px, py, pz);
+                if (is_air_state(pass, state) ||
+                    feature.invalid_blocks.find(state) != feature.invalid_blocks.end()) {
+                    if (++invalid_points > feature.invalid_blocks_threshold) {
+                        return;
+                    }
+                }
+                points.push_back({ px, py, pz, feature.point_offset.sample(random) });
+            }
+            std::vector<GeodePoint> crack_points;
+            if (generate_crack) {
+                const int index = random.next_legacy_int(4);
+                const int crack_offset = num_points * 2 + 1;
+                if (index == 0) {
+                    crack_points.push_back({ x + crack_offset, y + 7, z, 0 });
+                    crack_points.push_back({ x + crack_offset, y + 5, z, 0 });
+                    crack_points.push_back({ x + crack_offset, y + 1, z, 0 });
+                }
+                else if (index == 1) {
+                    crack_points.push_back({ x, y + 7, z + crack_offset, 0 });
+                    crack_points.push_back({ x, y + 5, z + crack_offset, 0 });
+                    crack_points.push_back({ x, y + 1, z + crack_offset, 0 });
+                }
+                else if (index == 2) {
+                    crack_points.push_back({ x + crack_offset, y + 7, z + crack_offset, 0 });
+                    crack_points.push_back({ x + crack_offset, y + 5, z + crack_offset, 0 });
+                    crack_points.push_back({ x + crack_offset, y + 1, z + crack_offset, 0 });
+                }
+                else {
+                    crack_points.push_back({ x, y + 7, z, 0 });
+                    crack_points.push_back({ x, y + 5, z, 0 });
+                    crack_points.push_back({ x, y + 1, z, 0 });
+                }
+            }
+            std::vector<GeodePoint> potential;
+            const int min_x = x + feature.min_gen_offset;
+            const int max_x = x + feature.max_gen_offset;
+            const int min_y = y + feature.min_gen_offset;
+            const int max_y = y + feature.max_gen_offset;
+            const int min_z = z + feature.min_gen_offset;
+            const int max_z = z + feature.max_gen_offset;
+            for (int pz = min_z; pz <= max_z; ++pz) {
+                for (int py = min_y; py <= max_y; ++py) {
+                    for (int px = min_x; px <= max_x; ++px) {
+                        const double noise_offset = static_cast<double>(
+                            geode_noise_.get(static_cast<double>(px), static_cast<double>(py),
+                                static_cast<double>(pz))) * feature.noise_multiplier;
+                        double shell = 0.0;
+                        for (const auto& point : points) {
+                            shell += geode_inv_sqrt(
+                                geode_distance(px, py, pz, point.x, point.y, point.z) +
+                                static_cast<double>(point.offset)) + noise_offset;
+                        }
+                        if (shell < outer_crust) {
+                            continue;
+                        }
+                        if (shell >= inner_air) {
+                            geode_set(pass, feature, px, py, pz, feature.filling);
+                        }
+                        else {
+                            double crack = 0.0;
+                            for (const auto& point : crack_points) {
+                                crack += geode_inv_sqrt(
+                                    geode_distance(px, py, pz, point.x, point.y, point.z) +
+                                    static_cast<double>(feature.crack_point_offset)) +
+                                    noise_offset;
+                            }
+                            if (generate_crack && crack >= crack_size) {
+                                geode_set(pass, feature, px, py, pz, view.air);
+                            }
+                            else if (shell >= innermost_block) {
+                                const bool alternate =
+                                    static_cast<double>(random.next_legacy_float()) <
+                                    feature.alternate_layer0_chance;
+                                geode_set(pass, feature, px, py, pz,
+                                    alternate ? feature.alternate_inner : feature.inner);
+                                if ((!feature.placements_require_alternate || alternate) &&
+                                    static_cast<double>(random.next_legacy_float()) <
+                                        feature.potential_placements_chance) {
+                                    potential.push_back({ px, py, pz, 0 });
+                                }
+                            }
+                            else if (shell >= inner_crust) {
+                                geode_set(pass, feature, px, py, pz, feature.middle);
+                            }
+                            else if (shell >= outer_crust) {
+                                geode_set(pass, feature, px, py, pz, feature.outer);
+                            }
+                        }
+                    }
+                }
+            }
+            static constexpr int kDirections[6][3] = {
+                { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 },
+                { 0, 0, 1 }, { -1, 0, 0 }, { 1, 0, 0 } };
+            for (const auto& crystal : potential) {
+                const int choice = random.next_legacy_int(
+                    static_cast<int>(feature.buds.size()));
+                const GeodeBud& bud = feature.buds[static_cast<std::size_t>(choice)];
+                for (int face = 0; face < 6; ++face) {
+                    const int px = crystal.x + kDirections[face][0];
+                    const int py = crystal.y + kDirections[face][1];
+                    const int pz = crystal.z + kDirections[face][2];
+                    const std::int32_t place_state = current(pass, px, py, pz);
+                    const bool waterlogged = place_state == view.water;
+                    if (is_air_state(pass, place_state) || place_state == view.water) {
+                        geode_set(pass, feature, px, py, pz,
+                            bud.states[face][waterlogged ? 1 : 0]);
+                        break;
+                    }
+                }
+            }
+        }
+
         bool is_air_state(const Pass& pass, std::int32_t state) const {
             if (state == pass.view->air) {
                 return true;
@@ -8500,6 +8935,8 @@ namespace terila::world::worldgen {
         std::vector<FreezeFeature> freezes_;
         std::vector<DeltaFeature> deltas_;
         std::vector<HugeFungusFeature> funguses_;
+        std::vector<GeodeFeature> geodes_;
+        GeodeNoise geode_noise_;
         std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;
         std::int32_t bedrock_ = -1;

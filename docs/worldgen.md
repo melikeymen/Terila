@@ -752,3 +752,27 @@ Ordered roughly by risk-of-silent-divergence:
   on a fifteen percent roll. When the hat state is the nether wart block, the vines hang
   as plant segments with an age 23 to 25 head, at a goal height of one to five that
   doubles one roll in seven.
+
+## 20. Geodes
+
+- `minecraft:geode` reads its layer block states, its inner placement list, the
+  cannot-replace and invalid block sets, the four layer distances, the crack settings,
+  the two probability rolls and the generation offsets with the game's defaults.
+- The feature rolls the cluster point count, the crack size adjustment, the crack flag
+  and the crack size. It picks that many points at positive offsets from the anchor, each
+  with its own point offset, and stops when more points than the threshold land in air or
+  an invalid block. The crack points come from one of four edges of the box around the
+  anchor.
+- The generation cube runs from the anchor plus the minimum offset to the anchor plus the
+  maximum offset, in x, y, z order. Every cell sums the inverse square root of the squared
+  distance to each cluster point plus its offset, with the geode noise offset added once
+  per point. A cell outside the outer crust is left alone. A cell inside the filling
+  radius takes the filling block. The remaining cells take the air crack, the inner or
+  alternate inner layer, the middle layer or the outer layer by their distance bands. An
+  inner layer cell rolls the alternate provider, and a qualifying cell rolls for a crystal
+  placement when the data allows it.
+- Crystal placements pick one inner placement state, then try the six faces in the game's
+  direction order and write the bud state with that facing and the waterlogged flag taken
+  from the fluid source of the neighbour, into the first neighbour that is air or source
+  water. The shell noise is the parity noise at octave minus four with amplitude one,
+  seeded from the level seed through the positional factory.
