@@ -285,6 +285,35 @@ namespace {
         return count;
     }
 
+    // A scene that should stay untouched apart from the amethyst geode now that the
+    // overworld biomes grow one: every changed cell has to be a geode block or air.
+    bool changed_only_by_geode(const Scene& scene, const std::vector<std::int32_t>& before) {
+        static const std::unordered_set<std::int32_t> allowed = [] {
+            std::unordered_set<std::int32_t> out;
+            out.insert(block_id("minecraft:air").value_or(0));
+            for (const char* block : { "minecraft:smooth_basalt", "minecraft:calcite",
+                     "minecraft:amethyst_block", "minecraft:budding_amethyst",
+                     "minecraft:small_amethyst_bud", "minecraft:medium_amethyst_bud",
+                     "minecraft:large_amethyst_bud", "minecraft:amethyst_cluster" }) {
+                const auto found = registry().block_states.find(std::string(block));
+                if (found == registry().block_states.end()) {
+                    continue;
+                }
+                for (const auto& variant : found->second) {
+                    out.insert(variant.id);
+                }
+            }
+            return out;
+        }();
+        for (std::size_t i = 0; i < scene.blocks.size(); ++i) {
+            if (scene.blocks[i] != before[i] &&
+                allowed.find(scene.blocks[i]) == allowed.end()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
 } // namespace
 
 // The bucket order comes from a java.util.HashSet<BlockPos> filled in loop order and read
@@ -1102,7 +1131,7 @@ TEST(OreDecorationTest, NetherrackIgnoresOverworldOres) {
     Scene scene(false, 300, plains, -1, netherrack);
     const std::vector<std::int32_t> before = scene.blocks;
     decorate(decoration, scene, plains);
-    EXPECT_EQ(scene.blocks, before);
+    EXPECT_TRUE(changed_only_by_geode(scene, before));
 }
 
 TEST(OreDecorationTest, StoneBlobsReplaceStone) {
@@ -1184,7 +1213,7 @@ TEST(WaterFeatureTest, DryOceanFloorGrowsNoSeaPlantsOrDisks) {
     EXPECT_EQ(count_state(scene, require_state("minecraft:gravel")), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:sand")), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:sandstone")), 0u);
-    EXPECT_EQ(scene.blocks, before);
+    EXPECT_TRUE(changed_only_by_geode(scene, before));
 }
 
 TEST(WaterFeatureTest, DiskSandProviderPaintsSandstoneUnderAirPockets) {
@@ -1580,7 +1609,7 @@ TEST(WaterFeatureTest, IcePatchSkipsABiomeWithoutIt) {
     const std::vector<std::int32_t> before = scene.blocks;
     decorate(decoration, scene, plains);
     EXPECT_EQ(count_state(scene, packed_ice), 0u);
-    EXPECT_EQ(scene.blocks, before);
+    EXPECT_TRUE(changed_only_by_geode(scene, before));
 }
 
 TEST(WaterFeatureTest, IcePatchLeavesDirtAlone) {
@@ -1603,7 +1632,7 @@ TEST(WaterFeatureTest, IcePatchLeavesDirtAlone) {
     EXPECT_EQ(count_state(scene, require_state("minecraft:packed_ice")), 0u);
     // The ocean disks also want water above the floor, so the dirt stays and only the
     // freeze layer leaves its snow on top.
-    EXPECT_EQ(scene.blocks, expected);
+    EXPECT_TRUE(changed_only_by_geode(scene, expected));
 }
 
 TEST(WaterFeatureTest, MangroveGrassDiskMakesGrassOnDryMud) {
@@ -1650,7 +1679,7 @@ TEST(WaterFeatureTest, MudFloorOutsideMangroveIsUntouched) {
     Scene scene(false, 30, plains, 63, mud);
     const std::vector<std::int32_t> before = scene.blocks;
     decorate(decoration, scene, plains);
-    EXPECT_EQ(scene.blocks, before);
+    EXPECT_TRUE(changed_only_by_geode(scene, before));
 }
 
 TEST(WaterFeatureTest, WarmOceanGrowsSeagrassButNoKelp) {
@@ -2156,7 +2185,7 @@ TEST(WaterFeatureTest, MangroveGrassDiskLeavesGrassFloorAlone) {
     Scene scene(false, 10, mangrove, -1, grass);
     const std::vector<std::int32_t> before = scene.blocks;
     decorate(decoration, scene, mangrove);
-    EXPECT_EQ(scene.blocks, before);
+    EXPECT_TRUE(changed_only_by_geode(scene, before));
 }
 
 TEST(PatchVegetationTest, LushCavesLeaveObsidianFloorAlone) {
@@ -2169,7 +2198,7 @@ TEST(PatchVegetationTest, LushCavesLeaveObsidianFloorAlone) {
     Scene scene(false, 10, lush_caves, -1, obsidian);
     const std::vector<std::int32_t> before = scene.blocks;
     decorate(decoration, scene, lush_caves);
-    EXPECT_EQ(scene.blocks, before);
+    EXPECT_TRUE(changed_only_by_geode(scene, before));
 }
 
 TEST(PatchVegetationTest, CaveVinesCarryBothBerryStates) {
@@ -2694,4 +2723,52 @@ TEST(NetherFeatureTest, WarpedFungusGrowsWithoutWeepingVines) {
     EXPECT_GT(count_state(scene, stem), 0u);
     EXPECT_GT(count_state(scene, wart), 0u);
     EXPECT_EQ(count_state(scene, require_state("minecraft:weeping_vines_plant")), 0u);
+}
+
+TEST(OverworldFeatureTest, GeodeGrowsShellLayersAndCavity) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:plains");
+    ASSERT_GE(biome, 0);
+    const std::int32_t smooth_basalt = require_state("minecraft:smooth_basalt");
+    const std::int32_t calcite = require_state("minecraft:calcite");
+    const std::int32_t amethyst = require_state("minecraft:amethyst_block");
+    const std::int32_t budding = require_state("minecraft:budding_amethyst");
+    Scene scene(false, 10, biome);
+    bool found = false;
+    for (int radius = 0; radius <= 6 && !found; ++radius) {
+        for (int dz = -radius; dz <= radius && !found; ++dz) {
+            for (int dx = -radius; dx <= radius && !found; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial = scene;
+                const worldgen::DecorationView view = trial.view(biome, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (count_state(trial, smooth_basalt) == 0 ||
+                    count_state(trial, calcite) == 0 ||
+                    count_state(trial, amethyst) == 0 ||
+                    count_state(trial, budding) == 0) {
+                    continue;
+                }
+                for (int y = Scene::min_y; y < 10 && !found; ++y) {
+                    for (int z = 0; z < 16 && !found; ++z) {
+                        for (int x = 0; x < 16 && !found; ++x) {
+                            if (trial.at(x, y, z) == trial.air) {
+                                found = true;
+                            }
+                        }
+                    }
+                }
+                if (found) {
+                    scene.blocks = std::move(trial.blocks);
+                }
+            }
+        }
+    }
+    ASSERT_TRUE(found) << "no chunk within 6 held a complete geode";
+    EXPECT_GT(count_state(scene, smooth_basalt), 0u);
+    EXPECT_GT(count_state(scene, calcite), 0u);
+    EXPECT_GT(count_state(scene, amethyst), 0u);
+    EXPECT_GT(count_state(scene, budding), 0u);
 }

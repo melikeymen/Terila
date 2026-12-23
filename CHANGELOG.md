@@ -100,6 +100,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `minecraft:geode` grows amethyst geodes in the data-driven decoration pass from the
+  placed feature data of the overworld biomes. On the anchor it picks the cluster points
+  on the positive octant with their offsets, rolls the crack flag, size and orientation,
+  then walks the generation cube in x, y, z order. Each cell sums the inverse square
+  distance to the points plus the parity noise offset and takes the filling block, the
+  air crack, the inner or budding amethyst layer, the calcite middle layer or the smooth
+  basalt outer layer. Crystal bud candidates take the first facing neighbour that is air
+  or source water. New tests cover a geode with its three shell layers, bedding amethyst
+  and an air cavity.
 - `minecraft:huge_fungus` grows in the data-driven decoration pass from the placed
   feature data of the crimson and warped forests. On a valid nylium base below the anchor
   the feature rolls the stem height with the rare doubled and thick rolls, grows the stem
