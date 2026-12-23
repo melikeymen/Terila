@@ -100,6 +100,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Huge mushrooms grow in the data-driven decoration pass from the placed feature data of
+  the mushroom fields biome. `minecraft:huge_brown_mushroom` and
+  `minecraft:huge_red_mushroom` roll the stem height with the rare doubled roll, check the
+  canopy space above the configured ground predicate and write the cap first and the stem
+  second. The brown cap sets its four side faces and the red cap sets its top and four side
+  faces on the cap block state. `minecraft:random_boolean_selector` flips one coin and runs
+  the chosen inline mushroom branch with its own placement chain. New tests cover a red
+  and a brown giant standing on a mycelium floor.
 - `minecraft:geode` grows amethyst geodes in the data-driven decoration pass from the
   placed feature data of the overworld biomes. On the anchor it picks the cluster points
   on the positive octant with their offsets, rolls the crack flag, size and orientation,
