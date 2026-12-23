@@ -17,6 +17,7 @@
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
 #include "world/worldgen/density/noise.hpp"
+#include "world/worldgen/structures/template.hpp"
 #include "log/logger.hpp"
 
 #include <algorithm>
@@ -294,6 +295,7 @@ namespace terila::world::worldgen {
             block_ = block;
             state_ = state;
             configured_doc_ = read_json("worldgen/features.json");
+            processor_doc_ = read_json("worldgen/processor_lists.json");
             placed_doc_ = read_json("worldgen/placed_features.json");
             biome_doc_ = read_json("worldgen/biomes.json");
             tag_doc_ = read_json("tags/blocks.json");
@@ -443,7 +445,7 @@ namespace terila::world::worldgen {
                         entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
                         entry.freeze < 0 && entry.delta < 0 && entry.fungus < 0 &&
                         entry.geode < 0 && entry.mushroom_selector < 0 &&
-                        entry.overlay < 0 && entry.sequence < 0) {
+                        entry.overlay < 0 && entry.sequence < 0 && entry.fossil < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -653,6 +655,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 overlay_feature(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.fossil >= 0) {
+                        const FossilFeature& feature =
+                            fossils_[static_cast<std::size_t>(entry.fossil)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                fossil_feature(pass, feature, random, x, y, z);
                             });
                     }
                     else if (entry.sequence >= 0) {
@@ -1416,6 +1426,48 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // One cell of a fossil template with the four quarter turn forms of its state.
+        struct FossilCell {
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            std::int32_t state = 0;
+            std::array<std::int32_t, 4> states{};
+        };
+
+        // A fossil template in the order its cells are processed and written: y, x, z.
+        struct FossilTemplate {
+            int size_x = 0;
+            int size_y = 0;
+            int size_z = 0;
+            std::vector<FossilCell> cells;
+        };
+
+        // One processor step of a fossil template: an integrity roll, a protected block
+        // test on the world cell, or a block match rule that swaps the template state.
+        struct FossilStep {
+            enum class Kind : std::uint8_t { Integrity, Protected, Rule };
+
+            Kind kind = Kind::Integrity;
+            float integrity = 1.0f;
+            std::unordered_set<std::int32_t> states;
+            std::int32_t input = -1;
+            std::array<std::int32_t, 4> output{};
+        };
+
+        // A fossil: two matching template lists for the base and overlay pieces, the
+        // processor steps of each, and the corner rule that rejects a buried or open site.
+        struct FossilFeature {
+            std::string name;
+            std::vector<FossilTemplate> bases;
+            std::vector<FossilTemplate> overlays;
+            std::vector<FossilStep> base_steps;
+            std::vector<FossilStep> overlay_steps;
+            int max_empty_corners = 4;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // The freeze layer: ice on exposed water, a thin snow layer on cold ground and the
         // snowy flag on the blocks that carry one under that snow.
         struct FreezeFeature {
@@ -1507,6 +1559,7 @@ namespace terila::world::worldgen {
             int mushroom_selector = -1;
             int overlay = -1;
             int sequence = -1;
+            int fossil = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -3780,6 +3833,261 @@ namespace terila::world::worldgen {
             return !feature.steps.empty();
         }
 
+        // Splits a template palette state text into its block name and properties.
+        static bool parse_template_state(std::string_view text, StateSpec& out) {
+            const std::size_t bracket = text.find('[');
+            const std::string_view name =
+                bracket == std::string_view::npos ? text : text.substr(0, bracket);
+            if (name.empty()) {
+                return false;
+            }
+            out = StateSpec{};
+            out.block = std::string(name);
+            if (bracket == std::string_view::npos) {
+                return true;
+            }
+            std::size_t at = bracket + 1;
+            while (at < text.size()) {
+                const std::size_t end = text.find_first_of(",]", at);
+                if (end == std::string_view::npos) {
+                    break;
+                }
+                const std::string_view pair = text.substr(at, end - at);
+                const std::size_t equals = pair.find('=');
+                if (equals != std::string_view::npos) {
+                    out.properties.emplace_back(std::string(pair.substr(0, equals)),
+                        std::string(pair.substr(equals + 1)));
+                }
+                at = end + 1;
+            }
+            return true;
+        }
+
+        // The four quarter turn forms of a template state: a horizontal pillar axis swaps
+        // x and z on odd turns, the vertical axis stays, and a horizontal facing steps
+        // clockwise.
+        std::array<std::int32_t, 4> rotated_states(const StateSpec& spec) const {
+            std::array<std::int32_t, 4> out{};
+            out.fill(-1);
+            for (int quarter = 0; quarter < 4; ++quarter) {
+                auto properties = spec.properties;
+                for (auto& [key, value] : properties) {
+                    if (key == "axis" && (quarter & 1) == 1) {
+                        if (value == "x") {
+                            value = "z";
+                        }
+                        else if (value == "z") {
+                            value = "x";
+                        }
+                    }
+                    else if (key == "facing") {
+                        for (int turn = 0; turn < quarter; ++turn) {
+                            if (value == "north") value = "east";
+                            else if (value == "east") value = "south";
+                            else if (value == "south") value = "west";
+                            else if (value == "west") value = "north";
+                        }
+                    }
+                }
+                const std::int32_t state = resolve_state(spec.block, properties);
+                if (state < 0) {
+                    return out;
+                }
+                out[static_cast<std::size_t>(quarter)] = state;
+            }
+            return out;
+        }
+
+        // The processor steps of one processor list: only the rot, protected block and
+        // block match rule processors are read; a list with another one is rejected whole.
+        bool parse_fossil_processors(const std::string& id,
+            std::vector<FossilStep>& out) const {
+            out.clear();
+            if (id.empty() || !processor_doc_.contains("data") ||
+                !processor_doc_["data"].is_array()) {
+                return false;
+            }
+            for (const auto& entry : processor_doc_["data"]) {
+                if (entry.value("id", std::string()) != id) {
+                    continue;
+                }
+                if (!entry.contains("data") || !entry["data"].is_object() ||
+                    !entry["data"].contains("processors") ||
+                    !entry["data"]["processors"].is_array()) {
+                    return false;
+                }
+                for (const auto& processor : entry["data"]["processors"]) {
+                    if (!processor.is_object()) {
+                        return false;
+                    }
+                    const std::string type = processor.value("processor_type", std::string());
+                    if (type == "minecraft:block_rot") {
+                        if (processor.contains("rottable_blocks")) {
+                            return false;
+                        }
+                        FossilStep step;
+                        step.kind = FossilStep::Kind::Integrity;
+                        step.integrity = static_cast<float>(processor.value("integrity", 1.0));
+                        out.push_back(step);
+                    }
+                    else if (type == "minecraft:protected_blocks") {
+                        std::string tag = processor.value("value", std::string());
+                        if (!tag.empty() && tag.front() == '#') {
+                            tag.erase(0, 1);
+                        }
+                        const auto found = tags_.find(tag);
+                        if (found == tags_.end()) {
+                            return false;
+                        }
+                        FossilStep step;
+                        step.kind = FossilStep::Kind::Protected;
+                        step.states = found->second;
+                        out.push_back(std::move(step));
+                    }
+                    else if (type == "minecraft:rule") {
+                        if (!processor.contains("rules") ||
+                            !processor["rules"].is_array()) {
+                            return false;
+                        }
+                        for (const auto& rule : processor["rules"]) {
+                            if (!rule.is_object()) {
+                                return false;
+                            }
+                            if (rule.contains("location_predicate") &&
+                                rule["location_predicate"].is_object() &&
+                                rule["location_predicate"].value("predicate_type",
+                                    std::string()) != "minecraft:always_true") {
+                                return false;
+                            }
+                            if (rule.contains("position_predicate")) {
+                                return false;
+                            }
+                            const Json pred = rule.contains("input_predicate")
+                                ? rule["input_predicate"] : Json();
+                            if (!pred.is_object() ||
+                                pred.value("predicate_type", std::string()) !=
+                                    "minecraft:block_match") {
+                                return false;
+                            }
+                            StateSpec in;
+                            if (!parse_state_spec(pred.value("block", Json()), in)) {
+                                return false;
+                            }
+                            FossilStep step;
+                            step.kind = FossilStep::Kind::Rule;
+                            step.input = resolve_state(in.block, in.properties);
+                            if (step.input < 0) {
+                                return false;
+                            }
+                            StateSpec output;
+                            if (!parse_state_spec(rule.value("output_state", Json()), output)) {
+                                return false;
+                            }
+                            step.output = rotated_states(output);
+                            if (step.output[0] < 0) {
+                                return false;
+                            }
+                            out.push_back(step);
+                        }
+                    }
+                    else {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+
+        // One fossil template: the size and the cells sorted by y, x, z. A state that cannot
+        // be resolved in all four turns rejects the template.
+        bool parse_fossil_template(const std::string& id, FossilTemplate& out) const {
+            out = FossilTemplate{};
+            const Json parsed = read_json(template_path(id));
+            if (!parsed.valid() || !parsed.contains("size") || !parsed["size"].is_object() ||
+                !parsed.contains("blocks") || !parsed["blocks"].is_object()) {
+                return false;
+            }
+            out.size_x = parsed["size"].value("x", 0);
+            out.size_y = parsed["size"].value("y", 0);
+            out.size_z = parsed["size"].value("z", 0);
+            if (out.size_x <= 0 || out.size_y <= 0 || out.size_z <= 0) {
+                return false;
+            }
+            for (const auto& [key, positions] : parsed["blocks"].members()) {
+                StateSpec spec;
+                if (!parse_template_state(key, spec)) {
+                    return false;
+                }
+                const std::array<std::int32_t, 4> states = rotated_states(spec);
+                if (states[0] < 0) {
+                    return false;
+                }
+                if (!positions.is_array()) {
+                    continue;
+                }
+                for (const auto& position : positions) {
+                    if (!position.is_array() || position.size() < 3) {
+                        continue;
+                    }
+                    FossilCell cell;
+                    cell.x = static_cast<int>(position[0].get<double>());
+                    cell.y = static_cast<int>(position[1].get<double>());
+                    cell.z = static_cast<int>(position[2].get<double>());
+                    cell.state = states[0];
+                    cell.states = states;
+                    out.cells.push_back(cell);
+                }
+            }
+            std::sort(out.cells.begin(), out.cells.end(),
+                [](const FossilCell& a, const FossilCell& b) {
+                    if (a.y != b.y) return a.y < b.y;
+                    if (a.x != b.x) return a.x < b.x;
+                    return a.z < b.z;
+                });
+            return !out.cells.empty();
+        }
+
+        // A fossil: the two equal template lists, the processor lists of base and overlay,
+        // and the allowed empty corner count.
+        bool parse_fossil_feature(const Json& config, FossilFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:fossil" ||
+                !config.contains("fossil_structures") ||
+                !config["fossil_structures"].is_array() ||
+                !config.contains("overlay_structures") ||
+                !config["overlay_structures"].is_array() ||
+                config["fossil_structures"].size() == 0 ||
+                config["fossil_structures"].size() != config["overlay_structures"].size()) {
+                return false;
+            }
+            feature.max_empty_corners = config.value("max_empty_corners_allowed", 4);
+            if (feature.max_empty_corners < 0 || feature.max_empty_corners > 7) {
+                return false;
+            }
+            if (!parse_fossil_processors(config.value("fossil_processors", std::string()),
+                    feature.base_steps) ||
+                !parse_fossil_processors(config.value("overlay_processors", std::string()),
+                    feature.overlay_steps)) {
+                return false;
+            }
+            for (std::size_t i = 0; i < config["fossil_structures"].size(); ++i) {
+                const Json& base_id = config["fossil_structures"][i];
+                const Json& overlay_id = config["overlay_structures"][i];
+                if (!base_id.is_string() || !overlay_id.is_string()) {
+                    return false;
+                }
+                FossilTemplate base;
+                FossilTemplate overlay;
+                if (!parse_fossil_template(base_id.get<std::string>(), base) ||
+                    !parse_fossil_template(overlay_id.get<std::string>(), overlay)) {
+                    return false;
+                }
+                feature.bases.push_back(std::move(base));
+                feature.overlays.push_back(std::move(overlay));
+            }
+            return !feature.bases.empty();
+        }
+
         // An amethyst geode: the layer states, the bud placements, the cannot-replace and
         // invalid block sets, the layer distances, the crack settings and the generation
         // offsets, with the defaults the game reads for every missing key.
@@ -3953,6 +4261,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> mushroom_selector_index_of;
             std::unordered_map<std::string, int> overlay_index_of;
             std::unordered_map<std::string, int> sequence_index_of;
+            std::unordered_map<std::string, int> fossil_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -4272,6 +4581,18 @@ namespace terila::world::worldgen {
                     freeze_feature.biomes.assign(biome_names_.size(), 0);
                     freeze_index_of[id] = static_cast<int>(freezes_.size());
                     freezes_.push_back(std::move(freeze_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:fossil") {
+                    FossilFeature fossil_feature;
+                    fossil_feature.name = id;
+                    if (!parse_fossil_feature(config, fossil_feature) ||
+                        !parse_modifiers(data["placement"], fossil_feature.modifiers)) {
+                        continue;
+                    }
+                    fossil_feature.biomes.assign(biome_names_.size(), 0);
+                    fossil_index_of[id] = static_cast<int>(fossils_.size());
+                    fossils_.push_back(std::move(fossil_feature));
                     continue;
                 }
                 if (configured_type == "minecraft:sequence") {
@@ -4605,6 +4926,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto fossil_index = fossil_index_of.find(entry.get<std::string>());
+                        if (fossil_index != fossil_index_of.end()) {
+                            FossilFeature& feature =
+                                fossils_[static_cast<std::size_t>(fossil_index->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -4648,6 +4977,7 @@ namespace terila::world::worldgen {
             int mushroom_selector = -1;
             int overlay = -1;
             int sequence = -1;
+            int fossil = -1;
         };
 
         void build_order() {
@@ -4716,6 +5046,7 @@ namespace terila::world::worldgen {
                             node.mushroom_selector = find_mushroom_selector(name);
                             node.overlay = find_overlay(name);
                             node.sequence = find_sequence(name);
+                            node.fossil = find_fossil(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -4810,7 +5141,8 @@ namespace terila::world::worldgen {
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
                     entry.crevasse, entry.freeze, entry.delta, entry.fungus,
-                    entry.geode, entry.mushroom_selector, entry.overlay, entry.sequence });
+                    entry.geode, entry.mushroom_selector, entry.overlay, entry.sequence,
+                    entry.fossil });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -4902,6 +5234,7 @@ namespace terila::world::worldgen {
                             node.mushroom_selector = find_mushroom_selector(name);
                             node.overlay = find_overlay(name);
                             node.sequence = find_sequence(name);
+                            node.fossil = find_fossil(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -4928,7 +5261,7 @@ namespace terila::world::worldgen {
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
                         node.crevasse, node.freeze, node.delta, node.fungus, node.geode,
-                        node.mushroom_selector, node.overlay, node.sequence });
+                        node.mushroom_selector, node.overlay, node.sequence, node.fossil });
                 }
             }
         }
@@ -5170,6 +5503,15 @@ namespace terila::world::worldgen {
         int find_sequence(const std::string& name) const {
             for (std::size_t index = 0; index < sequences_.size(); ++index) {
                 if (sequences_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_fossil(const std::string& name) const {
+            for (std::size_t index = 0; index < fossils_.size(); ++index) {
+                if (fossils_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -8200,6 +8542,137 @@ namespace terila::world::worldgen {
             }
         }
 
+        // A fossil: roll the quarter turn and the template index, lower the base below the
+        // lowest column of its footprint, reject the site when too many corners are open,
+        // then process and write the base piece and the overlay piece in order. Each
+        // template placement starts with its palette draw; an integrity step rolls one float
+        // per cell and a protected step hides the cell when the world there is protected.
+        void fossil_feature(Pass& pass, const FossilFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            const DecorationView& view = *pass.view;
+            const int rotation = random.next_legacy_int(4);
+            const int index = random.next_legacy_int(static_cast<int>(feature.bases.size()));
+            const FossilTemplate& base = feature.bases[static_cast<std::size_t>(index)];
+            const FossilTemplate& overlay = feature.overlays[static_cast<std::size_t>(index)];
+            const bool swap = (rotation & 1) != 0;
+            const int size_x = swap ? base.size_z : base.size_x;
+            const int size_z = swap ? base.size_x : base.size_z;
+            const int low_x = x - size_x / 2;
+            const int low_z = z - size_z / 2;
+            int lowest = y;
+            for (int sx = 0; sx < size_x; ++sx) {
+                for (int sz = 0; sz < size_z; ++sz) {
+                    lowest = std::min(lowest,
+                        floor_height(pass, low_x + sx, low_z + sz, 0) + 1);
+                }
+            }
+            const int target_y = std::max(lowest - 15 - random.next_legacy_int(10),
+                view.min_y + 10);
+            int target_x = low_x;
+            int target_z = low_z;
+            if (rotation == 1) {
+                target_x = low_x + base.size_z - 1;
+            }
+            else if (rotation == 2) {
+                target_x = low_x + base.size_x - 1;
+                target_z = low_z + base.size_z - 1;
+            }
+            else if (rotation == 3) {
+                target_z = low_z + base.size_x - 1;
+            }
+            int empty = 0;
+            for (int iy = 0; iy < 2; ++iy) {
+                for (int iz = 0; iz < 2; ++iz) {
+                    for (int ix = 0; ix < 2; ++ix) {
+                        const int px = ix == 0 ? low_x : low_x + size_x - 1;
+                        const int py = iy == 0 ? target_y : target_y + base.size_y - 1;
+                        const int pz = iz == 0 ? low_z : low_z + size_z - 1;
+                        const std::int32_t state = current(pass, px, py, pz);
+                        if (state == view.water || state == view.lava ||
+                            is_air_state(pass, state)) {
+                            ++empty;
+                        }
+                    }
+                }
+            }
+            if (empty > feature.max_empty_corners) {
+                return;
+            }
+            const int box_x0 = (x >> 4) * 16 - 16;
+            const int box_z0 = (z >> 4) * 16 - 16;
+            const int box_x1 = box_x0 + 47;
+            const int box_z1 = box_z0 + 47;
+            const auto place = [&](const FossilTemplate& tmpl,
+                const std::vector<FossilStep>& steps) {
+                random.next_legacy_int(1);
+                struct Write {
+                    int x = 0;
+                    int y = 0;
+                    int z = 0;
+                    std::int32_t state = 0;
+                };
+                std::vector<Write> writes;
+                writes.reserve(tmpl.cells.size());
+                for (const FossilCell& cell : tmpl.cells) {
+                    int dx = cell.x;
+                    int dz = cell.z;
+                    if (rotation == 1) {
+                        dx = -cell.z;
+                        dz = cell.x;
+                    }
+                    else if (rotation == 2) {
+                        dx = -cell.x;
+                        dz = -cell.z;
+                    }
+                    else if (rotation == 3) {
+                        dx = cell.z;
+                        dz = -cell.x;
+                    }
+                    const int px = target_x + dx;
+                    const int py = target_y + cell.y;
+                    const int pz = target_z + dz;
+                    if (px < box_x0 || px > box_x1 || pz < box_z0 || pz > box_z1 ||
+                        py < view.min_y || py >= view.world_top) {
+                        continue;
+                    }
+                    std::int32_t processed = cell.state;
+                    std::int32_t placed =
+                        cell.states[static_cast<std::size_t>(rotation & 3)];
+                    bool alive = true;
+                    for (const FossilStep& step : steps) {
+                        if (!alive) {
+                            break;
+                        }
+                        if (step.kind == FossilStep::Kind::Integrity) {
+                            if (!(random.next_legacy_float() <= step.integrity)) {
+                                alive = false;
+                            }
+                        }
+                        else if (step.kind == FossilStep::Kind::Protected) {
+                            if (step.states.find(current(pass, px, py, pz)) !=
+                                step.states.end()) {
+                                alive = false;
+                            }
+                        }
+                        else if (processed == step.input) {
+                            processed = step.output[0];
+                            placed = step.output[static_cast<std::size_t>(rotation & 3)];
+                        }
+                    }
+                    if (alive) {
+                        writes.push_back({ px, py, pz, placed });
+                    }
+                }
+                for (const Write& w : writes) {
+                    if (writable(pass, w.x, w.y, w.z)) {
+                        write(pass, w.x, w.y, w.z, w.state);
+                    }
+                }
+            };
+            place(base, feature.base_steps);
+            place(overlay, feature.overlay_steps);
+        }
+
         // The single octave noise the geode shell shape reads: the parity noise at octave
         // minus four with amplitude one, which folds into two Perlin octaves with the parity
         // value factor and the usual slightly faster second octave.
@@ -9441,6 +9914,7 @@ namespace terila::world::worldgen {
         std::uint64_t seed_ = 0;
         Json configured_doc_;
         Json placed_doc_;
+        Json processor_doc_;
         Json biome_doc_;
         Json tag_doc_;
         Json parameter_doc_;
@@ -9480,6 +9954,7 @@ namespace terila::world::worldgen {
         std::vector<MushroomSelectorFeature> mushroom_selectors_;
         std::vector<OverlayFeature> overlays_;
         std::vector<SequenceFeature> sequences_;
+        std::vector<FossilFeature> fossils_;
         GeodeNoise geode_noise_;
         std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;

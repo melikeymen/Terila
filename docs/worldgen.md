@@ -824,3 +824,18 @@ Ordered roughly by risk-of-silent-divergence:
   scattered ore always counts as placed. The ice cave ore sequences place their two ore
   bodies in order; the deep dark sculk patch and sulfur pool sequences use components this
   pass does not grow yet and stay off.
+
+## 24. Fossils
+
+- `minecraft:fossil` reads two equal template lists for its base and overlay pieces, the
+  processor lists of each and the allowed empty corner count. The bone and coal templates
+  are read from the extracted structure templates with their states resolved for all four
+  quarter turns, and their cells are sorted by y, x, z the way the game processes them.
+- A placement rolls the quarter turn and the template index, scans the footprint for its
+  lowest floor column, lowers the piece below the surface and refuses the site when more
+  than the allowed corners of its bounding box are air, lava or water. The base piece then
+  runs its processor list and the overlay piece runs its own over the same cells. The rot
+  processor draws one float per cell against its integrity, the protected block step hides
+  a cell whose world block is in the protected tag, and a block match rule rewrites the
+  template state; a template placement starts with its palette draw. The desert, swamp and
+  mangrove swamp fossils now grow.

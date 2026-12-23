@@ -100,6 +100,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The fossil feature grows the desert, swamp and mangrove swamp fossils from the placed
+  feature data. `minecraft:fossil` reads its base and overlay template lists from the
+  extracted structure templates, rolls the quarter turn and the template index, lowers the
+  piece below the lowest column of its footprint and refuses a site with too many open
+  corners. The base and overlay pieces then run their processor lists in cell order: the
+  rot step rolls one float per cell against its integrity, the protected block step hides a
+  cell whose world block is in the protected tag, and the overlay rule rewrites coal ore to
+  deepslate diamond ore for the diamond variant. A new test covers a desert fossil.
 - The sequence feature places the ice cave ores from the placed feature data. `minecraft:sequence`
   runs its inline placed features in order at the same origin, each through its own placement
   chain and with the shared random source, and stops at the first component that places
