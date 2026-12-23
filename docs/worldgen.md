@@ -776,3 +776,25 @@ Ordered roughly by risk-of-silent-divergence:
   from the fluid source of the neighbour, into the first neighbour that is air or source
   water. The shell noise is the parity noise at octave minus four with amplitude one,
   seeded from the level seed through the positional factory.
+
+## 21. Huge mushrooms
+
+- `minecraft:huge_brown_mushroom` and `minecraft:huge_red_mushroom` read the cap and stem
+  states, the foliage radius and the `can_place_on` predicate. The cap states are resolved
+  for every combination of the five faces the game sets: the four side faces for the brown
+  cap, the top and four side faces for the red cap. The stem uses its configured state as
+  is.
+- The feature rolls the stem height of four to seven and doubles it one roll in twelve. It
+  checks that the origin is inside the build height, the block below passes the ground
+  predicate and every canopy cell over the height holds air or a block in the leaves tag.
+  The brown canopy radius is zero up to the fourth layer and the foliage radius above it;
+  the red validity check only tests the trunk column.
+- The brown cap covers its square minus the corners, with the side faces set toward the
+  inner cells and the rim rows. The red cap runs the top four layers, the top layer with a
+  radius one smaller, and writes the ring cells on the lower layers, the full top layer and
+  the edge cells of the layers below, setting the top and side faces by position. Cap and
+  stem cells are written only into air or a block in the `minecraft:replaceable_by_mushrooms`
+  tag. The cap is built before the stem.
+- `minecraft:random_boolean_selector` flips one boolean draw and runs the chosen branch
+  placed feature. The mushroom island vegetation feature uses it to pick the red or the
+  brown giant from the anchor in the chunk.

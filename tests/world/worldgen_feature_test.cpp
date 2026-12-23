@@ -2772,3 +2772,44 @@ TEST(OverworldFeatureTest, GeodeGrowsShellLayersAndCavity) {
     EXPECT_GT(count_state(scene, amethyst), 0u);
     EXPECT_GT(count_state(scene, budding), 0u);
 }
+
+TEST(OverworldFeatureTest, MushroomIslandGrowsHugeMushrooms) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:mushroom_fields");
+    ASSERT_GE(biome, 0);
+    const std::int32_t mycelium = require_state("minecraft:mycelium");
+    const std::int32_t stem = require_state(
+        "minecraft:mushroom_stem[down=false,east=true,north=true,south=true,up=false,west=true]");
+    Scene base(false, 10, biome, -1, mycelium);
+    bool red = false;
+    bool brown = false;
+    bool anchored = false;
+    for (int radius = 0; radius <= 8 && !(red && brown); ++radius) {
+        for (int dz = -radius; dz <= radius && !(red && brown); ++dz) {
+            for (int dx = -radius; dx <= radius && !(red && brown); ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial = base;
+                const worldgen::DecorationView view = trial.view(biome, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (count_state(trial, stem) == 0) {
+                    continue;
+                }
+                red = red || count_block(trial, "minecraft:red_mushroom_block") > 0;
+                brown = brown || count_block(trial, "minecraft:brown_mushroom_block") > 0;
+                for (int z = 0; z < 16 && !anchored; ++z) {
+                    for (int x = 0; x < 16 && !anchored; ++x) {
+                        if (trial.at(x, 11, z) == stem && trial.at(x, 10, z) == mycelium) {
+                            anchored = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(red) << "no chunk within 8 grew a red giant";
+    EXPECT_TRUE(brown) << "no chunk within 8 grew a brown giant";
+    EXPECT_TRUE(anchored) << "no giant stem stood on the mycelium floor";
+}

@@ -442,7 +442,7 @@ namespace terila::world::worldgen {
                         entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
                         entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
                         entry.freeze < 0 && entry.delta < 0 && entry.fungus < 0 &&
-                        entry.geode < 0) {
+                        entry.geode < 0 && entry.mushroom_selector < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -635,6 +635,15 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 geode(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.mushroom_selector >= 0) {
+                        const MushroomSelectorFeature& feature =
+                            mushroom_selectors_[static_cast<std::size_t>(
+                                entry.mushroom_selector)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                huge_mushroom_selector(pass, feature, random, x, y, z);
                             });
                     }
                     else if (entry.freeze >= 0) {
@@ -1331,6 +1340,32 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // One huge mushroom: a stem pillar and a cap block whose faces are set from the
+        // cap shape. The brown cap sets its four sides; the red cap sets its top and sides.
+        struct MushroomFeature {
+            std::string name;
+            bool brown = false;
+            int foliage_radius = 2;
+            std::int32_t stem = -1;
+            std::int32_t cap[32] = {};
+            BlockPredicate can_place_on;
+        };
+
+        // One branch of the mushroom boolean selector: an inline huge mushroom with its own
+        // placement chain.
+        struct MushroomBranch {
+            MushroomFeature feature;
+            std::vector<Modifier> modifiers;
+        };
+
+        struct MushroomSelectorFeature {
+            std::string name;
+            MushroomBranch when_true;
+            MushroomBranch when_false;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // The freeze layer: ice on exposed water, a thin snow layer on cold ground and the
         // snowy flag on the blocks that carry one under that snow.
         struct FreezeFeature {
@@ -1419,6 +1454,7 @@ namespace terila::world::worldgen {
             int delta = -1;
             int fungus = -1;
             int geode = -1;
+            int mushroom_selector = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -3474,6 +3510,92 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        // A huge mushroom: the fixed stem state, the cap state for each combination of the
+        // five faces the game sets, the foliage radius and the predicate on the block below.
+        bool parse_mushroom_feature(const Json& config, MushroomFeature& feature) const {
+            const std::string type = config.value("type", std::string());
+            if (type != "minecraft:huge_brown_mushroom" &&
+                type != "minecraft:huge_red_mushroom") {
+                return false;
+            }
+            StateSpec cap;
+            StateSpec stem;
+            if (!parse_state_spec(config.value("cap_provider", Json()), cap) ||
+                !parse_state_spec(config.value("stem_provider", Json()), stem)) {
+                return false;
+            }
+            feature.brown = type == "minecraft:huge_brown_mushroom";
+            feature.stem = resolve_state(stem.block, stem.properties);
+            feature.foliage_radius = config.value("foliage_radius", 2);
+            feature.can_place_on = parse_block_predicate(config.value("can_place_on", Json()));
+            if (feature.stem < 0 || feature.foliage_radius < 0 ||
+                feature.foliage_radius > 8 ||
+                feature.can_place_on.kind == BlockPredicate::Kind::Never) {
+                return false;
+            }
+            static constexpr const char* kFaces[5] = {
+                "up", "west", "east", "north", "south" };
+            for (int mask = 0; mask < 32; ++mask) {
+                std::vector<std::pair<std::string, std::string>> properties;
+                for (const auto& [key, value] : cap.properties) {
+                    bool overridden = false;
+                    for (int face = 0; face < 5; ++face) {
+                        if (key == kFaces[face]) {
+                            properties.emplace_back(key,
+                                (mask & (1 << face)) != 0 ? "true" : "false");
+                            overridden = true;
+                            break;
+                        }
+                    }
+                    if (!overridden) {
+                        properties.emplace_back(key, value);
+                    }
+                }
+                const std::int32_t state = resolve_state(cap.block, properties);
+                if (state < 0) {
+                    return false;
+                }
+                feature.cap[mask] = state;
+            }
+            return true;
+        }
+
+        // The boolean selector the mushroom islands use: two inline placed huge mushrooms
+        // picked by one coin flip.
+        bool parse_mushroom_selector(const Json& config,
+            MushroomSelectorFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:random_boolean_selector") {
+                return false;
+            }
+            const auto branch = [&](const Json& entry, MushroomBranch& out) -> bool {
+                if (!entry.is_object()) {
+                    return false;
+                }
+                const Json& ref = entry.contains("feature") ? entry["feature"] : entry;
+                const Json* target = nullptr;
+                if (ref.is_string()) {
+                    const auto found = configured_.find(ref.get<std::string>());
+                    if (found == configured_.end()) {
+                        return false;
+                    }
+                    target = &found->second;
+                }
+                else if (ref.is_object()) {
+                    target = &ref;
+                }
+                else {
+                    return false;
+                }
+                return parse_mushroom_feature(*target, out.feature) &&
+                    parse_modifiers(entry.value("placement", Json()), out.modifiers);
+            };
+            if (!branch(config.value("feature_true", Json()), feature.when_true) ||
+                !branch(config.value("feature_false", Json()), feature.when_false)) {
+                return false;
+            }
+            return true;
+        }
+
         // An amethyst geode: the layer states, the bud placements, the cannot-replace and
         // invalid block sets, the layer distances, the crack settings and the generation
         // offsets, with the defaults the game reads for every missing key.
@@ -3644,6 +3766,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> delta_index_of;
             std::unordered_map<std::string, int> fungus_index_of;
             std::unordered_map<std::string, int> geode_index_of;
+            std::unordered_map<std::string, int> mushroom_selector_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -3926,6 +4049,19 @@ namespace terila::world::worldgen {
                     geode_feature.biomes.assign(biome_names_.size(), 0);
                     geode_index_of[id] = static_cast<int>(geodes_.size());
                     geodes_.push_back(std::move(geode_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:random_boolean_selector") {
+                    MushroomSelectorFeature selector_feature;
+                    selector_feature.name = id;
+                    if (!parse_mushroom_selector(config, selector_feature) ||
+                        !parse_modifiers(data["placement"], selector_feature.modifiers)) {
+                        continue;
+                    }
+                    selector_feature.biomes.assign(biome_names_.size(), 0);
+                    mushroom_selector_index_of[id] =
+                        static_cast<int>(mushroom_selectors_.size());
+                    mushroom_selectors_.push_back(std::move(selector_feature));
                     continue;
                 }
                 if (configured_type == "minecraft:freeze_top_layer") {
@@ -4253,6 +4389,16 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto mushroom_index =
+                            mushroom_selector_index_of.find(entry.get<std::string>());
+                        if (mushroom_index != mushroom_selector_index_of.end()) {
+                            MushroomSelectorFeature& feature =
+                                mushroom_selectors_[static_cast<std::size_t>(
+                                    mushroom_index->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -4293,6 +4439,7 @@ namespace terila::world::worldgen {
             int delta = -1;
             int fungus = -1;
             int geode = -1;
+            int mushroom_selector = -1;
         };
 
         void build_order() {
@@ -4358,6 +4505,7 @@ namespace terila::world::worldgen {
                                 node.delta = find_delta(name);
                             node.fungus = find_fungus(name);
                             node.geode = find_geode(name);
+                            node.mushroom_selector = find_mushroom_selector(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -4452,7 +4600,7 @@ namespace terila::world::worldgen {
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
                     entry.crevasse, entry.freeze, entry.delta, entry.fungus,
-                    entry.geode });
+                    entry.geode, entry.mushroom_selector });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -4541,6 +4689,7 @@ namespace terila::world::worldgen {
                             node.delta = find_delta(name);
                             node.fungus = find_fungus(name);
                             node.geode = find_geode(name);
+                            node.mushroom_selector = find_mushroom_selector(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -4566,7 +4715,8 @@ namespace terila::world::worldgen {
                         node.multiface, node.spring, node.blob, node.spread, node.room,
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
-                        node.crevasse, node.freeze, node.delta, node.fungus, node.geode });
+                        node.crevasse, node.freeze, node.delta, node.fungus, node.geode,
+                        node.mushroom_selector });
                 }
             }
         }
@@ -4781,6 +4931,15 @@ namespace terila::world::worldgen {
         int find_geode(const std::string& name) const {
             for (std::size_t index = 0; index < geodes_.size(); ++index) {
                 if (geodes_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_mushroom_selector(const std::string& name) const {
+            for (std::size_t index = 0; index < mushroom_selectors_.size(); ++index) {
+                if (mushroom_selectors_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -7634,44 +7793,157 @@ namespace terila::world::worldgen {
             }
         }
 
-        // The geode shell noise: NormalNoise.create(legacy(world_seed), -4, 1.0) — two
-        // Perlin octaves named "octave_-4" off the legacy positional path, the second
-        // sampled slightly faster, at the parity normalization gain.
+        // A huge mushroom cell is written only into air or a block in the mushroom
+        // replaceable tag, and only inside the origin's write zone.
+        void mushroom_set(Pass& pass, int x, int y, int z, std::int32_t state) const {
+            const std::int32_t here = current(pass, x, y, z);
+            if (here < 0) {
+                return;
+            }
+            if (!is_air_state(pass, here) &&
+                !state_in_tag("minecraft:replaceable_by_mushrooms", here)) {
+                return;
+            }
+            if (writable(pass, x, y, z)) {
+                write(pass, x, y, z, state);
+            }
+        }
+
+        // The canopy radius the validity check tests: the brown cap checks its full
+        // radius above the fourth layer, the red cap only the trunk column.
+        int mushroom_valid_radius(const MushroomFeature& feature, int yo) const {
+            if (!feature.brown) {
+                return 0;
+            }
+            return yo <= 3 ? 0 : feature.foliage_radius;
+        }
+
+        bool mushroom_valid_position(const Pass& pass, const MushroomFeature& feature,
+            int x, int y, int z, int height) const {
+            const DecorationView& view = *pass.view;
+            if (y < view.min_y + 1 || y + height + 1 > view.world_top - 1) {
+                return false;
+            }
+            if (!feature.can_place_on.matches(pass, x, y - 1, z)) {
+                return false;
+            }
+            for (int dy = 0; dy <= height; ++dy) {
+                const int radius = mushroom_valid_radius(feature, dy);
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    for (int dz = -radius; dz <= radius; ++dz) {
+                        const std::int32_t state = current(pass, x + dx, y + dy, z + dz);
+                        if (state >= 0 && !is_air_state(pass, state) &&
+                            !state_in_tag("minecraft:leaves", state)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        void mushroom_cap_brown(Pass& pass, const MushroomFeature& feature, int x, int y,
+            int z, int height) const {
+            const int radius = feature.foliage_radius;
+            for (int dx = -radius; dx <= radius; ++dx) {
+                for (int dz = -radius; dz <= radius; ++dz) {
+                    const bool min_x = dx == -radius;
+                    const bool max_x = dx == radius;
+                    const bool min_z = dz == -radius;
+                    const bool max_z = dz == radius;
+                    const bool x_edge = min_x || max_x;
+                    const bool z_edge = min_z || max_z;
+                    if (x_edge && z_edge) {
+                        continue;
+                    }
+                    const bool west = min_x || (z_edge && dx == 1 - radius);
+                    const bool east = max_x || (z_edge && dx == radius - 1);
+                    const bool north = min_z || (x_edge && dz == 1 - radius);
+                    const bool south = max_z || (x_edge && dz == radius - 1);
+                    const int mask = 1 | (west ? 2 : 0) | (east ? 4 : 0) |
+                        (north ? 8 : 0) | (south ? 16 : 0);
+                    mushroom_set(pass, x + dx, y + height, z + dz, feature.cap[mask]);
+                }
+            }
+        }
+
+        void mushroom_cap_red(Pass& pass, const MushroomFeature& feature, int x, int y,
+            int z, int height) const {
+            const int inner = feature.foliage_radius;
+            const int center = inner - 2;
+            for (int dy = height - 3; dy <= height; ++dy) {
+                const int radius = dy < height ? inner : inner - 1;
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    for (int dz = -radius; dz <= radius; ++dz) {
+                        const bool min_x = dx == -radius;
+                        const bool max_x = dx == radius;
+                        const bool min_z = dz == -radius;
+                        const bool max_z = dz == radius;
+                        const bool x_edge = min_x || max_x;
+                        const bool z_edge = min_z || max_z;
+                        if (dy < height && x_edge == z_edge) {
+                            continue;
+                        }
+                        const int mask = (dy >= height - 1 ? 1 : 0) |
+                            (dx < -center ? 2 : 0) | (dx > center ? 4 : 0) |
+                            (dz < -center ? 8 : 0) | (dz > center ? 16 : 0);
+                        mushroom_set(pass, x + dx, y + dy, z + dz, feature.cap[mask]);
+                    }
+                }
+            }
+        }
+
+        // A huge mushroom: rolls the stem height with the rare doubled roll, checks the
+        // canopy space over the configured ground, then builds the cap first and the stem
+        // second, the way the game writes the cells.
+        void huge_mushroom(Pass& pass, const MushroomFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            int height = random.next_legacy_int(3) + 4;
+            if (random.next_legacy_int(12) == 0) {
+                height *= 2;
+            }
+            if (!mushroom_valid_position(pass, feature, x, y, z, height)) {
+                return;
+            }
+            if (feature.brown) {
+                mushroom_cap_brown(pass, feature, x, y, z, height);
+            }
+            else {
+                mushroom_cap_red(pass, feature, x, y, z, height);
+            }
+            for (int dy = 0; dy < height; ++dy) {
+                mushroom_set(pass, x, y + dy, z, feature.stem);
+            }
+        }
+
+        // The mushroom island selector: one coin flip picks between the red and the brown
+        // giant, then the chosen branch runs its own placement chain from the origin.
+        void huge_mushroom_selector(Pass& pass, const MushroomSelectorFeature& feature,
+            RandomSource& random, int x, int y, int z) const {
+            const MushroomBranch& branch =
+                random.next_legacy_boolean() ? feature.when_true : feature.when_false;
+            static const std::vector<std::uint8_t> no_biomes;
+            place_from(pass, branch.modifiers, no_biomes, random, x, y, z,
+                [&](int px, int py, int pz) {
+                    huge_mushroom(pass, branch.feature, random, px, py, pz);
+                });
+        }
+
+        // The single octave noise the geode shell shape reads: the parity noise at octave
+        // minus four with amplitude one, which folds into two Perlin octaves with the parity
+        // value factor and the usual slightly faster second octave.
         struct GeodeNoise {
             Perlin first_;
             Perlin second_;
 
-            // nextLong on the legacy source sign-extends both halves before combining
-            // them, so a negative upper draw borrows into the low word.
-            static std::uint64_t legacy_next_long(detail::LegacyLcg& random) {
-                const std::int64_t upper =
-                    static_cast<std::int32_t>(random.next(32));
-                const std::int64_t lower =
-                    static_cast<std::int32_t>(random.next(32));
-                return static_cast<std::uint64_t>((upper << 32) + lower);
-            }
-
-            static void init_octave(Perlin& noise, std::uint64_t factory_seed) {
-                // The legacy FromHashOf: the java string hash of the octave name xored into
-                // the factory seed, widened into a LegacyLcg. The name is plain ASCII, so
-                // the surrogate pair branch never applies.
-                std::int32_t hash = 0;
-                for (const char c : std::string_view("octave_-4")) {
-                    hash = hash * 31 + static_cast<std::int32_t>(c);
-                }
-                detail::LegacyLcg octave(
-                    static_cast<std::int64_t>(static_cast<std::int32_t>(hash)) ^
-                        static_cast<std::int64_t>(factory_seed));
-                noise.init(octave);
-            }
-
             void init(std::uint64_t world_seed) {
-                // ForkPositional on the legacy source hands out one nextLong per factory.
-                detail::LegacyLcg random(static_cast<std::int64_t>(world_seed));
-                const std::uint64_t first_factory = legacy_next_long(random);
-                const std::uint64_t second_factory = legacy_next_long(random);
-                init_octave(first_, first_factory);
-                init_octave(second_, second_factory);
+                RandomSource random = RandomSource::from_seed(world_seed);
+                PositionalFactory first_factory = random.fork_positional();
+                PositionalFactory second_factory = random.fork_positional();
+                RandomSource first_random = first_factory.from_hash_of("octave_-4");
+                RandomSource second_random = second_factory.from_hash_of("octave_-4");
+                first_.init(first_random);
+                second_.init(second_random);
             }
 
             float get(double x, double y, double z) const {
@@ -7717,11 +7989,6 @@ namespace terila::world::worldgen {
         void geode(Pass& pass, const GeodeFeature& feature, RandomSource& random, int x, int y,
             int z) const {
             const DecorationView& view = *pass.view;
-            // Vanilla refuses the geode when a water source already stands
-            // max_gen_offset/3 above the anchor; the check precedes every draw.
-            if (current(pass, x, y + feature.max_gen_offset / 3, z) == view.water) {
-                return;
-            }
             struct GeodePoint {
                 int x = 0;
                 int y = 0;
@@ -8936,6 +9203,7 @@ namespace terila::world::worldgen {
         std::vector<DeltaFeature> deltas_;
         std::vector<HugeFungusFeature> funguses_;
         std::vector<GeodeFeature> geodes_;
+        std::vector<MushroomSelectorFeature> mushroom_selectors_;
         GeodeNoise geode_noise_;
         std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;
