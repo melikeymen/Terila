@@ -733,3 +733,22 @@ Ordered roughly by risk-of-silent-divergence:
   the contents block or one of the never-replaced blocks, the cell above is air and the
   other five neighbours are not air. A passing cell takes the rim block, and the cell
   shifted by the rim offsets takes the contents block when it passes the same test.
+
+## 19. Huge fungi
+
+- `minecraft:huge_fungus` tests the block below the anchor against its valid base block,
+  rolls a stem height of four to thirteen that doubles on one roll in twelve, returns when
+  the non planted height reaches the world height, and rolls the thick stem flag with a
+  six percent chance. The origin becomes air, then the stem loop walks the square around
+  the origin and writes the stem state into every cell that is replaceable, either through
+  the replaceable block property or through the feature's own replaceable predicate. The
+  corner cells of a thick stem take their state on a ten percent roll. The planted variant
+  writes every accepted cell and skips the height limit.
+- The hat loop starts below the top of the stem and gives each layer a radius of two or
+  one from a three roll, three for the lower layers of a tall hat, and one more for a
+  thick stem. A cell inside the hat layer takes the decor state, the hat state or nothing
+  from two float rolls, and the hat state can spawn a weeping vine column. A cell on the
+  bottom layer of the hat takes the hat state when the cell below is already the hat or
+  on a fifteen percent roll. When the hat state is the nether wart block, the vines hang
+  as plant segments with an age 23 to 25 head, at a goal height of one to five that
+  doubles one roll in seven.

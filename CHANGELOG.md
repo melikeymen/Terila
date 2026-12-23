@@ -100,6 +100,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `minecraft:huge_fungus` grows in the data-driven decoration pass from the placed
+  feature data of the crimson and warped forests. On a valid nylium base below the anchor
+  the feature rolls the stem height with the rare doubled and thick rolls, grows the stem
+  cells that the replaceable predicate accepts, then builds the layered hat with its
+  decor, hat and hanging vine rolls. The crimson variant hangs weeping vines with ages
+  23 to 25 under its nether wart hat, and the planted variant grows every stem cell and
+  skips the height limit. New tests cover a crimson fungus with its stem, hat, decor and
+  weeping vines and a warped fungus without vines.
 - `minecraft:delta_feature` and the `minecraft:count_on_every_layer` placement modifier
   work in the data-driven decoration pass. The modifier rolls a count per ground layer
   under the start height and repeats down the column while a layer yields a position.
