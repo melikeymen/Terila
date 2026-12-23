@@ -442,7 +442,8 @@ namespace terila::world::worldgen {
                         entry.selector < 0 && entry.cluster < 0 && entry.large < 0 &&
                         entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
                         entry.freeze < 0 && entry.delta < 0 && entry.fungus < 0 &&
-                        entry.geode < 0 && entry.mushroom_selector < 0) {
+                        entry.geode < 0 && entry.mushroom_selector < 0 &&
+                        entry.overlay < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -644,6 +645,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 huge_mushroom_selector(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.overlay >= 0) {
+                        const OverlayFeature& feature =
+                            overlays_[static_cast<std::size_t>(entry.overlay)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                overlay_feature(pass, feature, random, x, y, z);
                             });
                     }
                     else if (entry.freeze >= 0) {
@@ -1366,6 +1375,24 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // One component of an overlay: an inline feature body with its own placement chain.
+        struct OverlayStep {
+            enum class Kind : std::uint8_t { Spread, Column };
+
+            Kind kind = Kind::Spread;
+            NeighborSpreadFeature spread;
+            PatchColumn column;
+            std::vector<Modifier> modifiers;
+        };
+
+        // An overlay: the inline placed features it lists, run in order at one origin.
+        struct OverlayFeature {
+            std::string name;
+            std::vector<OverlayStep> steps;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // The freeze layer: ice on exposed water, a thin snow layer on cold ground and the
         // snowy flag on the blocks that carry one under that snow.
         struct FreezeFeature {
@@ -1455,6 +1482,7 @@ namespace terila::world::worldgen {
             int fungus = -1;
             int geode = -1;
             int mushroom_selector = -1;
+            int overlay = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -3596,6 +3624,62 @@ namespace terila::world::worldgen {
             return true;
         }
 
+        // The overlay feature the nether blobs use: every inline component runs in order at
+        // the same origin through its own placement chain. A component type this pass does not
+        // grow rejects the whole overlay so the remaining components never run out of step.
+        bool parse_overlay_feature(const Json& config, OverlayFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:overlay" ||
+                !config.contains("features") || !config["features"].is_array() ||
+                config["features"].size() == 0) {
+                return false;
+            }
+            for (const auto& entry : config["features"]) {
+                if (!entry.is_object()) {
+                    return false;
+                }
+                const Json& ref = entry.contains("feature") ? entry["feature"] : entry;
+                const Json* target = nullptr;
+                if (ref.is_string()) {
+                    const auto found = configured_.find(ref.get<std::string>());
+                    if (found == configured_.end()) {
+                        return false;
+                    }
+                    target = &found->second;
+                }
+                else if (ref.is_object()) {
+                    target = &ref;
+                }
+                else {
+                    return false;
+                }
+                if (!target->is_object()) {
+                    return false;
+                }
+                OverlayStep step;
+                const std::string type = target->value("type", std::string());
+                if (type == "minecraft:random_neighbor_spread") {
+                    step.kind = OverlayStep::Kind::Spread;
+                    if (!parse_spread_feature(*target, step.spread)) {
+                        return false;
+                    }
+                }
+                else if (type == "minecraft:block_column") {
+                    step.kind = OverlayStep::Kind::Column;
+                    if (!parse_patch_column(*target, step.column)) {
+                        return false;
+                    }
+                }
+                else {
+                    return false;
+                }
+                if (!parse_modifiers(entry.value("placement", Json()), step.modifiers)) {
+                    return false;
+                }
+                feature.steps.push_back(std::move(step));
+            }
+            return !feature.steps.empty();
+        }
+
         // An amethyst geode: the layer states, the bud placements, the cannot-replace and
         // invalid block sets, the layer distances, the crack settings and the generation
         // offsets, with the defaults the game reads for every missing key.
@@ -3767,6 +3851,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> fungus_index_of;
             std::unordered_map<std::string, int> geode_index_of;
             std::unordered_map<std::string, int> mushroom_selector_index_of;
+            std::unordered_map<std::string, int> overlay_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -4062,6 +4147,18 @@ namespace terila::world::worldgen {
                     mushroom_selector_index_of[id] =
                         static_cast<int>(mushroom_selectors_.size());
                     mushroom_selectors_.push_back(std::move(selector_feature));
+                    continue;
+                }
+                if (configured_type == "minecraft:overlay") {
+                    OverlayFeature overlay_feature;
+                    overlay_feature.name = id;
+                    if (!parse_overlay_feature(config, overlay_feature) ||
+                        !parse_modifiers(data["placement"], overlay_feature.modifiers)) {
+                        continue;
+                    }
+                    overlay_feature.biomes.assign(biome_names_.size(), 0);
+                    overlay_index_of[id] = static_cast<int>(overlays_.size());
+                    overlays_.push_back(std::move(overlay_feature));
                     continue;
                 }
                 if (configured_type == "minecraft:freeze_top_layer") {
@@ -4399,6 +4496,14 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto overlay_index = overlay_index_of.find(entry.get<std::string>());
+                        if (overlay_index != overlay_index_of.end()) {
+                            OverlayFeature& feature =
+                                overlays_[static_cast<std::size_t>(overlay_index->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -4440,6 +4545,7 @@ namespace terila::world::worldgen {
             int fungus = -1;
             int geode = -1;
             int mushroom_selector = -1;
+            int overlay = -1;
         };
 
         void build_order() {
@@ -4506,6 +4612,7 @@ namespace terila::world::worldgen {
                             node.fungus = find_fungus(name);
                             node.geode = find_geode(name);
                             node.mushroom_selector = find_mushroom_selector(name);
+                            node.overlay = find_overlay(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -4600,7 +4707,7 @@ namespace terila::world::worldgen {
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
                     entry.crevasse, entry.freeze, entry.delta, entry.fungus,
-                    entry.geode, entry.mushroom_selector });
+                    entry.geode, entry.mushroom_selector, entry.overlay });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -4690,6 +4797,7 @@ namespace terila::world::worldgen {
                             node.fungus = find_fungus(name);
                             node.geode = find_geode(name);
                             node.mushroom_selector = find_mushroom_selector(name);
+                            node.overlay = find_overlay(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -4716,7 +4824,7 @@ namespace terila::world::worldgen {
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
                         node.crevasse, node.freeze, node.delta, node.fungus, node.geode,
-                        node.mushroom_selector });
+                        node.mushroom_selector, node.overlay });
                 }
             }
         }
@@ -4940,6 +5048,15 @@ namespace terila::world::worldgen {
         int find_mushroom_selector(const std::string& name) const {
             for (std::size_t index = 0; index < mushroom_selectors_.size(); ++index) {
                 if (mushroom_selectors_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_overlay(const std::string& name) const {
+            for (std::size_t index = 0; index < overlays_.size(); ++index) {
+                if (overlays_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -7929,6 +8046,24 @@ namespace terila::world::worldgen {
                 });
         }
 
+        // An overlay runs its components in order at one origin, each through its own
+        // placement chain; the random source is shared across the whole overlay.
+        void overlay_feature(Pass& pass, const OverlayFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            static const std::vector<std::uint8_t> no_biomes;
+            for (const OverlayStep& step : feature.steps) {
+                place_from(pass, step.modifiers, no_biomes, random, x, y, z,
+                    [&](int px, int py, int pz) {
+                        if (step.kind == OverlayStep::Kind::Column) {
+                            patch_column(pass, step.column, random, px, py, pz);
+                        }
+                        else {
+                            neighbor_spread(pass, step.spread, random, px, py, pz);
+                        }
+                    });
+            }
+        }
+
         // The single octave noise the geode shell shape reads: the parity noise at octave
         // minus four with amplitude one, which folds into two Perlin octaves with the parity
         // value factor and the usual slightly faster second octave.
@@ -9204,6 +9339,7 @@ namespace terila::world::worldgen {
         std::vector<HugeFungusFeature> funguses_;
         std::vector<GeodeFeature> geodes_;
         std::vector<MushroomSelectorFeature> mushroom_selectors_;
+        std::vector<OverlayFeature> overlays_;
         GeodeNoise geode_noise_;
         std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;

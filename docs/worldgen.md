@@ -798,3 +798,17 @@ Ordered roughly by risk-of-silent-divergence:
 - `minecraft:random_boolean_selector` flips one boolean draw and runs the chosen branch
   placed feature. The mushroom island vegetation feature uses it to pick the red or the
   brown giant from the anchor in the chunk.
+
+## 22. Overlays
+
+- `minecraft:overlay` reads a list of inline placed features. Each component is run in
+  order from the overlay origin, with its own placement chain and with the overlay random
+  source shared through the whole list. A component type this pass does not grow rejects
+  the whole overlay, so a skipped component cannot shift the stream of a later one.
+- The components read are `minecraft:random_neighbor_spread`, which stamps and spreads its
+  block into cells that touch exactly one accepted neighbor, and `minecraft:block_column`,
+  which samples every layer height, cuts the layers where the allowed placement test fails
+  and writes the states in order along its direction.
+- The crimson forest `minecraft:weeping_vines` overlay spreads nether wart blocks and hangs
+  weeping vine columns downward from air cells under netherrack or a wart block. The desert
+  well and basalt pillar overlays use components this pass does not grow yet and stay off.

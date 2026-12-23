@@ -2707,6 +2707,49 @@ TEST(NetherFeatureTest, HugeFungusGrowsStemHatAndWeepingVines) {
     EXPECT_TRUE(anchored);
 }
 
+TEST(NetherFeatureTest, CrimsonForestGrowsWeepingVineOverlay) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:crimson_forest");
+    ASSERT_GE(biome, 0);
+    const std::int32_t netherrack = require_state("minecraft:netherrack");
+    const std::int32_t wart = require_state("minecraft:nether_wart_block");
+    const std::int32_t vine_plant = require_state("minecraft:weeping_vines_plant");
+    const std::int32_t stem = require_state("minecraft:crimson_stem");
+    Scene base(true, 10, biome, -1, netherrack);
+    bool grew = false;
+    bool anchored = false;
+    for (int radius = 0; radius <= 8 && !(grew && anchored); ++radius) {
+        for (int dz = -radius; dz <= radius && !(grew && anchored); ++dz) {
+            for (int dx = -radius; dx <= radius && !(grew && anchored); ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) {
+                    continue;
+                }
+                Scene trial = base;
+                const worldgen::DecorationView view = trial.view(biome, dx, dz);
+                decoration.decoration.decorate(view, decoration.overlay);
+                if (count_state(trial, stem) != 0 || count_state(trial, vine_plant) == 0) {
+                    continue;
+                }
+                grew = true;
+                for (int z = 0; z < 16 && !anchored; ++z) {
+                    for (int x = 0; x < 16 && !anchored; ++x) {
+                        for (int y = Scene::min_y; y < 10 && !anchored; ++y) {
+                            const std::int32_t above = trial.at(x, y + 1, z);
+                            if (trial.at(x, y, z) == vine_plant &&
+                                (above == wart || above == netherrack)) {
+                                anchored = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(grew) << "no chunk without stems grew weeping vines";
+    EXPECT_TRUE(anchored) << "no weeping vine hung below rock or a wart block";
+}
+
 TEST(NetherFeatureTest, WarpedFungusGrowsWithoutWeepingVines) {
     REQUIRE_WORLDGEN_DATA();
     Decoration decoration = make_decoration(12345);
