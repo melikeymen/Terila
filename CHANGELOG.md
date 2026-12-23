@@ -100,6 +100,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The overlay feature grows the weeping vines of the crimson forest from the placed feature
+  data. `minecraft:overlay` runs its inline placed components in order at the same origin,
+  each through its own placement chain. A neighbor spread component and a block column
+  component are read; an overlay with any other component type is left out so the later
+  components never run out of step. Weeping vine columns hang downward from the
+  placement filter and share the overlay random stream. A new test covers weeping vines
+  hanging under the netherrack of a crimson forest ceiling.
 - Huge mushrooms grow in the data-driven decoration pass from the placed feature data of
   the mushroom fields biome. `minecraft:huge_brown_mushroom` and
   `minecraft:huge_red_mushroom` roll the stem height with the rare doubled roll, check the
