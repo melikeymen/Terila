@@ -1,9 +1,9 @@
 # Worldgen — modular redesign plan
 
-Scope: `src/world/worldgen/` (~14k lines) plus its callers
+Scope: `src/world/worldgen/` plus its callers
 (`world_generator.hpp`, `chunk_jobs.cpp`, `column_build.cpp`,
-`connection_chunks.cpp`). Vanilla reference: server 26.4 decompiled
-(`mc/server/26.4/decompiled/net/minecraft/world/level/levelgen/`).
+`connection_chunks.cpp`). The parity target is the world generation
+behaviour and data of vanilla Minecraft 26.4.
 
 This document is a design, not a diff. It inventories what exists, maps it
 onto vanilla's architecture, lists the parity and performance gaps, and

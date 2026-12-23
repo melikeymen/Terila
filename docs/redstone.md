@@ -2,9 +2,9 @@
 
 Scope: `src/world/redstone.hpp` (commit `f8c6063`), its wiring in `src/main.cpp`
 and `src/network/connection*.cpp`, and `tests/world/redstone_test.cpp`.
-Vanilla reference: decompiled 26.4 client sources (`mc/client/26.4/decompiled`),
-primarily `net.minecraft.world.level.redstone.*`, `block.RedStoneWireBlock`,
-`block.piston.*`, `block.ObserverBlock`, `level.block.Blocks`.
+Vanilla reference: the redstone behaviour of Minecraft 26.4
+(`net.minecraft.world.level.redstone.*`, `block.RedStoneWireBlock`,
+`block.piston.*`, `block.ObserverBlock`, `level.block.Blocks`).
 
 The current design is sound: an overlay simulation like the fluid one, fed by
 `block_changed` notifications, with all delayed behaviour expressed as
