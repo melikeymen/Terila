@@ -7634,21 +7634,44 @@ namespace terila::world::worldgen {
             }
         }
 
-        // The single octave noise the geode shell shape reads: the parity noise at octave
-        // minus four with amplitude one, which folds into two Perlin octaves with the parity
-        // value factor and the usual slightly faster second octave.
+        // The geode shell noise: NormalNoise.create(legacy(world_seed), -4, 1.0) — two
+        // Perlin octaves named "octave_-4" off the legacy positional path, the second
+        // sampled slightly faster, at the parity normalization gain.
         struct GeodeNoise {
             Perlin first_;
             Perlin second_;
 
+            // nextLong on the legacy source sign-extends both halves before combining
+            // them, so a negative upper draw borrows into the low word.
+            static std::uint64_t legacy_next_long(detail::LegacyLcg& random) {
+                const std::int64_t upper =
+                    static_cast<std::int32_t>(random.next(32));
+                const std::int64_t lower =
+                    static_cast<std::int32_t>(random.next(32));
+                return static_cast<std::uint64_t>((upper << 32) + lower);
+            }
+
+            static void init_octave(Perlin& noise, std::uint64_t factory_seed) {
+                // The legacy FromHashOf: the java string hash of the octave name xored into
+                // the factory seed, widened into a LegacyLcg. The name is plain ASCII, so
+                // the surrogate pair branch never applies.
+                std::int32_t hash = 0;
+                for (const char c : std::string_view("octave_-4")) {
+                    hash = hash * 31 + static_cast<std::int32_t>(c);
+                }
+                detail::LegacyLcg octave(
+                    static_cast<std::int64_t>(static_cast<std::int32_t>(hash)) ^
+                        static_cast<std::int64_t>(factory_seed));
+                noise.init(octave);
+            }
+
             void init(std::uint64_t world_seed) {
-                RandomSource random = RandomSource::from_seed(world_seed);
-                PositionalFactory first_factory = random.fork_positional();
-                PositionalFactory second_factory = random.fork_positional();
-                RandomSource first_random = first_factory.from_hash_of("octave_-4");
-                RandomSource second_random = second_factory.from_hash_of("octave_-4");
-                first_.init(first_random);
-                second_.init(second_random);
+                // ForkPositional on the legacy source hands out one nextLong per factory.
+                detail::LegacyLcg random(static_cast<std::int64_t>(world_seed));
+                const std::uint64_t first_factory = legacy_next_long(random);
+                const std::uint64_t second_factory = legacy_next_long(random);
+                init_octave(first_, first_factory);
+                init_octave(second_, second_factory);
             }
 
             float get(double x, double y, double z) const {
@@ -7694,6 +7717,11 @@ namespace terila::world::worldgen {
         void geode(Pass& pass, const GeodeFeature& feature, RandomSource& random, int x, int y,
             int z) const {
             const DecorationView& view = *pass.view;
+            // Vanilla refuses the geode when a water source already stands
+            // max_gen_offset/3 above the anchor; the check precedes every draw.
+            if (current(pass, x, y + feature.max_gen_offset / 3, z) == view.water) {
+                return;
+            }
             struct GeodePoint {
                 int x = 0;
                 int y = 0;
