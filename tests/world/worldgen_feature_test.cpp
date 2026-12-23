@@ -2442,6 +2442,21 @@ TEST(OverworldFeatureTest, IceCaveOreSequencePlacesCoalOre) {
     EXPECT_GT(count_state(scene, coal_ore), 0u);
 }
 
+TEST(OverworldFeatureTest, DesertFossilPlacesBoneBlocks) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:desert");
+    ASSERT_GE(biome, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t bone = require_state("minecraft:bone_block[axis=y]");
+    Scene scene(false, 63, biome, -1, stone);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, bone, cx, cz))
+        << "no chunk within 8 placed a fossil";
+    EXPECT_GT(count_block(scene, "minecraft:bone_block"), 0u);
+}
+
 TEST(OverworldFeatureTest, IcicleClusterGrowsFromPackedIceCeiling) {
     REQUIRE_WORLDGEN_DATA();
     Decoration decoration = make_decoration(12345);
