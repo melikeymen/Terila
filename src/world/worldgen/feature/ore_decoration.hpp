@@ -443,7 +443,7 @@ namespace terila::world::worldgen {
                         entry.spike < 0 && entry.iceberg < 0 && entry.crevasse < 0 &&
                         entry.freeze < 0 && entry.delta < 0 && entry.fungus < 0 &&
                         entry.geode < 0 && entry.mushroom_selector < 0 &&
-                        entry.overlay < 0) {
+                        entry.overlay < 0 && entry.sequence < 0) {
                         continue;
                     }
                     RandomSource random = RandomSource::from_seed(static_cast<std::uint64_t>(
@@ -653,6 +653,14 @@ namespace terila::world::worldgen {
                         place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
                             origin_z, [&](int x, int y, int z) {
                                 overlay_feature(pass, feature, random, x, y, z);
+                            });
+                    }
+                    else if (entry.sequence >= 0) {
+                        const SequenceFeature& feature =
+                            sequences_[static_cast<std::size_t>(entry.sequence)];
+                        place_feature(pass, feature.modifiers, feature.biomes, random, origin_x,
+                            origin_z, [&](int x, int y, int z) {
+                                sequence_feature(pass, feature, random, x, y, z);
                             });
                     }
                     else if (entry.freeze >= 0) {
@@ -1393,6 +1401,21 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
+        // One component of a sequence: an inline ore feature with its own placement chain.
+        struct SequenceStep {
+            OreFeature ore;
+            std::vector<Modifier> modifiers;
+        };
+
+        // A sequence: inline placed features run in order at the same origin, and the first
+        // one that places nothing stops the rest.
+        struct SequenceFeature {
+            std::string name;
+            std::vector<SequenceStep> steps;
+            std::vector<Modifier> modifiers;
+            std::vector<std::uint8_t> biomes;
+        };
+
         // The freeze layer: ice on exposed water, a thin snow layer on cold ground and the
         // snowy flag on the blocks that carry one under that snow.
         struct FreezeFeature {
@@ -1483,6 +1506,7 @@ namespace terila::world::worldgen {
             int geode = -1;
             int mushroom_selector = -1;
             int overlay = -1;
+            int sequence = -1;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -3680,6 +3704,82 @@ namespace terila::world::worldgen {
             return !feature.steps.empty();
         }
 
+        // An ore or scattered ore body: the target rules, the size and the discard chance.
+        bool parse_ore_feature(const Json& config, const std::string& name,
+            OreFeature& feature) const {
+            const std::string type = config.value("type", std::string());
+            if (type != "minecraft:ore" && type != "minecraft:scattered_ore") {
+                return false;
+            }
+            feature.name = name;
+            feature.scattered = type == "minecraft:scattered_ore";
+            feature.size = config.value("size", 0);
+            feature.discard = config.value("discard_chance_on_air_exposure", 0.0f);
+            if (feature.size <= 0 || feature.size > 64 || !config.contains("targets") ||
+                !config["targets"].is_array()) {
+                return false;
+            }
+            for (const auto& target : config["targets"]) {
+                if (!target.is_object()) {
+                    continue;
+                }
+                Target parsed;
+                parsed.where = parse_predicate(target.value("target", Json()));
+                const auto state = block_(target.value("state", std::string()));
+                if (!state || parsed.where.kind == Predicate::Kind::Never) {
+                    continue;
+                }
+                parsed.state = *state;
+                feature.targets.push_back(std::move(parsed));
+            }
+            return !feature.targets.empty();
+        }
+
+        // The sequence feature: a non-empty list of inline placed features. Only ore
+        // components are grown here; a sequence with any other component is rejected whole
+        // so the remaining components never run out of step.
+        bool parse_sequence_feature(const Json& config, SequenceFeature& feature) const {
+            if (config.value("type", std::string()) != "minecraft:sequence" ||
+                !config.contains("features") || !config["features"].is_array() ||
+                config["features"].size() == 0) {
+                return false;
+            }
+            for (const auto& entry : config["features"]) {
+                if (!entry.is_object()) {
+                    return false;
+                }
+                const Json& ref = entry.contains("feature") ? entry["feature"] : entry;
+                const Json* target = nullptr;
+                if (ref.is_string()) {
+                    const auto found = configured_.find(ref.get<std::string>());
+                    if (found == configured_.end()) {
+                        return false;
+                    }
+                    target = &found->second;
+                }
+                else if (ref.is_object()) {
+                    target = &ref;
+                }
+                else {
+                    return false;
+                }
+                if (!target->is_object()) {
+                    return false;
+                }
+                const std::string type = target->value("type", std::string());
+                if (type != "minecraft:ore" && type != "minecraft:scattered_ore") {
+                    return false;
+                }
+                SequenceStep step;
+                if (!parse_ore_feature(*target, feature.name, step.ore) ||
+                    !parse_modifiers(entry.value("placement", Json()), step.modifiers)) {
+                    return false;
+                }
+                feature.steps.push_back(std::move(step));
+            }
+            return !feature.steps.empty();
+        }
+
         // An amethyst geode: the layer states, the bud placements, the cannot-replace and
         // invalid block sets, the layer distances, the crack settings and the generation
         // offsets, with the defaults the game reads for every missing key.
@@ -3852,6 +3952,7 @@ namespace terila::world::worldgen {
             std::unordered_map<std::string, int> geode_index_of;
             std::unordered_map<std::string, int> mushroom_selector_index_of;
             std::unordered_map<std::string, int> overlay_index_of;
+            std::unordered_map<std::string, int> sequence_index_of;
             for (const auto& [id, data] : placed_) {
                 const std::string configured = data.value("feature", std::string());
                 const auto found = configured_.find(configured);
@@ -4173,33 +4274,24 @@ namespace terila::world::worldgen {
                     freezes_.push_back(std::move(freeze_feature));
                     continue;
                 }
+                if (configured_type == "minecraft:sequence") {
+                    SequenceFeature sequence_feature;
+                    sequence_feature.name = id;
+                    if (!parse_sequence_feature(config, sequence_feature) ||
+                        !parse_modifiers(data["placement"], sequence_feature.modifiers)) {
+                        continue;
+                    }
+                    sequence_feature.biomes.assign(biome_names_.size(), 0);
+                    sequence_index_of[id] = static_cast<int>(sequences_.size());
+                    sequences_.push_back(std::move(sequence_feature));
+                    continue;
+                }
                 if (configured_type != "minecraft:ore" &&
                     configured_type != "minecraft:scattered_ore") {
                     continue;
                 }
                 OreFeature feature;
-                feature.name = id;
-                feature.scattered = configured_type == "minecraft:scattered_ore";
-                feature.size = config.value("size", 0);
-                feature.discard = config.value("discard_chance_on_air_exposure", 0.0f);
-                if (feature.size <= 0 || feature.size > 64 || !config.contains("targets") ||
-                    !config["targets"].is_array()) {
-                    continue;
-                }
-                for (const auto& target : config["targets"]) {
-                    if (!target.is_object()) {
-                        continue;
-                    }
-                    Target parsed;
-                    parsed.where = parse_predicate(target.value("target", Json()));
-                    const auto state = block_(target.value("state", std::string()));
-                    if (!state || parsed.where.kind == Predicate::Kind::Never) {
-                        continue;
-                    }
-                    parsed.state = *state;
-                    feature.targets.push_back(std::move(parsed));
-                }
-                if (feature.targets.empty() ||
+                if (!parse_ore_feature(config, id, feature) ||
                     !parse_modifiers(data["placement"], feature.modifiers)) {
                     continue;
                 }
@@ -4504,6 +4596,15 @@ namespace terila::world::worldgen {
                                 feature.biomes[static_cast<std::size_t>(biome)] = 1;
                             }
                         }
+                        const auto sequence_index =
+                            sequence_index_of.find(entry.get<std::string>());
+                        if (sequence_index != sequence_index_of.end()) {
+                            SequenceFeature& feature =
+                                sequences_[static_cast<std::size_t>(sequence_index->second)];
+                            if (static_cast<std::size_t>(biome) < feature.biomes.size()) {
+                                feature.biomes[static_cast<std::size_t>(biome)] = 1;
+                            }
+                        }
                     }
                 }
             }
@@ -4546,6 +4647,7 @@ namespace terila::world::worldgen {
             int geode = -1;
             int mushroom_selector = -1;
             int overlay = -1;
+            int sequence = -1;
         };
 
         void build_order() {
@@ -4613,6 +4715,7 @@ namespace terila::world::worldgen {
                             node.geode = find_geode(name);
                             node.mushroom_selector = find_mushroom_selector(name);
                             node.overlay = find_overlay(name);
+                            node.sequence = find_sequence(name);
                                 seen = node_index.emplace(key,
                                     static_cast<int>(nodes.size())).first;
                                 nodes.push_back(std::move(node));
@@ -4707,7 +4810,7 @@ namespace terila::world::worldgen {
                     entry.magma, entry.vines, entry.lake, entry.forest, entry.ice,
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
                     entry.crevasse, entry.freeze, entry.delta, entry.fungus,
-                    entry.geode, entry.mushroom_selector, entry.overlay });
+                    entry.geode, entry.mushroom_selector, entry.overlay, entry.sequence });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -4798,6 +4901,7 @@ namespace terila::world::worldgen {
                             node.geode = find_geode(name);
                             node.mushroom_selector = find_mushroom_selector(name);
                             node.overlay = find_overlay(name);
+                            node.sequence = find_sequence(name);
                             extra.push_back(static_cast<int>(nodes.size()));
                             nodes.push_back(std::move(node));
                         }
@@ -4824,7 +4928,7 @@ namespace terila::world::worldgen {
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
                         node.crevasse, node.freeze, node.delta, node.fungus, node.geode,
-                        node.mushroom_selector, node.overlay });
+                        node.mushroom_selector, node.overlay, node.sequence });
                 }
             }
         }
@@ -5057,6 +5161,15 @@ namespace terila::world::worldgen {
         int find_overlay(const std::string& name) const {
             for (std::size_t index = 0; index < overlays_.size(); ++index) {
                 if (overlays_[index].name == name) {
+                    return static_cast<int>(index);
+                }
+            }
+            return -1;
+        }
+
+        int find_sequence(const std::string& name) const {
+            for (std::size_t index = 0; index < sequences_.size(); ++index) {
+                if (sequences_[index].name == name) {
                     return static_cast<int>(index);
                 }
             }
@@ -8064,6 +8177,29 @@ namespace terila::world::worldgen {
             }
         }
 
+        // A sequence runs its inline placed features in order at the same origin and stops
+        // at the first one that places nothing. A scattered ore always counts as placed.
+        void sequence_feature(Pass& pass, const SequenceFeature& feature, RandomSource& random,
+            int x, int y, int z) const {
+            static const std::vector<std::uint8_t> no_biomes;
+            for (const SequenceStep& step : feature.steps) {
+                bool placed = false;
+                place_from(pass, step.modifiers, no_biomes, random, x, y, z,
+                    [&](int px, int py, int pz) {
+                        if (step.ore.scattered) {
+                            scattered_ore(pass, step.ore, random, px, py, pz);
+                            placed = true;
+                        }
+                        else {
+                            placed |= vein(pass, step.ore, random, px, py, pz);
+                        }
+                    });
+                if (!placed) {
+                    return;
+                }
+            }
+        }
+
         // The single octave noise the geode shell shape reads: the parity noise at octave
         // minus four with amplitude one, which folds into two Perlin octaves with the parity
         // value factor and the usual slightly faster second octave.
@@ -8953,7 +9089,7 @@ namespace terila::world::worldgen {
 
         // The vein body: a line of growing spheres from one end to the other, every sphere
         // written into the cells whose centre falls inside the radius it rolled.
-        void vein(Pass& pass, const OreFeature& feature, RandomSource& random,
+        bool vein(Pass& pass, const OreFeature& feature, RandomSource& random,
             std::int32_t origin_x, std::int32_t origin_y, std::int32_t origin_z) const {
             const DecorationView& view = *pass.view;
             const float direction = random.next_legacy_float() * 3.14159265358979323846f;
@@ -8984,8 +9120,9 @@ namespace terila::world::worldgen {
                 }
             }
             if (!reached) {
-                return;
+                return false;
             }
+            int placed = 0;
 
             std::vector<double> data(static_cast<std::size_t>(feature.size) * 4);
             double largest_radius = 0.0;
@@ -9047,7 +9184,7 @@ namespace terila::world::worldgen {
             const int chunk_z0 = view.cz * 16;
             if (x_start + size_xz < chunk_x0 || x_start > chunk_x0 + 15 ||
                 z_start + size_xz < chunk_z0 || z_start > chunk_z0 + 15) {
-                return;
+                return false;
             }
 
             const std::size_t volume = static_cast<std::size_t>(size_xz) *
@@ -9103,11 +9240,12 @@ namespace terila::world::worldgen {
                                 continue;
                             }
                             tested[index] = 1;
-                            apply(pass, feature, random, x, y, z);
+                            placed += apply(pass, feature, random, x, y, z) ? 1 : 0;
                         }
                     }
                 }
             }
+            return placed > 0;
         }
 
         // One cell inside the vein's box: the first target whose rule accepts the block under
@@ -9124,10 +9262,10 @@ namespace terila::world::worldgen {
                 std::abs(chunk_z - (pass.origin_z >> 4)) <= 1;
         }
 
-        void apply(Pass& pass, const OreFeature& feature, RandomSource& random, int x, int y,
+        bool apply(Pass& pass, const OreFeature& feature, RandomSource& random, int x, int y,
             int z) const {
             if (!writable(pass, x, y, z)) {
-                return;
+                return false;
             }
             const std::int32_t state = current(pass, x, y, z);
             for (const Target& target : feature.targets) {
@@ -9144,11 +9282,12 @@ namespace terila::world::worldgen {
                     }
                 }
                 if (!skip_air_check && touches_air(pass, x, y, z)) {
-                    return;
+                    return false;
                 }
                 write(pass, x, y, z, target.state);
-                return;
+                return true;
             }
+            return false;
         }
 
         void fill_heights(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
@@ -9340,6 +9479,7 @@ namespace terila::world::worldgen {
         std::vector<GeodeFeature> geodes_;
         std::vector<MushroomSelectorFeature> mushroom_selectors_;
         std::vector<OverlayFeature> overlays_;
+        std::vector<SequenceFeature> sequences_;
         GeodeNoise geode_noise_;
         std::vector<BiomeWeather> weather_;
         std::unordered_set<std::int32_t> floor_tag_;

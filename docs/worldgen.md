@@ -812,3 +812,15 @@ Ordered roughly by risk-of-silent-divergence:
 - The crimson forest `minecraft:weeping_vines` overlay spreads nether wart blocks and hangs
   weeping vine columns downward from air cells under netherrack or a wart block. The desert
   well and basalt pillar overlays use components this pass does not grow yet and stay off.
+
+## 23. Sequences
+
+- `minecraft:sequence` reads a non-empty list of inline placed features. Each component runs
+  in order from the sequence origin through its own placement chain and with the shared
+  random source. The first component that places nothing stops the rest. Only ore and
+  scattered ore components are grown here; a sequence with any other component is left out
+  whole so its later components never run out of step.
+- A vein now reports whether it wrote a block, which is what the stop rule reads. A
+  scattered ore always counts as placed. The ice cave ore sequences place their two ore
+  bodies in order; the deep dark sculk patch and sulfur pool sequences use components this
+  pass does not grow yet and stay off.

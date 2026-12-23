@@ -2427,6 +2427,21 @@ TEST(OverworldFeatureTest, PointedDripstoneGrowsFromCaveFloor) {
     EXPECT_GT(count_block(scene, "minecraft:dripstone_block"), 0u);
 }
 
+TEST(OverworldFeatureTest, IceCaveOreSequencePlacesCoalOre) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:ice_caves");
+    ASSERT_GE(biome, 0);
+    const std::int32_t stone = require_state("minecraft:stone");
+    const std::int32_t coal_ore = require_state("minecraft:coal_ore");
+    Scene scene(false, 200, biome, -1, stone);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, coal_ore, cx, cz))
+        << "no chunk within 8 placed ice cave coal ore";
+    EXPECT_GT(count_state(scene, coal_ore), 0u);
+}
+
 TEST(OverworldFeatureTest, IcicleClusterGrowsFromPackedIceCeiling) {
     REQUIRE_WORLDGEN_DATA();
     Decoration decoration = make_decoration(12345);
