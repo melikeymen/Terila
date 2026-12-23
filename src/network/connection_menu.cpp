@@ -134,6 +134,27 @@ namespace terila::network {
                 InvSlot{ entry.item_id, entry.count, entry.components };
         }
 
+        // Whatever the container half still holds goes back to the player: a half-filled
+        // crafting grid, furnace input or an uncollected output would otherwise be
+        // destroyed with the window. This runs after the player region is restored so the
+        // returned stacks merge into the real inventory. The crafting result slot is
+        // virtual — the grid it was computed from comes back instead, so it is skipped.
+        // Plugin windows are the plugin's to keep or drop, so their slots are not the
+        // player's to reclaim here.
+        if (menu_kind_ == kMenuCrafting || menu_kind_ == kMenuFurnace) {
+            const std::int32_t first = menu_kind_ == kMenuCrafting ? 1 : 0;
+            for (std::int32_t i = first; i < offset; ++i) {
+                const auto& entry = menu_slots_[static_cast<std::size_t>(i)];
+                if (entry.item_id == 0 || entry.count <= 0) {
+                    continue;
+                }
+                if (!add_to_inventory(entry.item_id, entry.count, entry.components)) {
+                    LOG_DEBUG(Network, "{}: menu item {} x{} did not fit in inventory",
+                        username_, entry.item_id, entry.count);
+                }
+            }
+        }
+
         menu_open_ = false;
         menu_kind_ = kMenuNone;
         menu_slots_.clear();
