@@ -100,6 +100,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The sequence feature places the ice cave ores from the placed feature data. `minecraft:sequence`
+  runs its inline placed features in order at the same origin, each through its own placement
+  chain and with the shared random source, and stops at the first component that places
+  nothing. A vein reports whether it wrote a block, which is what the stop rule reads, and a
+  scattered ore always counts as placed. Only ore and scattered ore components are read; a
+  sequence with any other component is left out whole so its later components never run out
+  of step. A new test covers ice cave coal ore from its two component sequence.
 - The overlay feature grows the weeping vines of the crimson forest from the placed feature
   data. `minecraft:overlay` runs its inline placed components in order at the same origin,
   each through its own placement chain. A neighbor spread component and a block column
