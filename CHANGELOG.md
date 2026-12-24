@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Carvers and ore veins now use the game's exact sine table: the rounded double-precision
+  index with the special quarter entries, and a negative branch for the sign. Before, the
+  float scale and truncation moved cave radii and vein radii by a block at some points.
+- A waterlogged vegetation patch now plants on the water cells it keeps, in the game's
+  hash-set order, after flooding the patch. Before, clay pools never grew their dripleaves.
 - Revoking an advancement criterion converts the criterion name to a string before it
   erases it from the map. The C++ standard library on Linux has no string_view overload
   for map erase, so the CI build failed while MSVC accepted it.
