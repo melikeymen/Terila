@@ -141,12 +141,34 @@ expect the surface to keep growing between releases.
 ## Logging
 
 Logging is a leveled, scoped, asynchronous pipeline (`src/log/`): 7 levels
-(FATAL → TRACE) across 10 scopes, a bounded queue feeding a writer thread so a
+across 10 scopes, a bounded queue feeding a writer thread so a
 log burst cannot stall the network or worldgen threads, and a ring buffer for
 crash context. Every line carries a millisecond timestamp, level and scope;
 console output is colorised and can be mirrored to a file. The minimum level
-and per-scope masks are set in `main.cpp` (default `INFO`). FATAL terminates
-the process after the line is written.
+and per-scope masks are set in `main.cpp` (default `INFO`).
+
+The levels are ordered by what the operator should do about the line, not by
+how bad the news sounds — which is why ERROR does not swallow the two above
+it:
+
+- **TRACE / DEBUG** — byte-level and per-chunk detail; off in production.
+- **INFO** — normal operation worth a line: connections, chunk streams,
+  startup.
+- **WARN** — something recovered or looks off but the server kept going:
+  a skipped packet, a stale save, a missing optional data file.
+- **ERROR** — an operation failed and its result is missing or wrong, but the
+  server continues: a write failed, a parse rejected, a feature skipped.
+- **CRITICAL** — the server's state may now be inconsistent and a human
+  should look soon. These lines bypass the queue and hit the console/file
+  before the call returns, because they are usually the last ones a crash
+  report is read for.
+- **FATAL** — the process cannot continue (missing `input/`, unrecoverable
+  state). Written synchronously, then the process exits — `log-exit-level`
+  in the server config can raise or disable that (`never`).
+
+So ERROR is "this failed", CRITICAL is "this may have corrupted things",
+FATAL is "this is over" — collapsing them into one ERROR level would hide
+the difference between a dropped packet and a dead process.
 
 Console output looks like:
 
@@ -157,6 +179,7 @@ Console output looks like:
 [20:51:25.001] [INFO] [Chunk] chunk (12, -7) generated in 4.2 ms
 [20:51:26.830] [DEBUG] [Chunk] section (-1, 3) packed: 2 palettes, 61 longs
 [20:51:31.004] [TRACE] [Protocol] packet 0x26 read: 148 bytes
+[20:51:33.100] [CRITICAL] [Chunk] region write failed for (3, -9): disk full
 [20:51:33.912] [FATAL] [Main] input/ not found. cwd=C:\worlds\terila
 ```
 
