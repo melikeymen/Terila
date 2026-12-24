@@ -3,6 +3,7 @@
 #include "world/chunk_encoder.hpp"
 #include "world/chunk_decoder.hpp"
 #include "world/flat_generator.hpp"
+#include "version/mc_version.hpp"
 
 #include <optional>
 #include <string_view>
@@ -106,4 +107,37 @@ TEST(ChunkDecoderTest, TruncatedDataDoesNotCrash) {
     auto wire = encode::encode(chunk);
     auto decoded = decode::decode(wire.data(), wire.size() / 2, 24);
     (void)decoded;  // may fail — that's fine, just must not crash
+}
+TEST(ChunkDecoderTest, MultiBiomeSectionRoundTrips) {
+    // The biome container is 16x16x16 on 26.4 and 4x4x4 on 26.3; the wire has to
+    // carry whichever cell count the target packs.
+    constexpr int cells = TERILA_MC_AT_LEAST(26, 4) ? 4096 : 64;
+    Chunk c;
+    c.x = 0;
+    c.z = 0;
+    c.section_count = 1;
+    c.sections.resize(1);
+    ChunkSection& sec = c.sections[0];
+    sec.block_bits = 0;
+    sec.block_palette = { 0 };
+    sec.block_states.assign(4096, 0);
+    sec.biome_bits = 2;
+    sec.biome_palette = { 10, 20, 30 };
+    sec.biome_states.resize(static_cast<std::size_t>(cells));
+    for (int i = 0; i < cells; ++i) {
+        sec.biome_states[static_cast<std::size_t>(i)] = i % 3;
+    }
+
+    auto wire = encode::encode(c);
+    auto decoded = decode::decode(wire.data(), wire.size(), 1);
+
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->sections.size(), 1u);
+    const ChunkSection& back = decoded->sections[0];
+    EXPECT_EQ(back.biome_bits, 2);
+    ASSERT_EQ(back.biome_palette, (std::vector<std::int32_t>{ 10, 20, 30 }));
+    ASSERT_EQ(back.biome_states.size(), static_cast<std::size_t>(cells));
+    for (int i = 0; i < cells; ++i) {
+        EXPECT_EQ(back.biome_states[static_cast<std::size_t>(i)], i % 3);
+    }
 }

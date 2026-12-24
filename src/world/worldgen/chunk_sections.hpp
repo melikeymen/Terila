@@ -6,6 +6,7 @@
 
 #include "world/chunk.hpp"
 #include "world/simd.hpp"
+#include "version/mc_version.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,8 +14,16 @@
 
 namespace terila::world::worldgen {
 
-    // `biome_at` answers the biome id of one block position. 26.x stores one biome per
-    // block cell, so every cell of the section asks for its own id.
+    // 26.4 resolves a biome for every block, so the section container matches the block
+    // states at 16x16x16. 26.3 keeps one biome per four-block cell: the container is
+    // 4x4x4, indirect palettes stop at three bits, and anything wider reads back through
+    // the global registry.
+    inline constexpr bool kPerBlockBiomes = TERILA_MC_AT_LEAST(26, 4);
+    inline constexpr int kBiomeAxis = kPerBlockBiomes ? 16 : 4;
+    inline constexpr int kBiomeCells = kBiomeAxis * kBiomeAxis * kBiomeAxis;
+
+    // `biome_at` answers the biome id of one block position. 26.4 asks every cell of
+    // the section for its own id; 26.3 asks once per four-block cell, at its centre.
     template<class BiomeAt>
     void write_sections(Chunk& chunk, const std::vector<std::int32_t>& blocks, std::int32_t wx0,
         std::int32_t wz0, int min_y, int section_count, std::int32_t air, std::int32_t water,
@@ -89,27 +98,51 @@ namespace terila::world::worldgen {
                 section.block_palette = std::move(palette);
             }
 
-            // 26.4 stores biomes at full block resolution: the section container is
-            // 16x16x16 like the block states, so every block asks for its own zoomed biome.
+            // The biome cells keep the order the client's index math expects: y outer,
+            // then z, then x inside each axis.
             std::vector<std::int32_t> biome_palette;
-            std::vector<std::int32_t> biome_index(4096, 0);
-            for (int by = 0; by < 16; ++by) {
-                for (int bz = 0; bz < 16; ++bz) {
-                    for (int bx = 0; bx < 16; ++bx) {
-                        const std::int32_t biome_id = biome_at(wx0 + bx,
-                            min_y + sy * 16 + by, wz0 + bz);
-                        std::int32_t index = -1;
-                        for (std::size_t k = 0; k < biome_palette.size(); ++k) {
-                            if (biome_palette[k] == biome_id) {
-                                index = static_cast<std::int32_t>(k);
-                                break;
+            std::vector<std::int32_t> biome_index(kBiomeCells, 0);
+            if (kPerBlockBiomes) {
+                for (int by = 0; by < 16; ++by) {
+                    for (int bz = 0; bz < 16; ++bz) {
+                        for (int bx = 0; bx < 16; ++bx) {
+                            const std::int32_t biome_id = biome_at(wx0 + bx,
+                                min_y + sy * 16 + by, wz0 + bz);
+                            std::int32_t index = -1;
+                            for (std::size_t k = 0; k < biome_palette.size(); ++k) {
+                                if (biome_palette[k] == biome_id) {
+                                    index = static_cast<std::int32_t>(k);
+                                    break;
+                                }
                             }
+                            if (index < 0) {
+                                index = static_cast<std::int32_t>(biome_palette.size());
+                                biome_palette.push_back(biome_id);
+                            }
+                            biome_index[static_cast<std::size_t>((by * 16 + bz) * 16 + bx)] = index;
                         }
-                        if (index < 0) {
-                            index = static_cast<std::int32_t>(biome_palette.size());
-                            biome_palette.push_back(biome_id);
+                    }
+                }
+            }
+            else {
+                for (int cy = 0; cy < 4; ++cy) {
+                    for (int cz = 0; cz < 4; ++cz) {
+                        for (int cx = 0; cx < 4; ++cx) {
+                            const std::int32_t biome_id = biome_at(wx0 + cx * 4 + 2,
+                                min_y + sy * 16 + cy * 4 + 2, wz0 + cz * 4 + 2);
+                            std::int32_t index = -1;
+                            for (std::size_t k = 0; k < biome_palette.size(); ++k) {
+                                if (biome_palette[k] == biome_id) {
+                                    index = static_cast<std::int32_t>(k);
+                                    break;
+                                }
+                            }
+                            if (index < 0) {
+                                index = static_cast<std::int32_t>(biome_palette.size());
+                                biome_palette.push_back(biome_id);
+                            }
+                            biome_index[static_cast<std::size_t>((cy * 4 + cz) * 4 + cx)] = index;
                         }
-                        biome_index[static_cast<std::size_t>((by * 16 + bz) * 16 + bx)] = index;
                     }
                 }
             }
@@ -118,15 +151,30 @@ namespace terila::world::worldgen {
                 section.biome_palette = { biome_palette[0] };
             }
             else {
-                // One biome fills the whole section, so the four thousand index cells are only
-                // written when the section really carries more than one of them.
-                section.biome_states = std::move(biome_index);
                 int bits = 1;
-                while (bits < 8 && (1u << bits) < biome_palette.size()) {
+                while ((1u << bits) < biome_palette.size()) {
                     ++bits;
                 }
-                section.biome_bits = static_cast<std::uint8_t>(bits);
-                section.biome_palette = std::move(biome_palette);
+                if (!kPerBlockBiomes && bits > 3) {
+                    // 26.3 offers no indirect palette past three bits: the client reads
+                    // the container straight through the global registry, so the indices
+                    // resolve to ids here and the palette stays off the wire.
+                    section.biome_bits = 4;
+                    section.biome_palette.clear();
+                    section.biome_states.resize(kBiomeCells);
+                    for (int i = 0; i < kBiomeCells; ++i) {
+                        section.biome_states[static_cast<std::size_t>(i)] =
+                            biome_palette[static_cast<std::size_t>(biome_index[i])];
+                    }
+                }
+                else {
+                    // One biome fills the whole section, so the index cells are only
+                    // written when the section really carries more than one of them.
+                    section.biome_states = std::move(biome_index);
+                    section.biome_bits = static_cast<std::uint8_t>(
+                        kPerBlockBiomes && bits > 8 ? 8 : bits);
+                    section.biome_palette = std::move(biome_palette);
+                }
             }
         }
     }
