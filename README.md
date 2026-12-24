@@ -2,88 +2,176 @@
 
 > **Pre-alpha.** Terila is under active development and not ready for
 > production servers. See [SECURITY.md](SECURITY.md) before running it
-> with untrusted players. [status.md](status.md)
+> with untrusted players. Current parity numbers: [status.md](status.md).
 
-A Minecraft server written from scratch in C++
+A Minecraft server written from scratch in C++. It speaks the real protocol,
+generates real worlds, and stores them in its own region format.
 
-## Build
+## Quickstart
 
-Requires CMake 3.20+ and a C++23 compiler.
+Requires CMake 3.20+, a C++23 compiler, and the game data described below.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
+./build/terila    # terila.exe on Windows
 ```
 
-## Run
+The server listens on `0.0.0.0:25565` and needs an `input/` directory next to
+the executable (or in a parent directory) — see [Input data](#input-data).
+Point a 26.3 or 26.4 client at it and join.
 
-```bash
-./build/Release/terila.exe
-```
-
-Requires an `input/` folder next to the executable (or in a parent directory). Listens on `0.0.0.0:25565`.
-
-## Embedding the data
-
-Every file the server loads goes through one input store, so a build can carry the data
-instead of shipping the directory:
+To ship a single binary with the data compiled in:
 
 ```bash
 cmake -B build -DTERILA_EMBED_INPUT=ON
 ```
 
-The binary then starts without an `input/` folder — `input data: embedded, … files, … MB` in
-the log — while the rest of the code reads exactly as before. The embedded set is every file
-under `TERILA_INPUT_DIR`, collected by one recursive glob in `CMakeLists.txt`, so nothing has
-to be added to a list when the code starts reading a new file. An empty file is skipped with a
-configure warning, and a read of a file that is not there fails with `not compiled in: <path>`
-instead of silently returning nothing. Data is split into 512 KiB chunks so no single array
-carries a whole multi-megabyte file, and the chunks share a translation unit up to 2 MiB of
-data, so the whole data folder is about 130 compiles instead of one per file. Off by default;
-`TERILA_INPUT_DIR` picks which directory is embedded or read at run time.
+The log then reads `input data: embedded, … files, … MB` and no `input/`
+folder is needed. Off by default; `TERILA_INPUT_DIR` selects the directory.
+
+## What works
+
+- **World generation** — overworld, nether and end terrain from the game's own
+  data files: density functions, aquifers, carvers, surface rules, ores,
+  structures, trees and features. Block-for-block parity with vanilla is
+  measured every release in [status.md](status.md) (~98.3% of blocks match on
+  the sampled chunks, biomes at 100%).
+- **Chunk pipeline** — async generation, lighting, heightmaps and the
+  `level_chunk_with_light` packet, streamed per player with a region cache.
+- **Gameplay surface** — block breaking/placing, inventories and menus,
+  crafting, furnaces, boats, advancements, commands, weather sync, mob
+  spawning and AI hooks.
+- **Redstone** — a simulated component model with dust power, repeaters,
+  comparators and pistons; see [docs/redstone.md](docs/redstone.md).
+- **Persistence** — TRF region files with CRC32C, LZ4 and SHA-256
+  (`src/world/trf/`), wire-versioned so stale saves regenerate instead of
+  desyncing clients.
+- **Plugins** — game-server extensions as WebAssembly guests (wasmtime)
+  behind a zero-trust capability system.
+- **Protocol** — 26.3 and 26.4, selected at compile time.
+
+This is a map, not a manual — each area has open edges. The changelog
+([CHANGELOG.md](CHANGELOG.md)) records what landed recently.
+
+## How it fits together
+
+```text
+src/
+  network/    TCP + protocol: handshake, login, play, chunks, menus, GUI
+  protocol/   packet ids and serializers for both releases
+  commands/   the /command dispatcher: nodes, arguments, registry, ~20 commands
+  world/      chunks, lighting, fluids, redstone, block state
+  world/worldgen/   terrain pipeline: density → carve → surface → decorate
+  world/trf/  region-file storage: LZ4, CRC32C, SHA-256, wire versioning
+  entity/     mobs, AI, population
+  item/       items, recipes, loot
+  plugin/     wasmtime host, capabilities, guest ABI
+  server/     plugin runtime glue
+  data/       loader for the extracted game data in input/
+  nbt/        NBT read/write
+  config/     runtime and server configuration
+  version/    release table and per-version feature flags
+  log/        leveled, scoped logging
+```
+
+A column flows one way: `network/connection_chunks.cpp` asks
+`world/chunk_jobs.cpp` for a chunk, the worldgen pipeline fills it, the light
+engine settles it, and `world/chunk_encoder.hpp` serializes it onto the wire.
+Nothing in the pipeline knows about sockets, and nothing in the protocol layer
+knows about biomes.
 
 ## Minecraft versions
 
-The tree carries the supported protocol releases side by side and compiles one of them:
+The tree carries the supported releases side by side and compiles exactly one:
 
 ```bash
-cmake -B build -DTERILA_MC_TARGET=26.4
+cmake -B build -DTERILA_MC_TARGET=26.3   # protocol 777 (default: 26.4, 778)
 ```
 
-26.3 and 26.4 are supported, and 26.4 is the default. 26.3 is the floor; older releases are
-refused at compile time. Release-specific behaviour is kept behind `TERILA_HAS_*` flags instead
-of version comparisons, so adding a release means appending one row and one block of
-differences — see `src/version/README.md`.
+26.3 is the floor; older releases are refused at compile time. Differences
+live behind `TERILA_HAS_*` flags rather than version checks scattered through
+the code — see [src/version/README.md](src/version/README.md).
 
-## Logging
+## Input data
 
-7 levels (FATAL, CRITICAL, ERROR, WARN, INFO, DEBUG, TRACE), 8 scopes. Set `cfg.min_level` in `main.cpp` (default: `INFO`).
+Registry, tag, recipe, loot, advancement and command-tree data load from
+`input/`, generated by the Terila data extractor:
+[github.com/melikeymen/terila-data-extractor](https://github.com/melikeymen/terila-data-extractor).
+`input/` is gitignored.
 
-- Production: `INFO` and above
-- Development: `DEBUG`
-- Byte-level debugging: `TRACE`
-
-```cpp
-LOG_INFO(Network, "new connection");
-LOG_WARN(Protocol, "read_varint: exceeds max 5 bytes (protocol violation)");
-LOG_ERROR(Network, "write failed: {}", error.message());
-LOG_FATAL(Main, "input/ not found. cwd={}", fs::current_path().string());
-```
-
-## Data source
-
-Registry, tag, recipe, loot, advancement and command-tree data are loaded from `input/`, generated by the Terila data extractor. [extractor link](https://github.com/melikeymen/terila-data-extractor); `input/` is gitignored.
-
-One release of the game data per directory keeps both targets usable side by side:
+One release of the game data per directory keeps both targets usable side by
+side:
 
 ```text
 input/26.3/   # extractor 1.0.0-beta.1+26.3
 input/26.4/   # extractor 1.1.0-rc
 ```
 
-The input store reads the directory of the compiled target and falls back to a flat `input/`
-when there is no per-release directory, so a checkout of a single release needs no change.
+The input store reads the directory of the compiled target and falls back to a
+flat `input/` when there is no per-release directory.
+
+## Plugins
+
+Game-server plugins — extensions a server owner writes, not editor or agent
+plugins. They are WebAssembly modules loaded through wasmtime, with an SDK
+under `sdk/terila` and the host side in `src/plugin/`.
+
+The plugin boundary was designed up front as a zero-trust one and has stayed
+that way: every plugin is treated as untrusted code and is granted nothing by
+default. Concretely:
+
+- **Closed capability list** — 18 names like `chat.send`, `world.write`,
+  `packet.read`, `storage.kv` (`src/plugin/capability.hpp`). No wildcards;
+  adding a capability is a deliberate act that commits the host to enforce it.
+- **Grant intersection** — a plugin asks for capabilities in its package; the
+  operator grants them per plugin in `config/plugin-grants/<id>.json`. What the
+  plugin actually holds is the intersection, so a manifest cannot widen itself.
+- **Fail-closed imports** — a capability the plugin was not granted is simply
+  never defined as a host import, so the module fails to instantiate instead of
+  running with a hole in its boundary. Reading a packet and being allowed to
+  cancel it are separate grants (`packet.read` vs `packet.cancel`), and each
+  service gets its own handle.
+- **Per-plugin storage** — `storage.kv` gives each plugin its own key/value
+  file next to the grants, managed by the host.
+
+Plugin support is one of the most actively developed areas of the tree —
+expect the surface to keep growing between releases.
+
+## Logging
+
+Logging is a leveled, scoped, asynchronous pipeline (`src/log/`): 7 levels
+(FATAL → TRACE) across 10 scopes, a bounded queue feeding a writer thread so a
+log burst cannot stall the network or worldgen threads, and a ring buffer for
+crash context. Every line carries a millisecond timestamp, level and scope;
+console output is colorised and can be mirrored to a file. The minimum level
+and per-scope masks are set in `main.cpp` (default `INFO`). FATAL terminates
+the process after the line is written.
+
+Console output looks like:
+
+```text
+[20:51:24.317] [INFO] [Network] new connection from 127.0.0.1:51234
+[20:51:24.402] [WARN] [Protocol] read_varint: exceeds max 5 bytes (protocol violation)
+[20:51:24.517] [ERROR] [Network] write failed: connection reset by peer
+[20:51:25.001] [INFO] [Chunk] chunk (12, -7) generated in 4.2 ms
+[20:51:26.830] [DEBUG] [Chunk] section (-1, 3) packed: 2 palettes, 61 longs
+[20:51:31.004] [TRACE] [Protocol] packet 0x26 read: 148 bytes
+[20:51:33.912] [FATAL] [Main] input/ not found. cwd=C:\worlds\terila
+```
+
+## Documentation
+
+- [status.md](status.md) — measured vanilla parity per release
+- [docs/worldgen.md](docs/worldgen.md) — terrain pipeline design and parity notes
+- [docs/redstone.md](docs/redstone.md) — redstone model
+- [docs/performance.md](docs/performance.md) — benchmarks and hot paths
+- [CHANGELOG.md](CHANGELOG.md) — release notes
 
 ## License
 
 See [LICENSE.txt](LICENSE.txt).
+
+---
+
+*Last updated: December 2026.*
