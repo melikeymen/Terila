@@ -2442,6 +2442,23 @@ TEST(OverworldFeatureTest, IceCaveOreSequencePlacesCoalOre) {
     EXPECT_GT(count_state(scene, coal_ore), 0u);
 }
 
+TEST(OverworldFeatureTest, SulfurPoolSequenceCarvesWaterAndPlacesPotentSulfur) {
+    REQUIRE_WORLDGEN_DATA();
+    Decoration decoration = make_decoration(12345);
+    const int biome = decoration.decoration.biome_id("minecraft:sulfur_caves");
+    ASSERT_GE(biome, 0);
+    const std::int32_t sulfur = require_state("minecraft:sulfur");
+    const std::int32_t potent = require_state(
+        "minecraft:potent_sulfur[potent_sulfur_state=wet]");
+    Scene scene(false, 10, biome, -1, sulfur);
+    int cx = 0;
+    int cz = 0;
+    ASSERT_TRUE(decorate_until(decoration, biome, scene, potent, cx, cz))
+        << "no chunk within 8 grew a sulfur pool";
+    EXPECT_GT(count_state(scene, potent), 0u);
+    EXPECT_GT(count_block(scene, "minecraft:water"), 0u);
+}
+
 TEST(OverworldFeatureTest, DesertFossilPlacesBoneBlocks) {
     REQUIRE_WORLDGEN_DATA();
     Decoration decoration = make_decoration(12345);

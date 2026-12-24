@@ -1147,7 +1147,9 @@ namespace terila::world::worldgen {
             std::int32_t fluid = -1;
             std::int32_t barrier = -1;
             std::int32_t cave_air = 0;
+            std::int32_t ice = -1;
             bool barrier_air = false;
+            bool water_fluid = false;
             BlockPredicate can_place_feature;
             BlockPredicate can_replace_with_air_or_fluid;
             BlockPredicate can_replace_with_barrier;
@@ -1411,9 +1413,15 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> biomes;
         };
 
-        // One component of a sequence: an inline ore feature with its own placement chain.
+        // One component of a sequence: an inline feature with its own placement chain, an
+        // ore body, a lake or a single block provider.
         struct SequenceStep {
+            enum class Kind : std::uint8_t { Ore, Lake, SimpleBlock };
+
+            Kind kind = Kind::Ore;
             OreFeature ore;
+            LakeFeature lake;
+            std::int32_t state = -1;
             std::vector<Modifier> modifiers;
         };
 
@@ -2982,15 +2990,23 @@ namespace terila::world::worldgen {
                 !parse_state_spec(config.value("barrier", Json()), barrier)) {
                 return false;
             }
-            if (fluid.block != "minecraft:lava") {
+            if (fluid.block != "minecraft:lava" && fluid.block != "minecraft:water") {
                 return false;
             }
+            feature.water_fluid = fluid.block == "minecraft:water";
             feature.fluid = resolve_state(fluid.block, fluid.properties);
             feature.barrier = resolve_state(barrier.block, barrier.properties);
             if (feature.fluid < 0 || feature.barrier < 0) {
                 return false;
             }
             feature.barrier_air = barrier.block == "minecraft:air";
+            if (feature.water_fluid) {
+                const auto ice = block_("minecraft:ice");
+                if (!ice) {
+                    return false;
+                }
+                feature.ice = *ice;
+            }
             const auto cave_air = block_("minecraft:cave_air");
             const auto fallback_air = block_("minecraft:air");
             feature.cave_air = cave_air ? *cave_air : (fallback_air ? *fallback_air : 0);
@@ -3788,9 +3804,9 @@ namespace terila::world::worldgen {
             return !feature.targets.empty();
         }
 
-        // The sequence feature: a non-empty list of inline placed features. Only ore
-        // components are grown here; a sequence with any other component is rejected whole
-        // so the remaining components never run out of step.
+        // The sequence feature: a non-empty list of inline placed features. Only ore,
+        // scattered ore and single block components are grown here; a sequence with any other
+        // component is rejected whole so the remaining components never run out of step.
         bool parse_sequence_feature(const Json& config, SequenceFeature& feature) const {
             if (config.value("type", std::string()) != "minecraft:sequence" ||
                 !config.contains("features") || !config["features"].is_array() ||
@@ -3820,12 +3836,34 @@ namespace terila::world::worldgen {
                     return false;
                 }
                 const std::string type = target->value("type", std::string());
-                if (type != "minecraft:ore" && type != "minecraft:scattered_ore") {
+                SequenceStep step;
+                if (type == "minecraft:ore" || type == "minecraft:scattered_ore") {
+                    step.kind = SequenceStep::Kind::Ore;
+                    if (!parse_ore_feature(*target, feature.name, step.ore)) {
+                        return false;
+                    }
+                }
+                else if (type == "minecraft:lake") {
+                    step.kind = SequenceStep::Kind::Lake;
+                    if (!parse_lake_feature(*target, step.lake)) {
+                        return false;
+                    }
+                }
+                else if (type == "minecraft:simple_block") {
+                    StateSpec spec;
+                    if (!parse_state_spec(target->value("to_place", Json()), spec)) {
+                        return false;
+                    }
+                    step.kind = SequenceStep::Kind::SimpleBlock;
+                    step.state = resolve_state(spec.block, spec.properties);
+                    if (step.state < 0) {
+                        return false;
+                    }
+                }
+                else {
                     return false;
                 }
-                SequenceStep step;
-                if (!parse_ore_feature(*target, feature.name, step.ore) ||
-                    !parse_modifiers(entry.value("placement", Json()), step.modifiers)) {
+                if (!parse_modifiers(entry.value("placement", Json()), step.modifiers)) {
                     return false;
                 }
                 feature.steps.push_back(std::move(step));
@@ -6573,11 +6611,11 @@ namespace terila::world::worldgen {
         // A lake: carve the merged ellipsoid spots into the rock. The boundary ring must
         // keep its lid above the lava and its rock below the waterline, then the spots
         // become lava or cave air and the surrounding solid ring becomes stone.
-        void lake(Pass& pass, const LakeFeature& feature, RandomSource& random, int x, int y,
+        bool lake(Pass& pass, const LakeFeature& feature, RandomSource& random, int x, int y,
             int z) const {
             const DecorationView& view = *pass.view;
             if (y <= view.min_y + 4) {
-                return;
+                return false;
             }
             const int base_x = x - 8;
             const int base_y = y - 4;
@@ -6635,13 +6673,13 @@ namespace terila::world::worldgen {
                         const int pz = base_z + zz;
                         const std::int32_t state = current(pass, px, py, pz);
                         if (yy >= 4 && is_liquid(state)) {
-                            return;
+                            return false;
                         }
                         if (yy < 4 && !is_solid(state) && state != fluid) {
-                            return;
+                            return false;
                         }
                         if (!feature.can_place_feature.matches(pass, px, py, pz)) {
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -6688,6 +6726,26 @@ namespace terila::world::worldgen {
                     }
                 }
             }
+            if (feature.water_fluid && feature.ice >= 0) {
+                for (int xx = 0; xx < 16; ++xx) {
+                    for (int zz = 0; zz < 16; ++zz) {
+                        const int px = base_x + xx;
+                        const int py = base_y + 4;
+                        const int pz = base_z + zz;
+                        const int biome = view.biome_at ? view.biome_at(px, py, pz) : -1;
+                        if (biome < 0 ||
+                            freeze_warm_enough_to_rain(biome, px, py, pz, view) ||
+                            current(pass, px, py, pz) != view.water ||
+                            !feature.can_replace_with_air_or_fluid.matches(pass, px, py, pz)) {
+                            continue;
+                        }
+                        if (writable(pass, px, py, pz)) {
+                            write(pass, px, py, pz, feature.ice);
+                        }
+                    }
+                }
+            }
+            return true;
         }
 
         // A forest rock: walk down until the cell below accepts the mound, then grow up to
@@ -8520,7 +8578,8 @@ namespace terila::world::worldgen {
         }
 
         // A sequence runs its inline placed features in order at the same origin and stops
-        // at the first one that places nothing. A scattered ore always counts as placed.
+        // at the first one that places nothing. A scattered ore and a single block always
+        // count as placed when their write fits the zone.
         void sequence_feature(Pass& pass, const SequenceFeature& feature, RandomSource& random,
             int x, int y, int z) const {
             static const std::vector<std::uint8_t> no_biomes;
@@ -8528,7 +8587,16 @@ namespace terila::world::worldgen {
                 bool placed = false;
                 place_from(pass, step.modifiers, no_biomes, random, x, y, z,
                     [&](int px, int py, int pz) {
-                        if (step.ore.scattered) {
+                        if (step.kind == SequenceStep::Kind::Lake) {
+                            placed |= lake(pass, step.lake, random, px, py, pz);
+                        }
+                        else if (step.kind == SequenceStep::Kind::SimpleBlock) {
+                            if (writable(pass, px, py, pz)) {
+                                write(pass, px, py, pz, step.state);
+                                placed = true;
+                            }
+                        }
+                        else if (step.ore.scattered) {
                             scattered_ore(pass, step.ore, random, px, py, pz);
                             placed = true;
                         }
