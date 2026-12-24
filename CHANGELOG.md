@@ -100,6 +100,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The water lake and the sequence single block component let the sulfur pool feature grow.
+  `minecraft:lake` now accepts a water fluid with the ice pass that follows the barrier
+  step, and `minecraft:sequence` grows lake and `minecraft:simple_block` components, the
+  single block writing its resolved state at its anchor. The sulfur caves sulfur pool sequence now carves its water
+  pool and places the wet potent sulfur block under it. A new test covers the sulfur pool.
 - The fossil feature grows the desert, swamp and mangrove swamp fossils from the placed
   feature data. `minecraft:fossil` reads its base and overlay template lists from the
   extracted structure templates, rolls the quarter turn and the template index, lowers the

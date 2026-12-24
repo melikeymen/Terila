@@ -602,14 +602,16 @@ Ordered roughly by risk-of-silent-divergence:
 
 ## 14. Lava lakes, forest rocks and blue ice
 
-- `minecraft:lake` accepts only the lava fluid config. The anchor must sit four blocks
+- `minecraft:lake` accepts the lava and water fluid configs. The anchor must sit four blocks
   above the bottom; the grid origin shifts by (-8, -4, -8) and four to eight ellipsoid
   spots are rolled into a 16 x 16 x 8 grid. The boundary ring is checked cell by cell:
   liquid above the fourth layer or non-solid rock below it rejects the whole lake, the
   same as a failed `can_place_feature` predicate. The spots then become lava or cave air
   where `can_replace_with_air_or_fluid` holds, and the solid edge ring becomes the barrier
   block where `can_replace_with_barrier` holds and either it lies below the fourth layer
-  or the coin roll succeeds.
+  or the coin roll succeeds. A water lake also runs the game's ice pass: each column at
+  the fourth layer takes ice when the biome is cold enough, the cell holds water and
+  `can_replace_with_air_or_fluid` holds.
 - `minecraft:block_blob` walks down from the anchor while the cell below is not accepted
   by `can_place_on`. Three clumps follow, each sized by three rolls of 0 or 1 and written
   inside its box where the distance to the centre fits the clump radius. The centre then
@@ -817,13 +819,14 @@ Ordered roughly by risk-of-silent-divergence:
 
 - `minecraft:sequence` reads a non-empty list of inline placed features. Each component runs
   in order from the sequence origin through its own placement chain and with the shared
-  random source. The first component that places nothing stops the rest. Only ore and
-  scattered ore components are grown here; a sequence with any other component is left out
-  whole so its later components never run out of step.
+  random source. The first component that places nothing stops the rest. Ore, scattered
+  ore, lake and single block components are grown here; a sequence with any other component
+  is left out whole so its later components never run out of step.
 - A vein now reports whether it wrote a block, which is what the stop rule reads. A
-  scattered ore always counts as placed. The ice cave ore sequences place their two ore
-  bodies in order; the deep dark sculk patch and sulfur pool sequences use components this
-  pass does not grow yet and stay off.
+  scattered ore always counts as placed, and a single block component counts as placed when
+  its write fits the zone and writes its resolved `to_place` state at the anchor. The ice
+  cave ore sequences place their two ore bodies in order; the deep dark sculk patch
+  sequence uses a component this pass does not grow yet and stays off.
 
 ## 24. Fossils
 
@@ -839,3 +842,13 @@ Ordered roughly by risk-of-silent-divergence:
   a cell whose world block is in the protected tag, and a block match rule rewrites the
   template state; a template placement starts with its palette draw. The desert, swamp and
   mangrove swamp fossils now grow.
+
+## 25. Sulfur pools
+
+- A `minecraft:simple_block` sequence component resolves its `to_place` state and writes
+  it at the anchor of its placement chain. The sulfur pool sequence uses it to put the wet
+  potent sulfur block under the water after the lake carves the pool.
+- The sulfur caves `minecraft:sulfur_pool` sequence runs its water lake first. The lake
+  component carves the water body into the sulfur floor, wraps it in the sulfur barrier and
+  reports whether it placed; then the single block component scans down for the solid block
+  under the water to place the potent sulfur.
