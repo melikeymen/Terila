@@ -17,6 +17,7 @@
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
 #include "world/worldgen/density/noise.hpp"
+#include "world/worldgen/java_random.hpp"
 #include "world/worldgen/structures/template.hpp"
 #include "log/logger.hpp"
 
@@ -8737,17 +8738,30 @@ namespace terila::world::worldgen {
 
         // The single octave noise the geode shell shape reads: the parity noise at octave
         // minus four with amplitude one, which folds into two Perlin octaves with the parity
-        // value factor and the usual slightly faster second octave.
+        // value factor and the usual slightly faster second octave. The game builds this
+        // noise from its legacy generator, not the xoroshiro source the terrain uses: two
+        // positional seeds come from the legacy stream, each octave seeds itself from the
+        // Java hash of its name, and the Perlin table draws legacy doubles and ints.
         struct GeodeNoise {
             Perlin first_;
             Perlin second_;
 
+            static std::int32_t java_hash(std::string_view text) {
+                std::uint32_t hash = 0;
+                for (const char c : text) {
+                    hash = hash * 31u + static_cast<std::uint8_t>(c);
+                }
+                return static_cast<std::int32_t>(hash);
+            }
+
             void init(std::uint64_t world_seed) {
-                RandomSource random = RandomSource::from_seed(world_seed);
-                PositionalFactory first_factory = random.fork_positional();
-                PositionalFactory second_factory = random.fork_positional();
-                RandomSource first_random = first_factory.from_hash_of("octave_-4");
-                RandomSource second_random = second_factory.from_hash_of("octave_-4");
+                LegacyRandom random(world_seed);
+                const std::uint64_t first_seed = static_cast<std::uint64_t>(random.next_long());
+                const std::uint64_t second_seed = static_cast<std::uint64_t>(random.next_long());
+                const std::uint64_t name =
+                    static_cast<std::uint64_t>(java_hash("octave_-4"));
+                LegacyRandom first_random(first_seed ^ name);
+                LegacyRandom second_random(second_seed ^ name);
                 first_.init(first_random);
                 second_.init(second_random);
             }
