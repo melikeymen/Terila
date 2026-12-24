@@ -17,8 +17,9 @@ cmake --build build --config Release
 ./build/terila    # terila.exe on Windows
 ```
 
-The server listens on `0.0.0.0:25565` and needs an `input/` directory next to
-the executable (or in a parent directory) — see [Input data](#input-data).
+The server listens on `0.0.0.0:25565` by default and needs an `input/`
+directory next to the executable (or in a parent directory) — see
+[Input data](#input-data).
 Point a 26.3 or 26.4 client at it and join.
 
 To ship a single binary with the data compiled in:
