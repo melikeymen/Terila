@@ -22,15 +22,39 @@
 
 namespace terila::world::worldgen {
 
-    // The circle the game's float sines come from: 65536 steps, evaluated where it is needed
-    // instead of stored.
-    inline float float_sin(float value) {
-        const int index = static_cast<int>(value * 10430.378f) & 65535;
-        return static_cast<float>(std::sin(static_cast<double>(index) * 9.5873799e-5));
+    // The 65536 step sine table the game samples: integer index, nearest step via the +0.5
+    // offset, and the sign handled before indexing so a negative angle keeps its sign.
+    inline float sin_table_entry(int index) {
+        switch (index) {
+        case 0: return 0.0f;
+        case 16384: return 1.0f;
+        case 32768: return 0.0f;
+        case 49152: return -1.0f;
+        default:
+            return static_cast<float>(std::sin(static_cast<double>(index) / 10430.378350470453));
+        }
     }
 
-    inline float float_cos(double value) {
-        return float_sin(static_cast<float>(value + 1.5707963267948966));
+    inline float math_sin(double value) {
+        constexpr double scale = 10430.378350470453;
+        if (value >= 0.0) {
+            const int index = static_cast<int>(static_cast<long long>(value * scale + 0.5) & 65535LL);
+            return sin_table_entry(index);
+        }
+        const int index = static_cast<int>(static_cast<long long>(-value * scale + 0.5) & 65535LL);
+        return -sin_table_entry(index);
+    }
+
+    inline float math_cos(double value) {
+        constexpr double scale = 10430.378350470453;
+        if (value >= 0.0) {
+            const int index = static_cast<int>(
+                static_cast<long long>(value * scale + 16384.0 + 0.5) & 65535LL);
+            return sin_table_entry(index);
+        }
+        const int index = static_cast<int>(
+            static_cast<long long>(-value * scale + 16384.0 + 0.5) & 65535LL);
+        return sin_table_entry(index);
     }
 
     // A float a carver draws for one of its numbers: a single value, a flat range, or a range
@@ -465,7 +489,7 @@ namespace terila::world::worldgen {
 
             void room(double x, double y, double z, float thickness, double y_scale,
                 double floor_level) {
-                const double horizontal = 1.5 + static_cast<double>(float_sin(1.5707964f) *
+                const double horizontal = 1.5 + static_cast<double>(math_sin(1.5707964) *
                     thickness);
                 const double vertical = horizontal * y_scale;
                 ellipsoid(x + 1.0, y, z, horizontal, vertical,
@@ -488,14 +512,15 @@ namespace terila::world::worldgen {
                 float yaw_drift = 0.0f;
 
                 for (int walked = step; walked < distance; ++walked) {
-                    const double horizontal = 1.5 + static_cast<double>(float_sin(
-                        static_cast<float>(3.1415927f * static_cast<float>(walked) /
-                            static_cast<float>(distance))) * thickness);
+                    const float quarter = 3.1415927f * static_cast<float>(walked) /
+                        static_cast<float>(distance);
+                    const double horizontal = 1.5 + static_cast<double>(
+                        math_sin(static_cast<double>(quarter)) * thickness);
                     const double vertical = horizontal * start_vertical_scale;
-                    const float lean = float_cos(static_cast<double>(pitch));
-                    x += static_cast<double>(float_cos(static_cast<double>(yaw)) * lean);
-                    y += static_cast<double>(float_sin(pitch));
-                    z += static_cast<double>(float_sin(static_cast<double>(yaw)) * lean);
+                    const float lean = math_cos(static_cast<double>(pitch));
+                    x += static_cast<double>(math_cos(static_cast<double>(yaw)) * lean);
+                    y += static_cast<double>(math_sin(static_cast<double>(pitch)));
+                    z += static_cast<double>(math_sin(static_cast<double>(yaw)) * lean);
                     pitch *= steep ? 0.92f : 0.7f;
                     pitch += pitch_drift * 0.1f;
                     yaw += yaw_drift * 0.1f;
@@ -561,9 +586,10 @@ namespace terila::world::worldgen {
                 float yaw_drift = 0.0f;
 
                 for (int walked = step; walked < distance; ++walked) {
-                    double horizontal = 1.5 + static_cast<double>(float_sin(
-                        static_cast<float>(static_cast<float>(walked) * 3.1415927f /
-                            static_cast<float>(distance))) * thickness);
+                    const float quarter = static_cast<float>(walked) * 3.1415927f /
+                        static_cast<float>(distance);
+                    double horizontal = 1.5 + static_cast<double>(
+                        math_sin(static_cast<double>(quarter)) * thickness);
                     double vertical = horizontal * y_scale;
                     horizontal *= static_cast<double>(carver_.horizontal_radius_factor
                         .sample(random));
@@ -573,11 +599,11 @@ namespace terila::world::worldgen {
                         carver_.vertical_radius_center_factor * middle;
                     vertical = static_cast<double>(factor) * vertical *
                         (0.75 + random.next_float() * 0.25);
-                    const float lean = float_cos(static_cast<double>(pitch));
-                    const float drop = float_sin(pitch);
-                    x += static_cast<double>(float_cos(static_cast<double>(yaw)) * lean);
+                    const float lean = math_cos(static_cast<double>(pitch));
+                    const float drop = math_sin(static_cast<double>(pitch));
+                    x += static_cast<double>(math_cos(static_cast<double>(yaw)) * lean);
                     y += static_cast<double>(drop);
-                    z += static_cast<double>(float_sin(static_cast<double>(yaw)) * lean);
+                    z += static_cast<double>(math_sin(static_cast<double>(yaw)) * lean);
                     pitch *= 0.7f;
                     pitch += pitch_drift * 0.05f;
                     yaw += yaw_drift * 0.05f;

@@ -5645,13 +5645,7 @@ namespace terila::world::worldgen {
             return static_cast<std::int64_t>(mixed ^ seed_);
         }
 
-        // The game's sine lookup table over 65536 steps, used by the vein radius curve.
-        static double mth_sin(double value) {
-            const int index = static_cast<int>(value * 10430.378f) & 65535;
-            return static_cast<double>(static_cast<float>(
-                std::sin(static_cast<double>(index) * 9.587379924285257e-5)));
-        }
-
+        // The game's sine lookup table over 65536 steps.
         static const std::array<float, 65536>& mth_sine_table() {
             static const std::array<float, 65536> table = [] {
                 std::array<float, 65536> values{};
@@ -9626,6 +9620,13 @@ namespace terila::world::worldgen {
                     write(pass, pos[0], pos[1], pos[2], pass.view->water);
                 }
             }
+            // A waterlogged patch plants on the water cells it kept, not on the ground above
+            // them, and walks that set in the game's hash order after the flood is done.
+            java_hashset_order(flooded);
+            for (auto& pos : flooded) {
+                pos[1] -= (body.ceiling ? -1 : 1);
+            }
+            patch_vegetation(pass, body, random, flooded);
         }
 
         // The vein body: a line of growing spheres from one end to the other, every sphere
@@ -9674,8 +9675,8 @@ namespace terila::world::worldgen {
                 const double zz = z0 + static_cast<double>(progress) * (z1 - z0);
                 const double ss = random.next_legacy_double() *
                     static_cast<double>(feature.size) / 16.0;
-                const double radius = ((mth_sin(static_cast<double>(
-                    3.1415927410125732f * progress)) + 1.0) * ss + 1.0) / 2.0;
+                const double radius = ((static_cast<double>(mth_sin_exact(static_cast<double>(
+                    3.1415927410125732f * progress))) + 1.0) * ss + 1.0) / 2.0;
                 const std::size_t base = static_cast<std::size_t>(i) * 4;
                 data[base + 0] = xx;
                 data[base + 1] = yy;
