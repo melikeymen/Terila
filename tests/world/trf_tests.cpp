@@ -334,6 +334,30 @@ TEST(TrfRegionTest, WritesABlankRegionFileAgain) {
     EXPECT_EQ(loaded, payload);
 }
 
+TEST(TrfRegionTest, TellsACurrentWireLayoutFromAnOlderSave) {
+    TempDir dir;
+    auto opened = trf::TrfRegion::open(dir.path() / "r.1.0.trf", region_options());
+    ASSERT_TRUE(opened.has_value());
+    auto& region = **opened;
+
+    std::vector<std::byte> loaded;
+    const auto payload = payload_bytes(512, 3);
+    ASSERT_TRUE(region.save_chunk(1, 1, as_span(payload),
+        trf::chunk_flags(false, true, true)).has_value());
+    const auto current = region.load_chunk(1, 1, loaded);
+    ASSERT_TRUE(current.has_value());
+    EXPECT_TRUE(current->wire_current);
+
+    // A slot written before the layout was tagged lacks the flag but still loads.
+    const auto old_flags = static_cast<std::uint8_t>(
+        trf::slot_flags::wire_ready | trf::slot_flags::light_full);
+    ASSERT_TRUE(region.save_chunk(2, 2, as_span(payload), old_flags).has_value());
+    const auto older = region.load_chunk(2, 2, loaded);
+    ASSERT_TRUE(older.has_value());
+    EXPECT_TRUE(older->present);
+    EXPECT_FALSE(older->wire_current);
+}
+
 TEST(TrfRegionTest, TheLightFullFlagSurvivesTheRoundTrip) {
     TempDir dir;
     auto opened = trf::TrfRegion::open(dir.path() / "r.1.0.trf", region_options());

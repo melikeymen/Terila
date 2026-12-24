@@ -1,9 +1,11 @@
 #include "world/chunk_jobs.hpp"
 
 #include "log/logger.hpp"
+#include "world/chunk_decoder.hpp"
 #include "world/chunk_encoder.hpp"
 #include "world/trf/trf_store.hpp"
 #include "world/world_context.hpp"
+#include "world/worldgen/dimension.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -82,14 +84,27 @@ namespace terila::world {
                 }
                 else if (loaded->present && !loaded->tombstone && !loaded->edited &&
                     loaded->light_full) {
-                    // A column saved before any edit is exactly what the generator produces,
-                    // so its bytes go out as they are instead of being decoded, diffed and
-                    // encoded again.
-                    prepared.source = ColumnSource::Stored;
-                    prepared.encoded.assign(
-                        reinterpret_cast<const std::uint8_t*>(stored.data()),
-                        reinterpret_cast<const std::uint8_t*>(stored.data()) + stored.size());
-                    return prepared;
+                    // A save from before the wire layout was tagged is decoded once: a
+                    // payload in another layout cannot go to the client, so the column is
+                    // generated again in the current layout instead.
+                    const int sections = terila::world::worldgen::dimension_type_of(kind)
+                        .height / 16;
+                    const bool usable = loaded->wire_current ||
+                        decode::validates_wire(
+                            reinterpret_cast<const std::uint8_t*>(stored.data()),
+                            stored.size(), sections);
+                    if (usable) {
+                        // A column saved before any edit is exactly what the generator
+                        // produces, so its bytes go out as they are instead of being decoded,
+                        // diffed and encoded again.
+                        prepared.source = ColumnSource::Stored;
+                        prepared.encoded.assign(
+                            reinterpret_cast<const std::uint8_t*>(stored.data()),
+                            reinterpret_cast<const std::uint8_t*>(stored.data()) + stored.size());
+                        return prepared;
+                    }
+                    LOG_DEBUG(Chunk, "stored column ({}, {}) uses an older wire layout, "
+                        "regenerating", cx, cz);
                 }
             }
 

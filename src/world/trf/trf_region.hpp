@@ -37,6 +37,9 @@ namespace terila::world::trf {
         bool tombstone = false;
         std::uint32_t generation = 0;
         bool wire_ready = false;
+        // The payload was saved in the wire layout this build encodes. Older saves are checked
+        // by the reader before they are streamed.
+        bool wire_current = false;
         bool edited = false;
         // The stored light was computed by the current light rules. Saves from before the
         // rules knew about light sources carry false here, which is what tells the loader to

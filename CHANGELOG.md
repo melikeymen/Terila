@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A 26.3 client no longer crashes while the chunks load. Stored chunk payloads are tagged
+  with the wire layout that wrote them, and a save from before the tag is decoded once
+  before it is streamed. A world written while the 26.3 encoder packed 26.4 biome
+  containers is regenerated in the current layout instead of being sent as the old bytes,
+  which desynced the client's section reader and ended in an IndexOutOfBoundsException.
 - The amethyst geode shell noise is now built from the game's legacy generator with the
   Java hash of the octave name, as the game builds it. Before, the noise came from the
   xoroshiro source and a different positional factory, so every geode shape and layer

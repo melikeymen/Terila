@@ -57,6 +57,14 @@
       }
     },
     {
+      "name": "x64-release-263",
+      "displayName": "x64 Release 26.3 — protocol 777",
+      "inherits": "x64-release",
+      "cacheVariables": {
+        "TERILA_MC_TARGET": "26.3"
+      }
+    },
+    {
       "name": "x64-release-264",
       "displayName": "x64 Release 26.4 — protocol 778",
       "inherits": "x64-release",
@@ -102,6 +110,10 @@
     {
       "name": "x64-debug-264",
       "configurePreset": "x64-debug-264"
+    },
+    {
+      "name": "x64-release-263",
+      "configurePreset": "x64-release-263"
     },
     {
       "name": "x64-release-264",

@@ -35,6 +35,7 @@ namespace terila::world::trf {
         bool edited() const noexcept { return (flags & slot_flags::edited) != 0; }
         bool wire_ready() const noexcept { return (flags & slot_flags::wire_ready) != 0; }
         bool light_full() const noexcept { return (flags & slot_flags::light_full) != 0; }
+        bool wire_current() const noexcept { return (flags & slot_flags::wire_current) != 0; }
 
         // §16: the canonical tombstone references nothing and is therefore exempt from the
         // record bounds. It must be recognised before the codec rules, because compression 0
