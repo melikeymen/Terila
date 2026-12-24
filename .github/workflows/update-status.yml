@@ -249,6 +249,15 @@ jobs:
             done
           done
 
+      # The first classpath entry is the server jar itself; its world generation bytecode is
+      # counted next to the decision points in src/world/worldgen for the coverage row.
+      - name: Count decision points on both sides
+        run: |
+          python tools/status/branch_count.py \
+            --jar "${SERVER_CLASSPATH%%:*}" \
+            --root . \
+            --output "$RUNNER_TEMP/branches.json"
+
       # One measurement per release, and one report per release. The measurement is not kept:
       # the report is written from it here, and the index job below lists the reports, so each
       # release keeps its own numbers and its own input directory.
@@ -262,6 +271,7 @@ jobs:
             --extract-seconds "$EXTRACT_SECONDS" \
             --server-seconds "$SERVER_SECONDS" \
             --terila-seconds "$TERILA_SECONDS" \
+            --branches "$RUNNER_TEMP/branches.json" \
             --output "status/${{ matrix.version }}.md"
 
       - name: Commit the report when it changed

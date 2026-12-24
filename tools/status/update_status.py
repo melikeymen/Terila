@@ -15,6 +15,7 @@ report without the index repeating a number that is not in it.
 import argparse
 import datetime
 import glob
+import json
 import os
 import re
 import sys
@@ -87,6 +88,25 @@ def render(measurement, generated):
     for entry in measurement["bands"]:
         lines.append("| %s | %d | %d | %.2f%% |"
                      % (entry["band"], entry["wrong"], entry["total"], entry["percent"]))
+
+    branches = measurement.get("branches")
+    if branches and "vanilla" in branches:
+        lines += [
+            "",
+            "### Decision points",
+            "",
+            "Crude coverage proxy, not a parity measure: conditional branches and switches "
+            "in the vanilla world generation bytecode against `if`/`else`/`case`/ternary/"
+            "`&&`/`||` in `src/world/worldgen`.",
+            "",
+            "| Side | Scope | Decision points |",
+            "| --- | --- | --- |",
+            "| Vanilla %s | `%s` | %d |"
+            % (measurement["minecraft_version"], branches.get("vanilla_scope", "?"),
+               branches["vanilla"]),
+            "| Terila | `%s` | %d |"
+            % (branches.get("terila_scope", "src/world/worldgen"), branches["terila"]),
+        ]
 
     if measurement["pairs"]:
         lines += [
@@ -178,6 +198,9 @@ def measure(args):
             "terila": args.terila_seconds,
         },
     })
+    if args.branches:
+        with open(args.branches, encoding="utf-8") as file:
+            result["branches"] = json.load(file)
     return result
 
 
@@ -194,6 +217,8 @@ def main():
     parser.add_argument("--extract-seconds", help="time the data extraction took")
     parser.add_argument("--server-seconds", help="time the real server took")
     parser.add_argument("--terila-seconds", help="time this generator took")
+    parser.add_argument("--branches",
+                        help="JSON file with the decision point counts from branch_count.py")
     args = parser.parse_args()
 
     generated = {
