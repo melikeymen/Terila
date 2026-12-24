@@ -685,6 +685,7 @@ namespace terila::world::trf {
             result.compression = slot.compression;
             result.edited = slot.edited();
             result.wire_ready = slot.wire_ready();
+            result.wire_current = slot.wire_current();
             result.light_full = slot.light_full();
             return result;
         };
@@ -739,6 +740,7 @@ namespace terila::world::trf {
         result.compression = chosen->compression;
         result.edited = chosen->edited();
         result.wire_ready = chosen->wire_ready();
+        result.wire_current = chosen->wire_current();
         result.light_full = chosen->light_full();
         return result;
     }

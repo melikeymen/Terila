@@ -108,6 +108,13 @@ TEST(ChunkDecoderTest, TruncatedDataDoesNotCrash) {
     auto decoded = decode::decode(wire.data(), wire.size() / 2, 24);
     (void)decoded;  // may fail — that's fine, just must not crash
 }
+TEST(ChunkDecoderTest, ValidatesTheWireLayout) {
+    auto chunk = build_flat(0, 0);
+    auto wire = encode::encode(chunk);
+    EXPECT_TRUE(decode::validates_wire(wire.data(), wire.size(), 24));
+    EXPECT_FALSE(decode::validates_wire(wire.data(), wire.size() / 2, 24));
+}
+
 TEST(ChunkDecoderTest, MultiBiomeSectionRoundTrips) {
     // The biome container is 16x16x16 on 26.4 and 4x4x4 on 26.3; the wire has to
     // carry whichever cell count the target packs.

@@ -94,8 +94,10 @@ namespace terila::world::decode {
 
     }
 
+    // `report` is false for a layout probe: a save from another layout is expected to fail
+    // and must not flood the log with the sections it tripped over.
     inline std::optional<Chunk> decode(const std::uint8_t* data, std::size_t size,
-        std::int32_t section_count = 24) {
+        std::int32_t section_count = 24, bool report = true) {
         if (data == nullptr || size < 8) return std::nullopt;
 
         std::size_t pos = 0;
@@ -145,7 +147,9 @@ namespace terila::world::decode {
         c.sections.reserve(static_cast<std::size_t>(nsec));
         for (int s = 0; s < nsec; ++s) {
             if (sub_pos + 4 > data_size) {
-                LOG_WARN(Chunk, "decode: only parsed {} of {} sections", s, nsec);
+                if (report) {
+                    LOG_WARN(Chunk, "decode: only parsed {} of {} sections", s, nsec);
+                }
                 break;
             }
             ChunkSection sec;
@@ -155,7 +159,9 @@ namespace terila::world::decode {
 
             if (!detail::decode_palette_container(data_start, data_size, sub_pos,
                 4096, 9, sec.block_bits, sec.block_palette, sec.block_states)) {
-                LOG_WARN(Chunk, "decode: block palette failed at section {}", s);
+                if (report) {
+                    LOG_WARN(Chunk, "decode: block palette failed at section {}", s);
+                }
                 return std::nullopt;
             }
             // Mirrors the encoder: 26.3 packs one biome per four-block cell.
@@ -163,7 +169,9 @@ namespace terila::world::decode {
                 TERILA_MC_AT_LEAST(26, 4) ? 4096 : 64,
                 TERILA_MC_AT_LEAST(26, 4) ? 9 : 4,
                 sec.biome_bits, sec.biome_palette, sec.biome_states)) {
-                LOG_WARN(Chunk, "decode: biome palette failed at section {}", s);
+                if (report) {
+                    LOG_WARN(Chunk, "decode: biome palette failed at section {}", s);
+                }
                 return std::nullopt;
             }
             c.sections.push_back(std::move(sec));
@@ -174,7 +182,10 @@ namespace terila::world::decode {
             if (be_count) {
                 pos += be_count->consumed;
                 if (be_count->value > 0) {
-                    LOG_WARN(Chunk, "decode: block_entities count={} not supported", be_count->value);
+                    if (report) {
+                        LOG_WARN(Chunk, "decode: block_entities count={} not supported",
+                            be_count->value);
+                    }
                     return std::nullopt;
                 }
             }
@@ -218,6 +229,15 @@ namespace terila::world::decode {
         if (!read_arrays(c.light.block_updates)) return std::nullopt;
 
         return c;
+    }
+
+    // True when the bytes decode as a full chunk in this build's wire layout. A save written
+    // while the layout differed still holds a valid record, but its section containers cannot
+    // be walked by the client of this build; the caller regenerates that column instead.
+    inline bool validates_wire(const std::uint8_t* data, std::size_t size, int section_count) {
+        const auto decoded = decode(data, size, section_count, false);
+        return decoded.has_value() &&
+            static_cast<int>(decoded->sections.size()) == section_count;
     }
 
 }

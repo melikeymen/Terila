@@ -154,6 +154,7 @@ namespace terila::world::trf {
         }
         if (wire_ready) {
             flags = static_cast<std::uint8_t>(flags | slot_flags::wire_ready);
+            flags = static_cast<std::uint8_t>(flags | slot_flags::wire_current);
         }
         if (light_full) {
             flags = static_cast<std::uint8_t>(flags | slot_flags::light_full);

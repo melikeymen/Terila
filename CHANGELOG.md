@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- A 26.3 client no longer crashes while the chunks load. Stored chunk payloads are tagged
+  with the wire layout that wrote them, and a save from before the tag is decoded once
+  before it is streamed. A world written while the 26.3 encoder packed 26.4 biome
+  containers is regenerated in the current layout instead of being sent as the old bytes,
+  which desynced the client's section reader and ended in an IndexOutOfBoundsException.
 - Carvers and ore veins now use the game's exact sine table: the rounded double-precision
   index with the special quarter entries, and a negative branch for the sign. Before, the
   float scale and truncation moved cave radii and vein radii by a block at some points.

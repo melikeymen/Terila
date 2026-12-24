@@ -94,7 +94,11 @@ namespace terila::world::trf {
         inline constexpr std::uint8_t light_full = 1u << 2;
         inline constexpr std::uint8_t deleted = 1u << 3;
         inline constexpr std::uint8_t damaged = 1u << 4;
-        inline constexpr std::uint8_t reserved_mask = 0xE0u;
+        // The payload was encoded by the current chunk wire layout. Saves written before the
+        // layout changed carry valid record bytes but a section container the client of this
+        // build cannot walk, so their payload is checked once on load.
+        inline constexpr std::uint8_t wire_current = 1u << 5;
+        inline constexpr std::uint8_t reserved_mask = 0xC0u;
 
     }
 
