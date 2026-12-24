@@ -20,6 +20,7 @@
 #include "world/terrain_biomes.hpp"
 #include "world/terrain_noise.hpp"
 #include "world/worldgen/chunk_sections.hpp"
+#include "version/mc_version.hpp"
 #include "world/worldgen/aquifer.hpp"
 #include "world/worldgen/pipeline/chunk_builder.hpp"
 #include "world/worldgen/terrain/column_fill.hpp"
@@ -713,10 +714,12 @@ namespace terila::world::worldgen {
 
             // The packing itself lives in its own header: this stage only hands over the
             // block array and the biome of a position.
-            // The 26.x section holds a biome for every block. Its corners are the quart
+            // The 26.4 section holds a biome for every block. Its corners are the quart
             // cells in a one cell margin around the chunk: each corner carries its raw
             // biome and three fiddle offsets, so a block only compares its eight corners
             // and picks the closest one, like the game's chunk biome resolver does.
+            // 26.3 resolves the biome once per four-block cell instead, so it needs no
+            // corners at all.
             const int corner_y_count = section_count_ * 4 + 2;
             struct BiomeCorner {
                 int index = -1;
@@ -728,7 +731,7 @@ namespace terila::world::worldgen {
             const std::int32_t base_qx = wx0 >> 2;
             const std::int32_t base_qy = min_y_ >> 2;
             const std::int32_t base_qz = wz0 >> 2;
-            if (kind_ == DimensionKind::Overworld) {
+            if (kind_ == DimensionKind::Overworld && TERILA_MC_AT_LEAST(26, 4)) {
                 corners.resize(static_cast<std::size_t>(corner_y_count) * 36);
                 for (int cy = 0; cy < corner_y_count; ++cy) {
                     const std::int32_t qy = base_qy - 1 + cy;
@@ -751,7 +754,7 @@ namespace terila::world::worldgen {
                 const std::size_t column = static_cast<std::size_t>(
                     ((bz - wz0) / 4) * 4 + ((bx - wx0) / 4));
                 const ClimateSample& climate = climate_columns[column];
-                if (kind_ != DimensionKind::Overworld) {
+                if (kind_ != DimensionKind::Overworld || !TERILA_MC_AT_LEAST(26, 4)) {
                     return biomes_[static_cast<std::size_t>(biome_at(bx, by, bz,
                         climate))].id;
                 }

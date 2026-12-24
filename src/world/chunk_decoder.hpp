@@ -2,6 +2,7 @@
 
 #include "world/chunk.hpp"
 #include "protocol/varint.hpp"
+#include "version/mc_version.hpp"
 #include "log/logger.hpp"
 
 #include <cstdint>
@@ -157,8 +158,11 @@ namespace terila::world::decode {
                 LOG_WARN(Chunk, "decode: block palette failed at section {}", s);
                 return std::nullopt;
             }
+            // Mirrors the encoder: 26.3 packs one biome per four-block cell.
             if (!detail::decode_palette_container(data_start, data_size, sub_pos,
-                4096, 9, sec.biome_bits, sec.biome_palette, sec.biome_states)) {
+                TERILA_MC_AT_LEAST(26, 4) ? 4096 : 64,
+                TERILA_MC_AT_LEAST(26, 4) ? 9 : 4,
+                sec.biome_bits, sec.biome_palette, sec.biome_states)) {
                 LOG_WARN(Chunk, "decode: biome palette failed at section {}", s);
                 return std::nullopt;
             }

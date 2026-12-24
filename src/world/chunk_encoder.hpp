@@ -3,6 +3,7 @@
 #include "world/chunk.hpp"
 #include "protocol/varint.hpp"
 #include "protocol/primitives.hpp"
+#include "version/mc_version.hpp"
 #include "log/logger.hpp"
 
 #include <cstdint>
@@ -78,8 +79,12 @@ namespace terila::world::encode {
             terila::protocol::write_uint16(data_buf, sec.fluid_count);
             detail::encode_palette_container(data_buf, sec.block_bits,
                 sec.block_palette, sec.block_states, 4096, 9, 16);
+            // 26.3 stores one biome per four-block cell (64 entries, indirect palettes up
+            // to three bits); 26.4 stores one per block like the block states.
             detail::encode_palette_container(data_buf, sec.biome_bits,
-                sec.biome_palette, sec.biome_states, 4096, 9, 7);
+                sec.biome_palette, sec.biome_states,
+                TERILA_MC_AT_LEAST(26, 4) ? 4096 : 64,
+                TERILA_MC_AT_LEAST(26, 4) ? 9 : 4, 7);
         }
         terila::protocol::write_varint(out, static_cast<std::int32_t>(data_buf.size()));
         out.insert(out.end(), data_buf.begin(), data_buf.end());
