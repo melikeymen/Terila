@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The amethyst geode shell noise is now built from the game's legacy generator with the
+  Java hash of the octave name, as the game builds it. Before, the noise came from the
+  xoroshiro source and a different positional factory, so every geode shape and layer
+  differed by a block or more and the crystal buds landed on other cells. Over the nine
+  chunk parity sample the mismatched blocks fell from 15,566 to 14,631, and the geode
+  itself went from 888 mismatched cells to four bud cells.
 - Carvers and ore veins now use the game's exact sine table: the rounded double-precision
   index with the special quarter entries, and a negative branch for the sign. Before, the
   float scale and truncation moved cave radii and vein radii by a block at some points.
