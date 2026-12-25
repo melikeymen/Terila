@@ -299,6 +299,10 @@ namespace terila::network {
             handle_interact(payload);
             return;
         }
+        if (id == ids.play_select_trade) {
+            handle_select_trade(payload);
+            return;
+        }
         if (id == ids.play_player_input) {
             handle_player_input(payload);
             return;

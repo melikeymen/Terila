@@ -541,7 +541,8 @@ namespace terila::network {
             terila::item::ComponentsPtr components;
         };
 
-        enum MenuKind { kMenuNone = 0, kMenuCrafting = 1, kMenuFurnace = 2, kMenuPlugin = 3 };
+        enum MenuKind { kMenuNone = 0, kMenuCrafting = 1, kMenuFurnace = 2, kMenuPlugin = 3,
+            kMenuMerchant = 4 };
 
         void open_menu(int kind, std::string_view title);
         void close_menu();
@@ -562,10 +563,26 @@ namespace terila::network {
         void send_furnace_data(std::int32_t data_id, std::int32_t value);
         int menu_kind_for_state(std::int32_t state) const;
         std::int32_t menu_player_offset() const {
+            // A merchant window shows the same three display slots the furnace does
+            // before the player's own inventory begins.
             if (menu_kind_ == kMenuCrafting) return 10;
             if (menu_kind_ == kMenuPlugin) return gui_rows_ * 9;
             return 3;
         }
+
+        // --- connection_merchant.cpp: trading with a villager ------------------------
+        // Right-clicking a villager that has offers opens its merchant window; the offer
+        // list itself is the clientbound merchant_offers packet, not container slots.
+        void open_merchant(terila::entity::Mob& mob);
+        void send_merchant_offers(terila::entity::Mob& mob);
+        void handle_select_trade(const std::vector<std::uint8_t>& payload);
+        // Trading works on the real inventory; the merchant window mirrors it into
+        // menu_slots_ so clicks behave like every other window, and these two functions
+        // move the mirror's player region back and forth across a trade.
+        std::int32_t inventory_room(std::int32_t item_id,
+            const terila::item::ComponentsPtr& components) const;
+        void commit_menu_player_to_inventory();
+        void refresh_menu_player_from_inventory();
 
         // --- connection_gui.cpp: a window a plugin owns -----------------------------
         std::int32_t open_gui(std::int32_t rows, std::string_view title);
@@ -803,6 +820,9 @@ namespace terila::network {
         // nine and the player's own slots follow it.
         std::int32_t gui_rows_ = 0;
         MenuSlot cursor_{};
+        // The villager whose offers the open merchant window is showing; 0 when the open
+        // menu is not a trade.
+        std::int32_t merchant_entity_id_ = 0;
         bool dragging_ = false;
         int drag_mode_ = 0;
         std::vector<std::int32_t> drag_slots_;
