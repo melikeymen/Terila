@@ -37,6 +37,7 @@ namespace terila::entity {
         std::vector<Offer> offers;
         std::int64_t last_restock = 0;
         int restocks_today = 0;
+        std::int32_t village_id = -1;
     };
 
     namespace detail {
@@ -109,6 +110,7 @@ namespace terila::entity {
             entry["Offers"] = detail::write_offers(mob.villager.offers);
             entry["LastRestock"] = nbt::NbtValue(mob.villager.last_restock);
             entry["RestocksToday"] = nbt::NbtValue(mob.villager.restocks_today);
+            entry["Village"] = nbt::NbtValue(mob.villager.village_id);
             list.push_back(nbt::NbtValue(std::move(entry)));
         }
         root["Villagers"] = nbt::NbtValue(std::move(list));
@@ -219,6 +221,8 @@ namespace terila::entity {
                 world::players::detail::member(*map, "LastRestock"), 0);
             villager.restocks_today = static_cast<int>(world::players::detail::integer_of(
                 world::players::detail::member(*map, "RestocksToday"), 0));
+            villager.village_id = static_cast<std::int32_t>(world::players::detail::integer_of(
+                world::players::detail::member(*map, "Village"), -1));
             stored.push_back(std::move(villager));
         }
         return stored;
@@ -245,6 +249,7 @@ namespace terila::entity {
             mob.villager.offers = record.offers;
             mob.villager.last_restock = record.last_restock;
             mob.villager.restocks_today = record.restocks_today;
+            mob.villager.village_id = record.village_id;
         }
     }
 
