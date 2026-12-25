@@ -17,7 +17,9 @@ namespace terila::entity::data {
         // the attempt is tied to the mounted root: a later root is read again.
         MobCatalog& loaded_storage() {
             auto& instance = storage();
-            static std::string attempted_root;
+            // A root that was never mounted is the empty string, so the sentinel keeps the
+            // first attempt from being mistaken for one that already ran.
+            static std::string attempted_root = "\x01";
             const std::string& root = terila::data::input::root();
             if (instance.mobs.empty() && attempted_root != root) {
                 attempted_root = root;

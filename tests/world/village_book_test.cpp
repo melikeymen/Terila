@@ -174,6 +174,48 @@ TEST(VillageBook, VillagesSaveAndLoadWithTheirPointsOfInterest) {
     EXPECT_FALSE(book.claim_job_site(restored->id, 1.0, 1.0, uuid_of(9)).has_value());
 }
 
+TEST(VillageBook, ReputationIsPerPlayerPerVillageAndSurvivesASave) {
+    auto& book = world::VillageBook::shared();
+    configure(book);
+
+    book.note_chunk(chunk_with(0, 0, {
+        { index_of(2, 4, 3), kBed },
+        { index_of(6, 4, 3), kBell },
+    }));
+    const auto village = book.village_near(4.0, 3.0, 200.0);
+    ASSERT_TRUE(village.has_value());
+
+    // Nobody has a standing yet; trades move it per player.
+    EXPECT_EQ(book.reputation(village->id, "steve"), 0);
+    book.add_reputation(village->id, "steve", 30);
+    book.add_reputation(village->id, "steve", -5);
+    book.add_reputation(village->id, "alex", 12);
+    EXPECT_EQ(book.reputation(village->id, "steve"), 25);
+    EXPECT_EQ(book.reputation(village->id, "alex"), 12);
+
+    // A village that does not exist keeps no standings.
+    EXPECT_EQ(book.reputation(9999, "steve"), 0);
+    book.add_reputation(9999, "steve", 10);
+    EXPECT_EQ(book.reputation(9999, "steve"), 0);
+
+    const auto file = std::filesystem::temp_directory_path() / "terila_village_rep_test.nbt";
+    ASSERT_TRUE(book.save(file));
+    book.clear();
+    book.load(file);
+    std::filesystem::remove(file);
+
+    const auto restored = book.village_near(4.0, 3.0, 200.0);
+    ASSERT_TRUE(restored.has_value());
+    EXPECT_EQ(restored->id, village->id);
+    EXPECT_EQ(book.reputation(restored->id, "steve"), 25);
+    EXPECT_EQ(book.reputation(restored->id, "alex"), 12);
+    EXPECT_EQ(book.reputation(restored->id, "carol"), 0);
+
+    // Standing keeps moving after the reload.
+    book.add_reputation(restored->id, "steve", 5);
+    EXPECT_EQ(book.reputation(restored->id, "steve"), 30);
+}
+
 TEST(VillageBook, DistantPointsOfInterestFormSeparateVillages) {
     auto& book = world::VillageBook::shared();
     configure(book);

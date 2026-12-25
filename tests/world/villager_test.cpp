@@ -2,7 +2,9 @@
 
 #include "entity/mob.hpp"
 #include "entity/villager.hpp"
+#include "entity/villager_store.hpp"
 
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -298,4 +300,106 @@ TEST(VillagerTest, AVillagerWorksByDayAndStandsStillAtNight) {
     }
     EXPECT_DOUBLE_EQ(mobs.mobs().front().x, night_x);
     EXPECT_DOUBLE_EQ(mobs.mobs().front().z, night_z);
+}
+
+TEST(VillagerTest, ASaveAndLoadRoundTripRestoresTheWholeCareer) {
+    SKIP_WITHOUT_MOB_DATA();
+
+    entity::MobManager mobs;
+    make_manager(mobs);
+    ASSERT_TRUE(mobs.spawn_at("minecraft:villager", 10.0, 64.0, 10.0, false, true));
+    auto& mob = mobs.mobs().back();
+    mob.villager.profession = "minecraft:librarian";
+    mob.villager.level = 3;
+    mob.villager.xp = 42;
+    mob.villager.village_id = 7;
+    mob.villager.offers.front().uses = 2;
+    mob.villager.offers.front().demand = 5;
+    mob.villager.offers.front().special_price = -1;
+    mob.villager.last_restock = 123456;
+    mob.villager.restocks_today = 1;
+    mob.villager.home_x = 11.0;
+    mob.villager.home_y = 64.0;
+    mob.villager.home_z = 12.0;
+    mob.villager.has_home = true;
+    mob.villager.work_x = 20.0;
+    mob.villager.work_y = 64.0;
+    mob.villager.work_z = 20.0;
+    mob.villager.has_work = true;
+    mob.villager.meet_x = 15.0;
+    mob.villager.meet_y = 64.0;
+    mob.villager.meet_z = 15.0;
+    mob.villager.has_meet = true;
+
+    const auto file = std::filesystem::temp_directory_path() /
+        "terila_villager_store_test.nbt";
+    std::error_code ignored;
+    std::filesystem::remove(file, ignored);
+    ASSERT_TRUE(entity::write_villagers(file, mobs));
+
+    entity::MobManager restored;
+    make_manager(restored);
+    entity::restore_villagers(restored, entity::read_villagers(file));
+    std::filesystem::remove(file, ignored);
+
+    ASSERT_EQ(restored.mobs().size(), 1u);
+    const auto& back = restored.mobs().front();
+    EXPECT_TRUE(back.is_villager);
+    EXPECT_TRUE(back.persistent);
+    EXPECT_DOUBLE_EQ(back.x, 10.0);
+    EXPECT_EQ(back.villager.profession, "minecraft:librarian");
+    EXPECT_EQ(back.villager.level, 3);
+    EXPECT_EQ(back.villager.xp, 42);
+    EXPECT_EQ(back.villager.village_id, 7);
+    ASSERT_FALSE(back.villager.offers.empty());
+    EXPECT_EQ(back.villager.offers.front().uses, 2);
+    EXPECT_EQ(back.villager.offers.front().demand, 5);
+    EXPECT_EQ(back.villager.offers.front().special_price, -1);
+    EXPECT_EQ(back.villager.last_restock, 123456);
+    EXPECT_EQ(back.villager.restocks_today, 1);
+    ASSERT_TRUE(back.villager.has_home);
+    EXPECT_DOUBLE_EQ(back.villager.home_x, 11.0);
+    ASSERT_TRUE(back.villager.has_work);
+    EXPECT_DOUBLE_EQ(back.villager.work_z, 20.0);
+    ASSERT_TRUE(back.villager.has_meet);
+    EXPECT_DOUBLE_EQ(back.villager.meet_x, 15.0);
+}
+
+TEST(VillagerTest, AScheduleWalksTheVillagerBetweenItsAnchors) {
+    SKIP_WITHOUT_MOB_DATA();
+
+    entity::MobManager mobs;
+    make_manager(mobs);
+    ASSERT_TRUE(mobs.spawn_at("minecraft:villager", 10.0, 64.0, 10.0));
+    auto& mob = mobs.mobs().back();
+    mob.villager.work_x = 18.0;
+    mob.villager.work_y = 64.0;
+    mob.villager.work_z = 10.0;
+    mob.villager.has_work = true;
+    mob.villager.home_x = 2.0;
+    mob.villager.home_y = 64.0;
+    mob.villager.home_z = 10.0;
+    mob.villager.has_home = true;
+
+    const std::vector<entity::PlayerPos> nobody;
+    const auto distance_to = [](const entity::Mob& m, double x, double z) {
+        const double dx = m.x - x;
+        const double dz = m.z - z;
+        return dx * dx + dz * dz;
+    };
+
+    // Morning work: the villager walks to the workstation, not a random stroll.
+    for (int tick = 0; tick < 400; ++tick) {
+        mobs.tick(nobody, entity::Difficulty::Normal, false, 3000 + tick);
+    }
+    EXPECT_LT(distance_to(mobs.mobs().front(), 18.0, 10.0),
+        distance_to(mobs.mobs().front(), 10.0, 10.0));
+
+    // Night: it turns for home instead — home sits west of the workstation.
+    const double night_start_home = distance_to(mobs.mobs().front(), 2.0, 10.0);
+    for (int tick = 0; tick < 400; ++tick) {
+        mobs.tick(nobody, entity::Difficulty::Normal, true, 15000 + tick);
+    }
+    const auto& night = mobs.mobs().front();
+    EXPECT_LT(distance_to(night, 2.0, 10.0), night_start_home);
 }
