@@ -104,7 +104,7 @@ TEST(VillageBook, AClaimedJobSiteBlocksTheNextClaimant) {
 
     const auto first = book.claim_job_site(village->id, 2.0, 3.0, uuid_of(1));
     ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(*first, "minecraft:armorer");
+    EXPECT_EQ(first->profession, "minecraft:armorer");
 
     // The site is taken now: a second villager finds nothing to claim.
     EXPECT_FALSE(book.claim_job_site(village->id, 9.0, 3.0, uuid_of(2)).has_value());
@@ -113,7 +113,32 @@ TEST(VillageBook, AClaimedJobSiteBlocksTheNextClaimant) {
     book.release_claims(uuid_of(1));
     const auto again = book.claim_job_site(village->id, 9.0, 3.0, uuid_of(2));
     ASSERT_TRUE(again.has_value());
-    EXPECT_EQ(*again, "minecraft:armorer");
+    EXPECT_EQ(again->profession, "minecraft:armorer");
+}
+
+TEST(VillageBook, BedsAreClaimedAsHomesAndFreedOnRelease) {
+    auto& book = world::VillageBook::shared();
+    configure(book);
+
+    book.note_chunk(chunk_with(0, 0, {
+        { index_of(2, 4, 3), kBed },
+        { index_of(4, 4, 3), kBed },
+        { index_of(6, 4, 3), kBell },
+    }));
+    const auto village = book.village_near(4.0, 3.0, 200.0);
+    ASSERT_TRUE(village.has_value());
+    EXPECT_EQ(village->beds.size(), 2u);
+
+    // Two villagers each take a different bed; a third finds none left.
+    const auto first = book.claim_bed(village->id, 0.0, 0.0, uuid_of(1));
+    const auto second = book.claim_bed(village->id, 8.0, 8.0, uuid_of(2));
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    EXPECT_NE(first->x, second->x);
+    EXPECT_FALSE(book.claim_bed(village->id, 4.0, 3.0, uuid_of(3)).has_value());
+
+    book.release_claims(uuid_of(1));
+    EXPECT_TRUE(book.claim_bed(village->id, 4.0, 3.0, uuid_of(3)).has_value());
 }
 
 TEST(VillageBook, VillagesSaveAndLoadWithTheirPointsOfInterest) {

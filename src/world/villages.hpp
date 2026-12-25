@@ -83,13 +83,25 @@ namespace terila::world {
         std::optional<VillageInfo> village_near(double x, double z, double radius) const;
         std::optional<VillageInfo> village_by_id(std::int32_t id) const;
 
+        // What a successful job-site claim hands back: the profession and where it is.
+        struct JobClaim {
+            std::string profession;
+            BlockPos pos;
+        };
+
         // Job-site claiming: the free workstation nearest (x, z) in the village is held
-        // for `owner` (a villager uuid, so the claim survives a restart) and the
-        // profession it grants is returned. Nothing comes back when every site is taken.
-        std::optional<std::string> claim_job_site(std::int32_t village_id, double x,
-            double z, const std::array<std::uint8_t, 16>& owner);
-        // Frees every site `owner` held — a dead or removed villager gives its work
-        // station back.
+        // for `owner` (a villager uuid, so the claim survives a restart) and what it
+        // grants is returned. `profession` narrows the claim to sites of that career —
+        // an armorer only takes the blast furnace, not the first free bench. Nothing
+        // comes back when no matching site is free.
+        std::optional<JobClaim> claim_job_site(std::int32_t village_id, double x,
+            double z, const std::array<std::uint8_t, 16>& owner,
+            std::string_view profession = {});
+        // The same for beds: the nearest unclaimed bed becomes the villager's home.
+        std::optional<BlockPos> claim_bed(std::int32_t village_id, double x, double z,
+            const std::array<std::uint8_t, 16>& owner);
+        // Frees every point of interest `owner` held — a dead or removed villager gives
+        // its home and work station back.
         void release_claims(const std::array<std::uint8_t, 16>& owner);
 
         // Counts a villager that already exists towards its village's population; called

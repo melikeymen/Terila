@@ -413,9 +413,8 @@ namespace terila::entity {
                     mob.knockback -= step;
                     apply_move(mob, mob.knockback_yaw, step, false);
                 }
-                else if (keeps_still(activity)) {
-                    // Resting: the villager has arrived for the night and stops wandering.
-                    mob.wander_ticks = 0;
+                else if (mob.is_villager) {
+                    villager_schedule(mob, activity, players);
                 }
                 else {
                     forget_lost_target(mob, players);
@@ -567,6 +566,69 @@ namespace terila::entity {
         }
 
         // ---------------------------------------------------------------- goal selection
+
+        // A villager's day is a walk between anchors, not a wander: work at the job
+        // site through the morning and afternoon, the bell at noon, home by evening and
+        // asleep there through the night. A phase whose anchor was never claimed — no
+        // bed, no workstation — falls back to the old free stroll, and the night with
+        // no home at all is still spent standing still.
+        void villager_schedule(Mob& mob, VillagerActivity activity,
+            const std::vector<PlayerPos>& players) {
+            double target_x = 0.0;
+            double target_z = 0.0;
+            bool has_target = false;
+            switch (activity) {
+            case VillagerActivity::Work:
+                if (mob.villager.has_work) {
+                    target_x = mob.villager.work_x;
+                    target_z = mob.villager.work_z;
+                    has_target = true;
+                }
+                break;
+            case VillagerActivity::Meet:
+                if (mob.villager.has_meet) {
+                    target_x = mob.villager.meet_x;
+                    target_z = mob.villager.meet_z;
+                    has_target = true;
+                }
+                else if (mob.villager.has_home) {
+                    target_x = mob.villager.home_x;
+                    target_z = mob.villager.home_z;
+                    has_target = true;
+                }
+                break;
+            case VillagerActivity::Rest:
+            case VillagerActivity::Sleep:
+                if (mob.villager.has_home) {
+                    target_x = mob.villager.home_x;
+                    target_z = mob.villager.home_z;
+                    has_target = true;
+                }
+                break;
+            case VillagerActivity::Idle:
+                break;
+            }
+
+            if (!has_target) {
+                if (keeps_still(activity)) {
+                    mob.wander_ticks = 0;
+                    return;
+                }
+                choose_goal(mob, players); // the villager branch: a plain stroll
+                run_goal(mob, players);
+                return;
+            }
+
+            constexpr double kArriveDistance = 2.5;
+            if (distance_squared(mob.x, mob.z, target_x, target_z) >
+                kArriveDistance * kArriveDistance) {
+                move_towards(mob, target_x, target_z, mob.speed_now() * 0.5);
+            }
+            else {
+                // Arrived: work, meet or sleep happen standing at the anchor.
+                mob.wander_ticks = 0;
+            }
+        }
 
         void choose_goal(Mob& mob, const std::vector<PlayerPos>& players) {
             if (mob.spec == nullptr) {
