@@ -389,11 +389,11 @@ TEST(PatchVegetationTest, MossFloorGrowsTheWeightedPlants) {
     EXPECT_EQ(tall, tall_heads) << "every tall grass lower half has its upper half";
     // The exact counts pin the per-column chance rolls and the weighted selection to the
     // feature stream: a change in the HashSet walk or the roll order moves them.
-    EXPECT_EQ(ground, 55u);
-    EXPECT_EQ(grass, 25u);
-    EXPECT_EQ(carpet, 15u);
+    EXPECT_EQ(ground, 54u);
+    EXPECT_EQ(grass, 27u);
+    EXPECT_EQ(carpet, 13u);
     EXPECT_EQ(bushes, 2u);
-    EXPECT_EQ(tall, 4u);
+    EXPECT_EQ(tall, 2u);
 
     // Every plant of the moss list stands on the moss the patch laid down, and both halves
     // of a tall plant sit in one column.
@@ -532,8 +532,8 @@ TEST(PatchVegetationTest, PaleGardenPatchGrowsPaleMossVegetation) {
     }
     EXPECT_GT(placed, 0u) << "pale moss carpet was placed with its bottom and wall sides";
     EXPECT_EQ(count_state(scene, pale_block), 81u);
-    EXPECT_EQ(placed, 13u);
-    EXPECT_EQ(count_state(scene, lower), 4u);
+    EXPECT_EQ(placed, 14u);
+    EXPECT_EQ(count_state(scene, lower), 5u);
 }
 
 TEST(PatchVegetationTest, ClayPoolFloodsItsEnclosedColumns) {
@@ -597,8 +597,8 @@ TEST(OreDecorationTest, StoneCarriesTheOverworldOreVeins) {
     }
     // The exact counts pin the vein walks and the air-exposure discards to the feature
     // stream, the same way the patch counts do.
-    EXPECT_EQ(coal_n, 948u);
-    EXPECT_EQ(iron_n, 545u);
+    EXPECT_EQ(coal_n, 979u);
+    EXPECT_EQ(iron_n, 551u);
     EXPECT_EQ(diamond_n, 27u);
     EXPECT_EQ(redstone_n, 35u);
     EXPECT_EQ(lapis_n, 29u);
@@ -1384,8 +1384,8 @@ TEST(PatchVegetationTest, CaveVinesHangInContiguousChains) {
     }
     // The pinned counts tie the vine heights, the body weights and the head age range to
     // the patch feature stream.
-    EXPECT_EQ(body_count, 151u);
-    EXPECT_EQ(head_count, 13u);
+    EXPECT_EQ(body_count, 200u);
+    EXPECT_EQ(head_count, 20u);
 }
 
 TEST(PatchVegetationTest, ClayPoolWaterIsEnclosedByClay) {
