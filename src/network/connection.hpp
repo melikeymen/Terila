@@ -623,6 +623,9 @@ namespace terila::network {
         // Spawns and removes mobs as they enter or leave the view distance and sends
         // relative movement for the ones already known to the client.
         void send_entity_updates(const std::vector<terila::entity::Mob>& mobs);
+        // The career a villager trades with, sent as entity metadata so the client can
+        // name its profession and level before any window opens.
+        void send_villager_data(const terila::entity::Mob& mob);
         // Bottles in flight, the orbs they leave and the splash of every break.
         void send_experience_updates();
         // The hulls in the view distance, with the seat each one carries.

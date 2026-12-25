@@ -386,6 +386,10 @@ int main() {
     }
     terila::data::load_data_component_ids(data.component_ids,
         "registries/dump/minecraft/data_component_type.json");
+    terila::data::load_data_component_ids(data.villager_type_ids,
+        "registries/dump/minecraft/villager_type.json");
+    terila::data::load_data_component_ids(data.villager_profession_ids,
+        "registries/dump/minecraft/villager_profession.json");
     terila::data::load_command_argument_types(data.command_argument_types,
         "registries/dump/minecraft/command_argument_type.json");
     terila::data::load_command_argument_types(data.command_suggestion_types,

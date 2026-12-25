@@ -2,6 +2,7 @@
 
 #include "protocol/entity.hpp"
 #include "protocol/item.hpp"
+#include "protocol/merchant.hpp"
 #include "protocol/play.hpp"
 
 #include "entity/experience.hpp"
@@ -80,6 +81,9 @@ namespace terila::network {
                     send(out);
                 }
                 out.clear();
+                if (mob.is_villager) {
+                    send_villager_data(mob);
+                }
                 known_entities_[mob.id] = KnownEntity{ mob.x, mob.y, mob.z, mob.yaw, mob.head_yaw };
                 continue;
             }
@@ -170,6 +174,28 @@ namespace terila::network {
                 send(remove);
             }
             it = known_entities_.erase(it);
+        }
+    }
+
+    void Connection::send_villager_data(const terila::entity::Mob& mob) {
+        // The biome picks the villager's look; until villages exist every villager is a
+        // plains one, which is also what the spawn code assumes.
+        std::int32_t type_id = 0;
+        if (const auto found = data_.villager_type_ids.find("minecraft:plains");
+            found != data_.villager_type_ids.end()) {
+            type_id = found->second;
+        }
+
+        std::int32_t profession_id = 0;
+        if (const auto found = data_.villager_profession_ids.find(mob.villager.profession);
+            found != data_.villager_profession_ids.end()) {
+            profession_id = found->second;
+        }
+
+        std::vector<std::uint8_t> out;
+        if (terila::protocol::write_villager_entity_data(out, mob.id, type_id, profession_id,
+                mob.villager.level)) {
+            send(out);
         }
     }
 
