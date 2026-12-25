@@ -278,6 +278,11 @@ namespace terila::entity {
             return &mobs_[found->second];
         }
 
+        // The mutable twin of find(): trading changes the villager's offers, uses and xp.
+        Mob* find_mutable(std::int32_t id) {
+            return by_id(id);
+        }
+
         // Vanilla's hurt path: armour soaks part of the hit, the mob remembers who hit it and
         // panics or turns on them, and a hit that empties its health starts the death.
         bool damage(std::int32_t id, std::int32_t amount, float away_yaw) {

@@ -157,6 +157,7 @@ namespace terila::network {
 
         menu_open_ = false;
         menu_kind_ = kMenuNone;
+        merchant_entity_id_ = 0;
         menu_slots_.clear();
         gui_rows_ = 0;
 
@@ -222,6 +223,13 @@ namespace terila::network {
             else {
                 send_menu_content();
             }
+            return;
+        }
+
+        // A merchant window's first three slots only mirror the offers packet; the client
+        // is not allowed to put items into them.
+        if (menu_kind_ == kMenuMerchant && !outside && click->slot < 3) {
+            send_menu_content();
             return;
         }
 

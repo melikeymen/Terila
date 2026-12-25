@@ -237,6 +237,16 @@ namespace terila::network {
             }
         }
 
+        // A villager with something to sell opens its trade window on a main-hand click;
+        // sneaking or the off hand keeps the click for feeding instead.
+        if (!interact->secondary) {
+            if (auto* mob = mobs_.find_mutable(interact->entity_id);
+                mob != nullptr && mob->is_villager && !mob->dead) {
+                open_merchant(*mob);
+                return;
+            }
+        }
+
         if (mobs_.feed(interact->entity_id, held_item_name_)) {
             LOG_DEBUG(Network, "{} fed entity {} with {}", username_, interact->entity_id,
                 held_item_name_);
