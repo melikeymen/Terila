@@ -385,8 +385,9 @@ namespace terila::world {
         return std::nullopt;
     }
 
-    std::optional<std::string> VillageBook::claim_job_site(std::int32_t village_id,
-        double x, double z, const std::array<std::uint8_t, 16>& owner) {
+    std::optional<VillageBook::JobClaim> VillageBook::claim_job_site(
+        std::int32_t village_id, double x, double z,
+        const std::array<std::uint8_t, 16>& owner, std::string_view profession) {
         std::lock_guard lock(mutex_);
         std::int32_t index = -1;
         for (std::size_t i = 0; i < villages_.size(); ++i) {
@@ -406,6 +407,7 @@ namespace terila::world {
         for (const std::size_t poi_index : villages_[index].pois) {
             Poi& poi = pois_[poi_index];
             if (poi.kind != PoiKind::JobSite ||
+                (!profession.empty() && poi.profession != profession) ||
                 std::any_of(poi.claimed_by.begin(), poi.claimed_by.end(),
                     [](std::uint8_t byte) { return byte != 0; })) {
                 continue;
@@ -422,13 +424,51 @@ namespace terila::world {
             return std::nullopt;
         }
         pois_[best].claimed_by = owner;
-        return pois_[best].profession;
+        return JobClaim{ pois_[best].profession, pois_[best].pos };
+    }
+
+    std::optional<BlockPos> VillageBook::claim_bed(std::int32_t village_id,
+        double x, double z, const std::array<std::uint8_t, 16>& owner) {
+        std::lock_guard lock(mutex_);
+        std::int32_t index = -1;
+        for (std::size_t i = 0; i < villages_.size(); ++i) {
+            if (!villages_[i].merged && villages_[i].id == village_id) {
+                index = static_cast<std::int32_t>(i);
+                break;
+            }
+        }
+        if (index < 0) {
+            return std::nullopt;
+        }
+
+        std::size_t best = pois_.size();
+        double best_distance = 0.0;
+        for (const std::size_t poi_index : villages_[index].pois) {
+            Poi& poi = pois_[poi_index];
+            if (poi.kind != PoiKind::Bed ||
+                std::any_of(poi.claimed_by.begin(), poi.claimed_by.end(),
+                    [](std::uint8_t byte) { return byte != 0; })) {
+                continue;
+            }
+            const double dx = poi.pos.x - x;
+            const double dz = poi.pos.z - z;
+            const double d = dx * dx + dz * dz;
+            if (best == pois_.size() || d < best_distance) {
+                best = poi_index;
+                best_distance = d;
+            }
+        }
+        if (best == pois_.size()) {
+            return std::nullopt;
+        }
+        pois_[best].claimed_by = owner;
+        return pois_[best].pos;
     }
 
     void VillageBook::release_claims(const std::array<std::uint8_t, 16>& owner) {
         std::lock_guard lock(mutex_);
         for (Poi& poi : pois_) {
-            if (poi.kind == PoiKind::JobSite && poi.claimed_by == owner) {
+            if (poi.claimed_by == owner) {
                 poi.claimed_by.fill(0);
             }
         }
@@ -500,9 +540,18 @@ namespace terila::world {
                 for (const std::size_t index : record.pois) {
                     const Poi& poi = pois_[index];
                     switch (poi.kind) {
-                    case PoiKind::Bed:
-                        beds.push_back(nbt::NbtValue(pos_list(poi.pos)));
+                    case PoiKind::Bed: {
+                        nbt::NbtCompound bed;
+                        bed["Pos"] = pos_list(poi.pos);
+                        if (std::any_of(poi.claimed_by.begin(), poi.claimed_by.end(),
+                            [](std::uint8_t byte) { return byte != 0; })) {
+                            bed["ClaimedBy"] = nbt::NbtValue(nbt::NbtBytes(
+                                std::vector<std::uint8_t>(poi.claimed_by.begin(),
+                                    poi.claimed_by.end())));
+                        }
+                        beds.push_back(nbt::NbtValue(std::move(bed)));
                         break;
+                    }
                     case PoiKind::Bell:
                         bells.push_back(nbt::NbtValue(pos_list(poi.pos)));
                         break;
@@ -613,24 +662,47 @@ namespace terila::world {
             const std::int32_t village_index = static_cast<std::int32_t>(villages_.size());
             villages_.push_back(record);
 
-            const auto add_stored = [&](const char* name, PoiKind kind) {
-                const auto* positions = players::detail::member(*map, name);
-                if (positions == nullptr ||
-                    positions->get_if<nbt::NbtList>() == nullptr) {
-                    return;
+            // Beds carry claims, so they are compounds; bells are plain positions.
+            const auto read_claimed = [](const nbt::NbtCompound& entry, Poi& poi) {
+                const auto claimed_by = players::detail::bytes_of(
+                    players::detail::member(entry, "ClaimedBy"));
+                if (claimed_by.size() == poi.claimed_by.size()) {
+                    std::copy(claimed_by.begin(), claimed_by.end(),
+                        poi.claimed_by.begin());
                 }
-                for (const auto& item : *positions->get_if<nbt::NbtList>()) {
+            };
+
+            const auto* beds = players::detail::member(*map, "Beds");
+            if (beds != nullptr && beds->get_if<nbt::NbtList>() != nullptr) {
+                for (const auto& item : *beds->get_if<nbt::NbtList>()) {
+                    const auto* bed = item.get_if<nbt::NbtCompound>();
+                    if (bed == nullptr) {
+                        continue;
+                    }
+                    const BlockPos pos = read_pos(players::detail::member(*bed, "Pos"));
+                    const auto key = pos_key(pos);
+                    if (!poi_keys_.insert(key).second) {
+                        continue;
+                    }
+                    Poi poi{ pos, PoiKind::Bed, {}, village_index };
+                    read_claimed(*bed, poi);
+                    pois_.push_back(std::move(poi));
+                    villages_[village_index].pois.push_back(pois_.size() - 1);
+                }
+            }
+
+            const auto* bells = players::detail::member(*map, "Bells");
+            if (bells != nullptr && bells->get_if<nbt::NbtList>() != nullptr) {
+                for (const auto& item : *bells->get_if<nbt::NbtList>()) {
                     const BlockPos pos = read_pos(&item);
                     const auto key = pos_key(pos);
                     if (!poi_keys_.insert(key).second) {
                         continue;
                     }
-                    pois_.push_back(Poi{ pos, kind, {}, village_index });
+                    pois_.push_back(Poi{ pos, PoiKind::Bell, {}, village_index });
                     villages_[village_index].pois.push_back(pois_.size() - 1);
                 }
-            };
-            add_stored("Beds", PoiKind::Bed);
-            add_stored("Bells", PoiKind::Bell);
+            }
 
             const auto* sites = players::detail::member(*map, "JobSites");
             if (sites != nullptr && sites->get_if<nbt::NbtList>() != nullptr) {
@@ -648,12 +720,7 @@ namespace terila::world {
                         players::detail::text_of(
                             players::detail::member(*site, "Profession")),
                         village_index };
-                    const auto claimed_by = players::detail::bytes_of(
-                        players::detail::member(*site, "ClaimedBy"));
-                    if (claimed_by.size() == poi.claimed_by.size()) {
-                        std::copy(claimed_by.begin(), claimed_by.end(),
-                            poi.claimed_by.begin());
-                    }
+                    read_claimed(*site, poi);
                     pois_.push_back(std::move(poi));
                     villages_[village_index].pois.push_back(pois_.size() - 1);
                 }

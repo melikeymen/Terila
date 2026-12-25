@@ -1527,14 +1527,14 @@ int main() {
                 }
             }
 
-            // Careers are claimed, not rolled: once a second an unemployed adult looks
-            // for a free workstation in its village and takes the profession that site
-            // grants.
+            // Homes, meetings and careers are claimed, not rolled: once a second every
+            // villager in a village takes the anchors its schedule walks between — the
+            // nearest free bed, the bell, and for the unemployed a free workstation that
+            // names its new profession.
             if (++village_claim_cooldown >= 20) {
                 village_claim_cooldown = 0;
                 for (auto& mob : mobs.mobs()) {
-                    if (!mob.is_villager || mob.dead || mob.baby ||
-                        mob.villager.profession != "minecraft:none") {
+                    if (!mob.is_villager || mob.dead) {
                         continue;
                     }
                     std::optional<terila::world::VillageInfo> village;
@@ -1547,13 +1547,52 @@ int main() {
                     if (!village) {
                         continue;
                     }
-                    if (const auto profession = village_book.claim_job_site(
-                            village->id, mob.x, mob.z, mob.uuid)) {
-                        const auto fresh = terila::entity::create(*profession, mobs.rng());
-                        mob.villager.profession = fresh.profession;
-                        mob.villager.offers = fresh.offers;
-                        LOG_DEBUG(Entity, "villager {} claimed {} in village {}",
-                            mob.id, *profession, village->id);
+
+                    if (!mob.villager.has_meet && village->has_meeting_point) {
+                        mob.villager.meet_x = village->meeting.x;
+                        mob.villager.meet_y = village->meeting.y;
+                        mob.villager.meet_z = village->meeting.z;
+                        mob.villager.has_meet = true;
+                    }
+                    if (!mob.villager.has_home) {
+                        if (const auto bed = village_book.claim_bed(
+                                village->id, mob.x, mob.z, mob.uuid)) {
+                            mob.villager.home_x = bed->x;
+                            mob.villager.home_y = bed->y;
+                            mob.villager.home_z = bed->z;
+                            mob.villager.has_home = true;
+                        }
+                    }
+                    if (mob.baby) {
+                        continue; // children do not work
+                    }
+                    if (mob.villager.profession == "minecraft:none") {
+                        if (const auto claim = village_book.claim_job_site(
+                                village->id, mob.x, mob.z, mob.uuid)) {
+                            const auto fresh = terila::entity::create(
+                                claim->profession, mobs.rng());
+                            mob.villager.profession = fresh.profession;
+                            mob.villager.offers = fresh.offers;
+                            mob.villager.work_x = claim->pos.x;
+                            mob.villager.work_y = claim->pos.y;
+                            mob.villager.work_z = claim->pos.z;
+                            mob.villager.has_work = true;
+                            LOG_DEBUG(Entity,
+                                "villager {} claimed {} in village {}",
+                                mob.id, claim->profession, village->id);
+                        }
+                    }
+                    else if (!mob.villager.has_work) {
+                        // A villager that arrived with a career — a restored save, a
+                        // summon — still needs the workstation its profession names.
+                        if (const auto claim = village_book.claim_job_site(
+                                village->id, mob.x, mob.z, mob.uuid,
+                                mob.villager.profession)) {
+                            mob.villager.work_x = claim->pos.x;
+                            mob.villager.work_y = claim->pos.y;
+                            mob.villager.work_z = claim->pos.z;
+                            mob.villager.has_work = true;
+                        }
                     }
                 }
             }

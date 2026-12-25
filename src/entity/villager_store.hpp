@@ -38,6 +38,18 @@ namespace terila::entity {
         std::int64_t last_restock = 0;
         int restocks_today = 0;
         std::int32_t village_id = -1;
+        double home_x = 0.0;
+        double home_y = 0.0;
+        double home_z = 0.0;
+        bool has_home = false;
+        double work_x = 0.0;
+        double work_y = 0.0;
+        double work_z = 0.0;
+        bool has_work = false;
+        double meet_x = 0.0;
+        double meet_y = 0.0;
+        double meet_z = 0.0;
+        bool has_meet = false;
     };
 
     namespace detail {
@@ -111,6 +123,24 @@ namespace terila::entity {
             entry["LastRestock"] = nbt::NbtValue(mob.villager.last_restock);
             entry["RestocksToday"] = nbt::NbtValue(mob.villager.restocks_today);
             entry["Village"] = nbt::NbtValue(mob.villager.village_id);
+            const auto anchor = [](double x, double y, double z) {
+                nbt::NbtCompound value;
+                value["Pos"] = nbt::NbtValue(nbt::NbtList{
+                    nbt::NbtValue(x), nbt::NbtValue(y), nbt::NbtValue(z) });
+                return nbt::NbtValue(std::move(value));
+            };
+            if (mob.villager.has_home) {
+                entry["Home"] = anchor(mob.villager.home_x, mob.villager.home_y,
+                    mob.villager.home_z);
+            }
+            if (mob.villager.has_work) {
+                entry["Work"] = anchor(mob.villager.work_x, mob.villager.work_y,
+                    mob.villager.work_z);
+            }
+            if (mob.villager.has_meet) {
+                entry["Meet"] = anchor(mob.villager.meet_x, mob.villager.meet_y,
+                    mob.villager.meet_z);
+            }
             list.push_back(nbt::NbtValue(std::move(entry)));
         }
         root["Villagers"] = nbt::NbtValue(std::move(list));
@@ -223,6 +253,31 @@ namespace terila::entity {
                 world::players::detail::member(*map, "RestocksToday"), 0));
             villager.village_id = static_cast<std::int32_t>(world::players::detail::integer_of(
                 world::players::detail::member(*map, "Village"), -1));
+            const auto read_anchor = [&](const char* name, double& ax, double& ay,
+                double& az, bool& valid) {
+                const auto* anchor_map = world::players::detail::member(*map, name);
+                if (anchor_map == nullptr) {
+                    return;
+                }
+                const auto* inner = anchor_map->get_if<nbt::NbtCompound>();
+                if (inner == nullptr) {
+                    return;
+                }
+                const auto numbers = world::players::detail::numbers_of(
+                    world::players::detail::member(*inner, "Pos"));
+                if (numbers.size() == 3) {
+                    ax = numbers[0];
+                    ay = numbers[1];
+                    az = numbers[2];
+                    valid = true;
+                }
+            };
+            read_anchor("Home", villager.home_x, villager.home_y, villager.home_z,
+                villager.has_home);
+            read_anchor("Work", villager.work_x, villager.work_y, villager.work_z,
+                villager.has_work);
+            read_anchor("Meet", villager.meet_x, villager.meet_y, villager.meet_z,
+                villager.has_meet);
             stored.push_back(std::move(villager));
         }
         return stored;
@@ -250,6 +305,18 @@ namespace terila::entity {
             mob.villager.last_restock = record.last_restock;
             mob.villager.restocks_today = record.restocks_today;
             mob.villager.village_id = record.village_id;
+            mob.villager.home_x = record.home_x;
+            mob.villager.home_y = record.home_y;
+            mob.villager.home_z = record.home_z;
+            mob.villager.has_home = record.has_home;
+            mob.villager.work_x = record.work_x;
+            mob.villager.work_y = record.work_y;
+            mob.villager.work_z = record.work_z;
+            mob.villager.has_work = record.has_work;
+            mob.villager.meet_x = record.meet_x;
+            mob.villager.meet_y = record.meet_y;
+            mob.villager.meet_z = record.meet_z;
+            mob.villager.has_meet = record.has_meet;
         }
     }
 

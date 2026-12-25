@@ -66,6 +66,22 @@ namespace terila::entity {
         // existed.
         std::int32_t village_id = -1;
 
+        // The schedule's anchors, assigned from the village's points of interest: the bed
+        // it sleeps in, the workstation it works at and the bell it meets at. Each is
+        // only meaningful while its flag is set.
+        double home_x = 0.0;
+        double home_y = 0.0;
+        double home_z = 0.0;
+        bool has_home = false;
+        double work_x = 0.0;
+        double work_y = 0.0;
+        double work_z = 0.0;
+        bool has_work = false;
+        double meet_x = 0.0;
+        double meet_y = 0.0;
+        double meet_z = 0.0;
+        bool has_meet = false;
+
         bool sells() const noexcept { return !offers.empty(); }
     };
 
