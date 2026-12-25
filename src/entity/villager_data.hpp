@@ -4,6 +4,10 @@
 //
 // The villagers' careers and the offers each career level rolls: what a trade takes,
 // what it hands back, how many times it may be sold and what it pays the villager.
+//
+// Deliberately absent (#82): the biome-conditional trades, which need the biome
+// under the villager, and the decorated ones, whose results carry item modifiers
+// (explorer maps, enchantments) the trade executor cannot express yet.
 
 #include <cstdint>
 #include <string_view>
