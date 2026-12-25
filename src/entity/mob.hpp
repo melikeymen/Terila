@@ -215,7 +215,10 @@ namespace terila::entity {
             if (mob.type_name == "minecraft:villager") {
                 // Nothing here claims a workstation yet, so a villager that appears in the
                 // world takes a career with trades instead of standing around unemployed.
+                // Villagers are persistent like the game's own: a traded career is not
+                // something distance despawn may take away.
                 mob.is_villager = true;
+                mob.persistent = true;
                 mob.villager = create(random_profession(rng_state_), rng_state_);
             }
             ground_at(mob);

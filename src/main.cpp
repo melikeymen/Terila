@@ -20,6 +20,7 @@
 #include "entity/mob.hpp"
 #include "entity/population.hpp"
 #include "entity/experience_bottle.hpp"
+#include "entity/villager_store.hpp"
 #include "world/block_world.hpp"
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
@@ -671,6 +672,12 @@ int main() {
     bool population_started = false;
     spawner.set_sky_darkening(clock->sky_darken_level());
     spawner.set_moon_brightness(clock->moon_brightness());
+
+    // The villagers the last run saved are put back where they stood, careers intact;
+    // everyone else the population spawns starts a fresh one.
+    const fs::path villagers_file = world_root / "villagers.nbt";
+    terila::entity::restore_villagers(mobs,
+        terila::entity::read_villagers(villagers_file));
 
     // Items whose id doubles as a placeable block, e.g. minecraft:stone.
     std::unordered_map<std::int32_t, std::int32_t> item_block_state;
@@ -1558,6 +1565,12 @@ int main() {
         if (auto flushed = store->flush(); !flushed) {
             LOG_WARN(Main, "flushing region metadata failed: {}", flushed.error().detail);
         }
+    }
+
+    // The villager file is written with the chunks: a traded career survives the restart
+    // the same way an edited column does.
+    if (!terila::entity::write_villagers(villagers_file, mobs)) {
+        LOG_WARN(Main, "villager state was not saved to '{}'", villagers_file.string());
     }
 
     terila::log::shutdown();
