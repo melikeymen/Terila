@@ -219,7 +219,11 @@ namespace terila::entity {
                 // something distance despawn may take away.
                 mob.is_villager = true;
                 mob.persistent = true;
-                mob.villager = create(random_profession(rng_state_), rng_state_);
+                // A villager a village produced starts unemployed like the game's own:
+                // it earns a career by claiming a job site, not by arriving with one.
+                mob.villager = create(village_id >= 0
+                    ? std::string_view("minecraft:none")
+                    : random_profession(rng_state_), rng_state_);
                 mob.villager.village_id = village_id;
             }
             ground_at(mob);

@@ -731,6 +731,7 @@ int main() {
     // game does, and the light a spawn is tested against only exists once its chunk does.
     std::uint32_t population_rng = static_cast<std::uint32_t>(world_terrain.seed()) ^ 0x5EED5EEDu;
     std::mt19937 village_rng(static_cast<std::uint32_t>(world_terrain.seed()) ^ 0x71E1A9E5u);
+    int village_claim_cooldown = 0;
     bool population_started = false;
     spawner.set_sky_darkening(clock->sky_darken_level());
     spawner.set_moon_brightness(clock->moon_brightness());
@@ -1516,6 +1517,45 @@ int main() {
             }, village_rng);
             for (const auto& spot : village_book.take_spawn_requests()) {
                 mobs.spawn("minecraft:villager", spot.x, spot.z, false, true, spot.village);
+            }
+
+            // A dead villager's job sites go back to the village the tick it dies; the
+            // corpse only lives ~20 ticks, too few to wait for the claim pass below.
+            for (auto& mob : mobs.mobs()) {
+                if (mob.dead && mob.is_villager) {
+                    village_book.release_claims(mob.uuid);
+                }
+            }
+
+            // Careers are claimed, not rolled: once a second an unemployed adult looks
+            // for a free workstation in its village and takes the profession that site
+            // grants.
+            if (++village_claim_cooldown >= 20) {
+                village_claim_cooldown = 0;
+                for (auto& mob : mobs.mobs()) {
+                    if (!mob.is_villager || mob.dead || mob.baby ||
+                        mob.villager.profession != "minecraft:none") {
+                        continue;
+                    }
+                    std::optional<terila::world::VillageInfo> village;
+                    if (mob.villager.village_id >= 0) {
+                        village = village_book.village_by_id(mob.villager.village_id);
+                    }
+                    if (!village) {
+                        village = village_book.village_near(mob.x, mob.z, 160.0);
+                    }
+                    if (!village) {
+                        continue;
+                    }
+                    if (const auto profession = village_book.claim_job_site(
+                            village->id, mob.x, mob.z, mob.uuid)) {
+                        const auto fresh = terila::entity::create(*profession, mobs.rng());
+                        mob.villager.profession = fresh.profession;
+                        mob.villager.offers = fresh.offers;
+                        LOG_DEBUG(Entity, "villager {} claimed {} in village {}",
+                            mob.id, *profession, village->id);
+                    }
+                }
             }
 
             // The mobs that landed a hit this tick: only the owning connection can take the
