@@ -9,9 +9,8 @@ namespace terila::network {
 
     void Connection::handle_handshake(std::int32_t id, const std::vector<std::uint8_t>& payload) {
         (void)id;
-        (void)payload;
 
-        auto hs = terila::protocol::read_handshake(read_accum_.data(), read_accum_.size());
+        auto hs = terila::protocol::parse_handshake_payload(payload.data(), payload.size());
 
         if (!hs.has_value()) {
             LOG_WARN(Network, "invalid handshake packet");
@@ -38,12 +37,10 @@ namespace terila::network {
     }
 
     void Connection::handle_status(std::int32_t id, const std::vector<std::uint8_t>& payload) {
-        (void)payload;
-
         const auto& ids = terila::protocol::packet_ids();
 
         if (id == ids.status_request) {
-            if (!terila::protocol::read_status_request(read_accum_.data(), read_accum_.size())) {
+            if (!terila::protocol::read_status_request_payload(payload.data(), payload.size())) {
                 LOG_WARN(Network, "invalid status request");
                 return;
             }
@@ -67,7 +64,7 @@ namespace terila::network {
             LOG_ERROR(Network, "write_status_response failed");
         }
         else if (id == ids.ping) {
-            auto ping_value = terila::protocol::read_ping(read_accum_.data(), read_accum_.size());
+            auto ping_value = terila::protocol::read_ping_payload(payload.data(), payload.size());
             if (!ping_value.has_value()) {
                 LOG_WARN(Network, "invalid ping packet");
                 return;

@@ -1550,8 +1550,10 @@ int main() {
     // stores go away with this function's locals.
     terila::world::trf::PersistWriter::shared().stop();
 
-    if (auto flushed = chunk_store.flush(); !flushed) {
-        LOG_WARN(Main, "flushing region metadata failed: {}", flushed.error().detail);
+    for (auto* store : chunk_stores) {
+        if (auto flushed = store->flush(); !flushed) {
+            LOG_WARN(Main, "flushing region metadata failed: {}", flushed.error().detail);
+        }
     }
 
     terila::log::shutdown();

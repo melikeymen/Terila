@@ -882,6 +882,19 @@ namespace terila::world {
                     touch(neighbour(strong, dir));
                 }
             }
+            if (kind_of(state) == Kind::RedstoneBlock) {
+                // A redstone block strongly powers every neighbour, so each solid
+                // cell it touches passes the signal on to its own neighbours.
+                for (int dir = 0; dir < 6; ++dir) {
+                    const BlockPos side = neighbour(pos, dir);
+                    if (!has_flag(state_at(side), kFlagSolid)) {
+                        continue;
+                    }
+                    for (int inner = 0; inner < 6; ++inner) {
+                        touch(neighbour(side, inner));
+                    }
+                }
+            }
         }
 
         // A click on a component. False means the block is not interactive and the caller
@@ -1563,6 +1576,11 @@ namespace terila::world {
                         observer_output(state) == toward) {
                         return 15;
                     }
+                }
+                else if (kind == Kind::RedstoneBlock) {
+                    // The block emits a direct signal to all six neighbours: the block it
+                    // touches carries the power onward to dust and mechanisms.
+                    return 15;
                 }
             }
             return 0;

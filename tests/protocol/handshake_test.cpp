@@ -15,6 +15,24 @@ TEST(HandshakeTest, WriteAndRead) {
 
 }
 
+TEST(HandshakeTest, ParsesAnAlreadyFramedPayload) {
+
+	std::vector<std::uint8_t> buffer;
+	ASSERT_TRUE(terila::protocol::write_handshake(buffer, 778, "localhost", 25565, 1));
+	auto packet = terila::protocol::read_packet(buffer.data(), buffer.size());
+	ASSERT_TRUE(packet.has_value());
+
+	auto result = terila::protocol::parse_handshake_payload(
+		packet->payload.data(), packet->payload.size());
+	ASSERT_TRUE(result.has_value());
+	EXPECT_EQ(result->protocol, 778);
+	EXPECT_EQ(result->address, "localhost");
+	EXPECT_EQ(result->port, 25565);
+	EXPECT_EQ(result->next_state, 1);
+
+	EXPECT_FALSE(terila::protocol::parse_handshake_payload(nullptr, 0).has_value());
+}
+
 TEST(HandshakeTest, RejectsWrongId) {
 
 	std::vector<std::uint8_t> buffer;

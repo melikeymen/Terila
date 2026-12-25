@@ -48,6 +48,27 @@ namespace terila::protocol {
         return true;
     }
 
+    // Payload-level readers for the dispatcher's already-framed bodies; the read_*
+    // variants above take a whole packet off the wire instead.
+    inline bool read_status_request_payload(const std::uint8_t* data, std::size_t length) {
+        (void)data;
+        if (length != 0) {
+            LOG_WARN(Protocol, "read_status_request_payload: expected empty payload, got {} bytes", length);
+            return false;
+        }
+        return true;
+    }
+
+    inline std::optional<std::int64_t> read_ping_payload(const std::uint8_t* data, std::size_t length) {
+        auto value = read_int64(data, length);
+        if (!value.has_value()) {
+            LOG_WARN(Protocol, "read_ping_payload: failed to read int64 (payload={} bytes)", length);
+            return std::nullopt;
+        }
+        LOG_TRACE(Protocol, "read_ping_payload: value={}", *value);
+        return value;
+    }
+
     inline void write_ping(std::vector<std::uint8_t>& output, std::int64_t value) {
         std::vector<std::uint8_t> payload;
 

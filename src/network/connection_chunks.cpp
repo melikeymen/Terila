@@ -397,10 +397,21 @@ namespace terila::network {
             return;
         }
         // A save queue that cannot keep up with exploration would hold the whole world in
-        // memory; the newest copy of a column is the one worth writing, so the oldest
-        // entries give way.
+        // memory; the newest copy of a column is the one worth writing. A pristine column
+        // gives way first — the generator answers it again — then a copy the writer already
+        // owns, whose bytes are safe on its queue. Only edits the writer has not seen yet
+        // are precious, and when the queue is nothing but those an unedited newcomer is the
+        // one that goes instead of an edit that is still waiting.
         while (pending_saves_.size() >= kMaxPendingSaves) {
-            pending_saves_.pop_front();
+            const auto victim = std::find_if(pending_saves_.begin(), pending_saves_.end(),
+                [](const PendingSave& save) { return !save.edited || save.handed_off; });
+            if (victim == pending_saves_.end()) {
+                if (!edited) {
+                    return;
+                }
+                break;
+            }
+            pending_saves_.erase(victim);
         }
         pending_saves_.push_back(PendingSave{ cx, cz,
             std::make_shared<const std::vector<std::uint8_t>>(encoded), edited, kind, false,
