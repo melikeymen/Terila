@@ -11,6 +11,16 @@ A trade that only some villagers may offer (`merchant_predicate`) or whose resul
 than its item (`given_item_modifier`, the explorer maps and the random enchantments) needs
 systems this server does not have yet, so those rows are left out; the run prints how many.
 
+That omission is deliberate (#82):
+  * the 27 biome-conditional trades need the biome under the villager at offer time, which
+    the trade executor does not sample;
+  * the 34 decorated trades need item modifiers — explorer maps point at a structure, the
+    enchanted results need the enchantment component plumbing — neither of which the trade
+    stock interface can express.
+Covering them means extending `villager_data.hpp` with predicate/modifier fields and the
+`TradeStock` executor with component-aware gives; until then the plain 330 trades are the
+complete offer set.
+
     python tools/extract_villager_data.py
 """
 
@@ -127,6 +137,10 @@ def write(out, trades, sets):
         "//",
         "// The villagers' careers and the offers each career level rolls: what a trade takes,",
         "// what it hands back, how many times it may be sold and what it pays the villager.",
+        "//",
+        "// Deliberately absent (#82): the biome-conditional trades, which need the biome",
+        "// under the villager, and the decorated ones, whose results carry item modifiers",
+        "// (explorer maps, enchantments) the trade executor cannot express yet.",
         "",
         "#include <cstdint>",
         "#include <string_view>",
