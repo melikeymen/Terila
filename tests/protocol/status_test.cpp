@@ -15,6 +15,24 @@ TEST(StatusTest, PingRoundTrip) {
     EXPECT_EQ(result.value(), 1234567890);
 }
 
+TEST(StatusTest, PayloadReadersTakeTheFramedBody) {
+    std::vector<std::uint8_t> buffer;
+    terila::protocol::write_status_request(buffer);
+    auto packet = terila::protocol::read_packet(buffer.data(), buffer.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_TRUE(terila::protocol::read_status_request_payload(
+        packet->payload.data(), packet->payload.size()));
+
+    buffer.clear();
+    terila::protocol::write_ping(buffer, -42);
+    packet = terila::protocol::read_packet(buffer.data(), buffer.size());
+    ASSERT_TRUE(packet.has_value());
+    auto ping = terila::protocol::read_ping_payload(
+        packet->payload.data(), packet->payload.size());
+    ASSERT_TRUE(ping.has_value());
+    EXPECT_EQ(ping.value(), -42);
+}
+
 TEST(StatusTest, PingRejectsWrongId) {
     std::vector<std::uint8_t> buffer;
     std::vector<std::uint8_t> payload = { 0x01, 0x02 };

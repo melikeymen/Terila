@@ -99,17 +99,17 @@ namespace terila::network {
     }
 
     void Connection::process_packets() {
-        // One packet at a time, erased before the next is read: the handshake, login and
-        // configuration handlers parse the buffer from its start instead of from a framed
-        // payload, so a window offset cannot be handed to them.
+        // One packet at a time, erased before the next is read: the login handler still
+        // parses the buffer from its start instead of from a framed payload, so a window
+        // offset cannot be handed to it.
         while (!closed_ && !closing_) {
             auto packet = terila::protocol::read_packet(read_accum_.data(), read_accum_.size());
             if (!packet.has_value()) {
                 return;
             }
 
-            // The raw handlers below read the buffer itself while they run, so the packet
-            // is dropped only after it has been handled.
+            // The login handler reads the buffer itself while it runs, so the packet is
+            // dropped only after it has been handled.
             handle_packet(packet->id, packet->payload);
             read_accum_.erase(read_accum_.begin(),
                 read_accum_.begin() + static_cast<std::ptrdiff_t>(packet->consumed));
