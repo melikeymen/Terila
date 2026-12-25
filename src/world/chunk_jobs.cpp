@@ -4,6 +4,7 @@
 #include "world/chunk_decoder.hpp"
 #include "world/chunk_encoder.hpp"
 #include "world/trf/trf_store.hpp"
+#include "world/villages.hpp"
 #include "world/world_context.hpp"
 #include "world/worldgen/dimension.hpp"
 
@@ -109,6 +110,12 @@ namespace terila::world {
             }
 
             prepared.chunk = WorldContext::shared().generator(kind).generate(cx, cz);
+            if (kind == DimensionKind::Overworld) {
+                // The freshly built column is the only moment its blocks are guaranteed
+                // pristine, so village points of interest are read off here once; a
+                // column served from the region was already counted when it generated.
+                VillageBook::shared().note_chunk(prepared.chunk);
+            }
             prepared.encoded = encode::encode(prepared.chunk);
             return prepared;
         }

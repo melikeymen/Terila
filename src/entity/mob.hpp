@@ -179,7 +179,7 @@ namespace terila::entity {
         // Spawns from the extracted spec: size, category, health, speed, damage, follow range
         // and the goal list all come from mob_data.hpp.
         bool spawn(const std::string& type_name, double x, double z, bool baby = false,
-            bool persistent = false) {
+            bool persistent = false, std::int32_t village_id = -1) {
             const auto* spec = data::find_mob_by_name(type_name);
             if (spec == nullptr) {
                 LOG_WARN(Entity, "unknown entity type: {}", type_name);
@@ -220,6 +220,7 @@ namespace terila::entity {
                 mob.is_villager = true;
                 mob.persistent = true;
                 mob.villager = create(random_profession(rng_state_), rng_state_);
+                mob.villager.village_id = village_id;
             }
             ground_at(mob);
             mob.yaw = static_cast<float>(next_random() % 360);

@@ -21,6 +21,7 @@
 #include "entity/population.hpp"
 #include "entity/experience_bottle.hpp"
 #include "entity/villager_store.hpp"
+#include "world/villages.hpp"
 #include "world/block_world.hpp"
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
@@ -642,6 +643,66 @@ int main() {
         };
     LOG_DEBUG(Entity, "spawn world: {} colliding states, {} animal surfaces",
         colliding_states.size(), animals_states.size());
+
+    // The village scan tables. A bed counts once, at its head half; the bell is the
+    // meeting point; and each job-site block maps to the profession vanilla's PoiTypes
+    // gives it, so a claimed site can name a career later.
+    std::unordered_set<std::int32_t> village_bed_states;
+    std::unordered_set<std::int32_t> village_bell_states;
+    std::unordered_map<std::int32_t, std::string> village_job_sites;
+    for (const auto& [name, variants] : data.block_states) {
+        const auto tags = data.block_tags.find(name);
+        const bool is_bed = tags != data.block_tags.end() &&
+            tags->second.count("minecraft:beds") != 0;
+        if (name == "minecraft:bell") {
+            for (const auto& variant : variants) {
+                village_bell_states.insert(variant.id);
+            }
+        }
+        else if (is_bed) {
+            for (const auto& variant : variants) {
+                const auto part = variant.properties.find("part");
+                if (part == variant.properties.end() || part->second == "head") {
+                    village_bed_states.insert(variant.id);
+                }
+            }
+        }
+    }
+    static const std::pair<std::string_view, std::string_view> job_site_blocks[] = {
+        { "minecraft:blast_furnace", "minecraft:armorer" },
+        { "minecraft:smoker", "minecraft:butcher" },
+        { "minecraft:cartography_table", "minecraft:cartographer" },
+        { "minecraft:brewing_stand", "minecraft:cleric" },
+        { "minecraft:composter", "minecraft:farmer" },
+        { "minecraft:barrel", "minecraft:fisherman" },
+        { "minecraft:fletching_table", "minecraft:fletcher" },
+        { "minecraft:cauldron", "minecraft:leatherworker" },
+        { "minecraft:water_cauldron", "minecraft:leatherworker" },
+        { "minecraft:lava_cauldron", "minecraft:leatherworker" },
+        { "minecraft:powder_snow_cauldron", "minecraft:leatherworker" },
+        { "minecraft:lectern", "minecraft:librarian" },
+        { "minecraft:stonecutter", "minecraft:mason" },
+        { "minecraft:loom", "minecraft:shepherd" },
+        { "minecraft:smithing_table", "minecraft:toolsmith" },
+        { "minecraft:grindstone", "minecraft:weaponsmith" },
+    };
+    for (const auto& [block, profession] : job_site_blocks) {
+        const auto variants = data.block_states.find(std::string(block));
+        if (variants == data.block_states.end()) {
+            continue;
+        }
+        for (const auto& variant : variants->second) {
+            village_job_sites[variant.id] = std::string(profession);
+        }
+    }
+    const auto village_bed_count = village_bed_states.size();
+    const auto village_bell_count = village_bell_states.size();
+    const auto village_site_count = village_job_sites.size();
+    terila::world::VillageBook::shared().configure(std::move(village_bed_states),
+        std::move(village_job_sites), std::move(village_bell_states));
+    LOG_DEBUG(Entity, "village scan: {} beds, {} bells, {} job-site states",
+        village_bed_count, village_bell_count, village_site_count);
+
     spawner.set_world(spawn_world);
     spawner.set_spawn_point(spawn.x, spawn.z);
     spawner.set_difficulty(*world_difficulty);
@@ -669,6 +730,7 @@ int main() {
     // while the server boots: a mob only exists in a chunk somebody holds, which is what the
     // game does, and the light a spawn is tested against only exists once its chunk does.
     std::uint32_t population_rng = static_cast<std::uint32_t>(world_terrain.seed()) ^ 0x5EED5EEDu;
+    std::mt19937 village_rng(static_cast<std::uint32_t>(world_terrain.seed()) ^ 0x71E1A9E5u);
     bool population_started = false;
     spawner.set_sky_darkening(clock->sky_darken_level());
     spawner.set_moon_brightness(clock->moon_brightness());
@@ -678,6 +740,21 @@ int main() {
     const fs::path villagers_file = world_root / "villagers.nbt";
     terila::entity::restore_villagers(mobs,
         terila::entity::read_villagers(villagers_file));
+
+    // The village records the last run saved come back with their points of interest,
+    // and every restored villager is counted towards the village it stands in so the
+    // book does not top the settlement up with replacements for people it already has.
+    const fs::path villages_file = world_root / "villages.nbt";
+    auto& village_book = terila::world::VillageBook::shared();
+    village_book.load(villages_file);
+    for (const auto& mob : mobs.mobs()) {
+        if (mob.is_villager && !mob.dead) {
+            village_book.note_villager(mob.x, mob.z);
+        }
+    }
+    if (village_book.village_count() > 0) {
+        LOG_INFO(Entity, "{} villages restored", village_book.village_count());
+    }
 
     // Items whose id doubles as a placeable block, e.g. minecraft:stone.
     std::unordered_map<std::int32_t, std::int32_t> item_block_state;
@@ -1424,6 +1501,23 @@ int main() {
             spawner.set_difficulty(*world_difficulty);
             mobs.tick(player_positions, *world_difficulty, clock->night(), clock->game_time);
 
+            // A village tops itself up while a player is near: the book queues spawn
+            // positions and each becomes a persistent villager carrying its village id,
+            // so homes, meetings and careers all have a settlement to hang off.
+            village_book.top_up([&player_positions](double x, double z) {
+                for (const auto& player : player_positions) {
+                    const double dx = player.x - x;
+                    const double dz = player.z - z;
+                    if (dx * dx + dz * dz <= 25600.0) { // 160 blocks
+                        return true;
+                    }
+                }
+                return false;
+            }, village_rng);
+            for (const auto& spot : village_book.take_spawn_requests()) {
+                mobs.spawn("minecraft:villager", spot.x, spot.z, false, true, spot.village);
+            }
+
             // The mobs that landed a hit this tick: only the owning connection can take the
             // damage, so the hub routes it by entity id.
             if (player_hub) {
@@ -1571,6 +1665,9 @@ int main() {
     // the same way an edited column does.
     if (!terila::entity::write_villagers(villagers_file, mobs)) {
         LOG_WARN(Main, "villager state was not saved to '{}'", villagers_file.string());
+    }
+    if (!village_book.save(villages_file)) {
+        LOG_WARN(Main, "village data was not saved to '{}'", villages_file.string());
     }
 
     terila::log::shutdown();

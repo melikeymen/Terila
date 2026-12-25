@@ -61,6 +61,10 @@ namespace terila::entity {
         std::vector<Offer> offers;
         std::int64_t last_restock = 0;
         int restocks_today = 0;
+        // The village record this villager belongs to (VillageBook id), or -1 for a
+        // villager that was never part of one — a summon, or a spawn before villages
+        // existed.
+        std::int32_t village_id = -1;
 
         bool sells() const noexcept { return !offers.empty(); }
     };
