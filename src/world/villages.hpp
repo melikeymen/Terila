@@ -27,10 +27,12 @@
 namespace terila::world {
 
     // One workstation a profession can claim; the profession name is the villager
-    // profession registry id ("minecraft:armorer" and friends).
+    // profession registry id ("minecraft:armorer" and friends). `claimed` reports
+    // whether a living villager already holds it.
     struct VillageJobSite {
         BlockPos pos;
         std::string profession;
+        bool claimed = false;
     };
 
     // What a caller needs to know about a village: where it meets, where its people sleep
@@ -79,6 +81,16 @@ namespace terila::world {
         // The village a position belongs to, or nothing. `radius` is measured from the
         // village centre.
         std::optional<VillageInfo> village_near(double x, double z, double radius) const;
+        std::optional<VillageInfo> village_by_id(std::int32_t id) const;
+
+        // Job-site claiming: the free workstation nearest (x, z) in the village is held
+        // for `owner` (a villager uuid, so the claim survives a restart) and the
+        // profession it grants is returned. Nothing comes back when every site is taken.
+        std::optional<std::string> claim_job_site(std::int32_t village_id, double x,
+            double z, const std::array<std::uint8_t, 16>& owner);
+        // Frees every site `owner` held — a dead or removed villager gives its work
+        // station back.
+        void release_claims(const std::array<std::uint8_t, 16>& owner);
 
         // Counts a villager that already exists towards its village's population; called
         // once per restored villager at startup so the book does not spawn replacements
@@ -86,6 +98,10 @@ namespace terila::world {
         void note_villager(double x, double z);
 
         std::size_t village_count() const;
+
+        // Drops every record; load() starts from empty anyway, and tests need a clean
+        // book between cases.
+        void clear();
 
         bool save(const std::filesystem::path& file) const;
         void load(const std::filesystem::path& file);
@@ -98,6 +114,8 @@ namespace terila::world {
             PoiKind kind = PoiKind::Bed;
             std::string profession;   // job sites only: the claimable profession
             std::int32_t village = -1; // index into villages_
+            // The uuid of the villager holding this site; all zero means unclaimed.
+            std::array<std::uint8_t, 16> claimed_by{};
         };
 
         struct Village {

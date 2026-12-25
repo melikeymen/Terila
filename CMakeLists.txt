@@ -619,6 +619,7 @@ add_executable(chunk_tests
     "tests/world/light_engine_test.cpp"
     "tests/world/mob_test.cpp"
     "tests/world/villager_test.cpp"
+    "tests/world/village_book_test.cpp"
     "src/entity/mob_data.cpp"
     "src/entity/villager.cpp"
     "tests/world/enchanting_test.cpp"
