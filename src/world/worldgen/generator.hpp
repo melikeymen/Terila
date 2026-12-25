@@ -191,6 +191,10 @@ namespace terila::world::worldgen {
                 LOG_WARN(Chunk, "terrain: the material rules cannot be loaded");
                 return false;
             }
+            // The ore vein rules resolve their density functions while the chain loads, so the
+            // slot counts have to be read again before any chunk asks for a context.
+            cache_slots_ = settings_.density().cache_slot_count();
+            interp_slots_ = settings_.density().interp_slot_count();
 
             // A caller that carries the block data hands over the light properties of every
             // state; without it the generator keeps its own short table, which is what the
@@ -1556,6 +1560,27 @@ namespace terila::world::worldgen {
             // is the y test below; skipping the chain there keeps a chunk affordable.
             if (y + kSurfaceWindow < col.preliminary && y > min_y_ + 5 &&
                 (y <= 0 || y >= kDeepslateFadeTop)) {
+                if (!material_.has_ore_veins()) {
+                    return deep_filler(x, y, z, veins);
+                }
+                MaterialContext ore_context;
+                ore_context.x = x;
+                ore_context.y = y;
+                ore_context.z = z;
+                ore_context.surface_y = col.height;
+                ore_context.stone_above = 1;
+                ore_context.stone_below = 1;
+                ore_context.water_height = std::numeric_limits<int>::min();
+                ore_context.surface_depth = col.surface_depth;
+                ore_context.surface_secondary = col.surface_secondary;
+                ore_context.temperature = static_cast<double>(col.temperature);
+                ore_context.biome = col.biome_registry >= 0 ? col.biome_registry : biome_of(col).id;
+                ore_context.steepness = 0.0;
+                ore_context.eval = &thread_context();
+                const std::int32_t ore_state = material_.apply(ore_context);
+                if (ore_state >= 0) {
+                    return ore_state;
+                }
                 return deep_filler(x, y, z, veins);
             }
             MaterialContext context;
@@ -1571,6 +1596,7 @@ namespace terila::world::worldgen {
             context.temperature = static_cast<double>(col.temperature);
             context.biome = col.biome_registry >= 0 ? col.biome_registry : biome_of(col).id;
             context.steepness = 0.0;
+            context.eval = &thread_context();
             std::int32_t state = material_.apply(context);
             if (state < 0) {
                 state = blocks_.stone;

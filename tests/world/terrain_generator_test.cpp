@@ -701,6 +701,91 @@ TEST(TerrainGeneratorTest, PlacesOreVeinsInTheDeep) {
     EXPECT_GT(ores, 0);
 }
 
+TEST(TerrainGeneratorTest, OreVeinRulesPaintTheDeepRock) {
+    REQUIRE_VANILLA_DATA();
+    terila::world::terrain::Generator generator;
+    const auto block = [](std::string_view name) -> std::optional<std::int32_t> {
+        if (name == "minecraft:deepslate_iron_ore") return 201;
+        if (name == "minecraft:raw_iron_block") return 202;
+        if (name == "minecraft:raw_copper_block") return 203;
+        if (name == "minecraft:deepslate_copper_ore") return 204;
+        return mock_block(name);
+    };
+    ASSERT_TRUE(generator.init(-64, 24, 12345, block, mock_biome));
+    int tuff = 0;
+    int deep_iron = 0;
+    int raw_iron = 0;
+    int granite = 0;
+    int raw_iron_top = -64;
+    int raw_iron_bottom = 320;
+    for (int cz = -1; cz <= 1; ++cz) {
+        for (int cx = -1; cx <= 1; ++cx) {
+            const auto chunk = generator.generate(cx, cz);
+            for (std::size_t s = 0; s < chunk.sections.size(); ++s) {
+                const auto& section = chunk.sections[s];
+                const int base_y = chunk.min_y + static_cast<int>(s) * 16;
+                for (int i = 0; i < 4096; ++i) {
+                    const std::int32_t state = section_state(section, i);
+                    if (state == 24) {
+                        ++tuff;
+                    }
+                    else if (state == 201) {
+                        ++deep_iron;
+                    }
+                    else if (state == 202) {
+                        ++raw_iron;
+                        const int y = base_y + i / 256;
+                        raw_iron_top = std::max(raw_iron_top, y);
+                        raw_iron_bottom = std::min(raw_iron_bottom, y);
+                    }
+                    else if (state == 21) {
+                        ++granite;
+                    }
+                }
+            }
+        }
+    }
+    // The copper and iron vein rules paint the filler of the deep rock; the raw blocks
+    // and the deepslate iron ore only come from those rules, never from a feature.
+    EXPECT_GT(tuff, 0);
+    EXPECT_GT(deep_iron, 0);
+    EXPECT_EQ(raw_iron, 6);
+    EXPECT_GE(raw_iron_bottom, -60);
+    EXPECT_LT(raw_iron_top, -8);
+    EXPECT_GT(granite, 0);
+}
+
+TEST(TerrainGeneratorTest, OreVeinRulesSkipWhenABlockIsUnknown) {
+    REQUIRE_VANILLA_DATA();
+    terila::world::terrain::Generator generator;
+    const auto block = [](std::string_view name) -> std::optional<std::int32_t> {
+        if (name == "minecraft:raw_iron_block") return std::nullopt;
+        if (name == "minecraft:deepslate_iron_ore") return 201;
+        if (name == "minecraft:raw_copper_block") return 203;
+        if (name == "minecraft:deepslate_copper_ore") return 204;
+        return mock_block(name);
+    };
+    ASSERT_TRUE(generator.init(-64, 24, 12345, block, mock_biome));
+    int raw_iron = 0;
+    int tuff = 0;
+    for (int cz = -1; cz <= 1; ++cz) {
+        for (int cx = -1; cx <= 1; ++cx) {
+            const auto chunk = generator.generate(cx, cz);
+            for (const auto& section : chunk.sections) {
+                for (int i = 0; i < 4096; ++i) {
+                    const std::int32_t state = section_state(section, i);
+                    raw_iron += state == 202 ? 1 : 0;
+                    tuff += state == 24 ? 1 : 0;
+                }
+            }
+        }
+    }
+    // A rule whose blocks cannot be resolved falls back to no material; the other vein
+    // rule still runs, so the chunk keeps its tuff filler but never paints raw iron.
+    EXPECT_EQ(raw_iron, 0);
+    EXPECT_GT(tuff, 0);
+}
+
 TEST(TerrainGeneratorTest, DeepslateFadesOutAboveYZero) {
     REQUIRE_VANILLA_DATA();
     const auto generator = make_generator();

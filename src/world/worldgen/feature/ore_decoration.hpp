@@ -9643,8 +9643,9 @@ namespace terila::world::worldgen {
             patch_vegetation(pass, body, random, flooded);
         }
 
-        // The vein body: a line of growing spheres from one end to the other, every sphere
-        // written into the cells whose centre falls inside the radius it rolled.
+        // The vein body: a line of growing spheres from one end to the other. Every column
+        // a sphere covers contributes a vertical span, and a column writes the whole range
+        // between the lowest and highest span, so spheres of one vein merge into a hull.
         bool vein(Pass& pass, const OreFeature& feature, RandomSource& random,
             std::int32_t origin_x, std::int32_t origin_y, std::int32_t origin_z) const {
             const DecorationView& view = *pass.view;
@@ -9663,14 +9664,13 @@ namespace terila::world::worldgen {
             const int y_start = origin_y - 2 - max_radius;
             const int z_start = origin_z - reach - max_radius;
             const int size_xz = 2 * (reach + max_radius);
-            const int size_y = 2 * (2 + max_radius);
 
             bool reached = false;
-            for (int xprobe = x_start; xprobe <= x_start + size_xz && !reached; ++xprobe) {
-                for (int zprobe = z_start; zprobe <= z_start + size_xz && !reached; ++zprobe) {
-                    const std::size_t column = static_cast<std::size_t>(zprobe & 15) * 16 +
-                        static_cast<std::size_t>(xprobe & 15);
-                    if (y_start <= pass.heights[column]) {
+            for (int xprobe = x_start;
+                xprobe <= x_start + size_xz - 1 && !reached; ++xprobe) {
+                for (int zprobe = z_start;
+                    zprobe <= z_start + size_xz - 1 && !reached; ++zprobe) {
+                    if (floor_height(pass, xprobe, zprobe, 0) >= y_start) {
                         reached = true;
                     }
                 }
@@ -9733,19 +9733,20 @@ namespace terila::world::worldgen {
                 }
             }
 
-            // A body stays inside its own box, so a vein whose box misses this chunk cannot
-            // put a block into it. The rolls of every sphere are drawn above, so leaving here
-            // keeps the stream of the feature in step with the game.
-            const int chunk_x0 = view.cx * 16;
-            const int chunk_z0 = view.cz * 16;
-            if (x_start + size_xz < chunk_x0 || x_start > chunk_x0 + 15 ||
-                z_start + size_xz < chunk_z0 || z_start > chunk_z0 + 15) {
-                return false;
-            }
-
-            const std::size_t volume = static_cast<std::size_t>(size_xz) *
-                static_cast<std::size_t>(size_y) * static_cast<std::size_t>(size_xz);
-            std::vector<char> tested(volume, 0);
+            const int grid_max_x = x_start + size_xz - 1;
+            const int grid_max_z = z_start + size_xz - 1;
+            const int lowest_y = view.min_y;
+            const int highest_y = view.world_top - 1;
+            const std::size_t grid_size = static_cast<std::size_t>(size_xz) *
+                static_cast<std::size_t>(size_xz);
+            std::vector<int> column_min_y(grid_size,
+                std::numeric_limits<int>::max());
+            std::vector<int> column_max_y(grid_size,
+                std::numeric_limits<int>::min());
+            int touched_min_x = size_xz;
+            int touched_max_x = -1;
+            int touched_min_z = size_xz;
+            int touched_max_z = -1;
 
             for (int i = 0; i < feature.size; ++i) {
                 const std::size_t base = static_cast<std::size_t>(i) * 4;
@@ -9753,51 +9754,64 @@ namespace terila::world::worldgen {
                 if (radius < 0.0) {
                     continue;
                 }
+                const double radius_sq = radius * radius;
                 const double xx = data[base];
                 const double yy = data[base + 1];
                 const double zz = data[base + 2];
-                // The walk is clipped to the cells of this chunk: a sphere of a neighbour's
-                // vein spends most of its cells outside, and those can never be written. No
-                // roll happens for a cell that is skipped, which is what the game does too.
                 const int x_min = std::max(static_cast<int>(std::floor(xx - radius)),
-                    std::max(x_start, chunk_x0));
-                const int y_min = std::max(static_cast<int>(std::floor(yy - radius)),
-                    std::max(y_start, view.min_y));
+                    x_start);
                 const int z_min = std::max(static_cast<int>(std::floor(zz - radius)),
-                    std::max(z_start, chunk_z0));
-                const int x_max = std::min(std::max(static_cast<int>(std::floor(xx + radius)), x_min),
-                    chunk_x0 + 15);
-                const int y_max = std::min(std::max(static_cast<int>(std::floor(yy + radius)), y_min),
-                    view.world_top - 1);
-                const int z_max = std::min(std::max(static_cast<int>(std::floor(zz + radius)), z_min),
-                    chunk_z0 + 15);
+                    z_start);
+                const int x_max = std::clamp(static_cast<int>(std::floor(xx + radius)),
+                    x_min, grid_max_x);
+                const int z_max = std::clamp(static_cast<int>(std::floor(zz + radius)),
+                    z_min, grid_max_z);
+                touched_min_x = std::min(touched_min_x, x_min - x_start);
+                touched_max_x = std::max(touched_max_x, x_max - x_start);
+                touched_min_z = std::min(touched_min_z, z_min - z_start);
+                touched_max_z = std::max(touched_max_z, z_max - z_start);
+
                 for (int x = x_min; x <= x_max; ++x) {
-                    const double xd = (static_cast<double>(x) + 0.5 - xx) / radius;
-                    if (xd * xd >= 1.0) {
+                    const double dx = static_cast<double>(x) + 0.5 - xx;
+                    const double remaining_after_x = radius_sq - dx * dx;
+                    if (remaining_after_x <= 0.0) {
                         continue;
                     }
-                    for (int y = y_min; y <= y_max; ++y) {
-                        const double yd = (static_cast<double>(y) + 0.5 - yy) / radius;
-                        if (xd * xd + yd * yd >= 1.0) {
+                    const int row_offset = (x - x_start) * size_xz - z_start;
+                    for (int z = z_min; z <= z_max; ++z) {
+                        const double dz = static_cast<double>(z) + 0.5 - zz;
+                        const double remaining = remaining_after_x - dz * dz;
+                        if (remaining <= 0.0) {
                             continue;
                         }
-                        for (int z = z_min; z <= z_max; ++z) {
-                            const double zd = (static_cast<double>(z) + 0.5 - zz) / radius;
-                            if (xd * xd + yd * yd + zd * zd >= 1.0) {
-                                continue;
-                            }
-                            const std::size_t index = static_cast<std::size_t>(x - x_start) +
-                                static_cast<std::size_t>(y - y_start) *
-                                    static_cast<std::size_t>(size_xz) +
-                                static_cast<std::size_t>(z - z_start) *
-                                    static_cast<std::size_t>(size_xz) *
-                                    static_cast<std::size_t>(size_y);
-                            if (tested[index] != 0) {
-                                continue;
-                            }
-                            tested[index] = 1;
-                            placed += apply(pass, feature, random, x, y, z) ? 1 : 0;
+                        const double half_span = std::sqrt(remaining);
+                        const int y_low = std::max(static_cast<int>(
+                            std::floor(yy - 0.5 - half_span)) + 1, lowest_y);
+                        const int y_high = std::min(static_cast<int>(
+                            std::ceil(yy - 0.5 + half_span)) - 1, highest_y);
+                        if (y_low <= y_high) {
+                            const std::size_t index = static_cast<std::size_t>(
+                                row_offset + z);
+                            column_min_y[index] = std::min(column_min_y[index], y_low);
+                            column_max_y[index] = std::max(column_max_y[index], y_high);
                         }
+                    }
+                }
+            }
+
+            for (int grid_x = touched_min_x; grid_x <= touched_max_x; ++grid_x) {
+                const int x = x_start + grid_x;
+                const std::size_t row_offset = static_cast<std::size_t>(grid_x) *
+                    static_cast<std::size_t>(size_xz);
+                for (int grid_z = touched_min_z; grid_z <= touched_max_z; ++grid_z) {
+                    const std::size_t index = row_offset + static_cast<std::size_t>(grid_z);
+                    if (column_min_y[index] == std::numeric_limits<int>::max()) {
+                        continue;
+                    }
+                    const int z = z_start + grid_z;
+                    const int y_max = column_max_y[index];
+                    for (int y = column_min_y[index]; y <= y_max; ++y) {
+                        placed += apply(pass, feature, random, x, y, z) ? 1 : 0;
                     }
                 }
             }

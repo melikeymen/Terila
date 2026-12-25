@@ -2,11 +2,10 @@
 
 // The material rule chain: the game paints the surface with a small rule language
 // (condition -> rule, sequence, block) instead of a per-biome table. `minecraft:overworld`
-// starts at the world floor (bedrock gradient), runs the surface rules above the noise
-// surface, and finishes with the deepslate gradient; everything here evaluates that data.
-//
-// The rules that only matter for structures or ore veins are evaluated as "no material",
-// which is exactly what the chain does when its condition does not hold.
+// starts at the world floor (bedrock gradient), runs the ore veins, the surface rules above
+// the noise surface, and finishes with the deepslate gradient; everything here evaluates
+// that data. Rules that only matter for structures are evaluated as "no material", which
+// is exactly what the chain does when its condition does not hold.
 
 #include "world/worldgen/density/density.hpp"
 
@@ -40,6 +39,7 @@ namespace terila::world::worldgen {
         double temperature = 0.0;
         int biome = -1;
         double steepness = 0.0;
+        EvalContext* eval = nullptr;
     };
 
     class MaterialRules {
@@ -50,7 +50,7 @@ namespace terila::world::worldgen {
         // The two registry files are parsed here and owned here: the rules a condition names
         // later are read from the same document, so it has to outlive the load.
         bool load(std::string_view rules_text, std::string_view conditions_text,
-            const DensityGraph& density, BlockResolver block, BiomeResolver biome,
+            DensityGraph& density, BlockResolver block, BiomeResolver biome,
             std::string_view root_id = "minecraft:overworld", int min_y = -64,
             std::uint32_t world_seed = 0) {
             std::string error;
@@ -64,6 +64,7 @@ namespace terila::world::worldgen {
         }
 
         bool ready() const noexcept { return root_ != nullptr; }
+        bool has_ore_veins() const noexcept { return has_ore_veins_; }
 
         // -1 means "this column keeps the block the noise fill gave it".
         std::int32_t apply(const MaterialContext& context) const {
@@ -77,7 +78,7 @@ namespace terila::world::worldgen {
             Block, Sequence, Condition, Bandlands, Nothing,
             ConstantTrue, ConstantFalse,
             Biome, VerticalGradient, NoiseThreshold, StoneDepth, Water, YAbove, Not, Steep,
-            AbovePreliminarySurface, Hole, Temperature,
+            AbovePreliminarySurface, Hole, Temperature, OreVein,
         };
 
         struct Node;
@@ -93,6 +94,11 @@ namespace terila::world::worldgen {
             std::vector<std::int32_t> states;
             int biome = -1;
             std::vector<int> biome_list;
+            int raw_state = -1;
+            int filler_state = -1;
+            DfPtr density_node;
+            DfPtr richness_node;
+            DfPtr gap_node;
             int v0 = 0;
             int v1 = 0;
             int v2 = 0;
@@ -142,7 +148,7 @@ namespace terila::world::worldgen {
         }
 
         bool load_impl(const json::Value& rules, const json::Value& conditions,
-            const DensityGraph& density, BlockResolver block, BiomeResolver biome,
+            DensityGraph& density, BlockResolver block, BiomeResolver biome,
             std::string_view root_id, int min_y, std::uint32_t world_seed) {
             block_ = std::move(block);
             biome_ = std::move(biome);
@@ -150,8 +156,9 @@ namespace terila::world::worldgen {
             min_y_ = min_y;
             // The same chain the game walks: the world's stream is forked into a factory, the
             // factory hashes the rule name into a stream, and that stream forks once more for
-            // the positional draws.
+            // the positional draws. The ore vein rule names the same `minecraft:ore` stream.
             surface_factory_ = RandomSource::from_seed(world_seed).fork_positional();
+            ore_factory_ = surface_factory_.from_hash_of("minecraft:ore").fork_positional();
             if (!load_registry(rules, rules_raw_) || !load_registry(conditions, conditions_raw_)) {
                 return false;
             }
@@ -255,9 +262,31 @@ namespace terila::world::worldgen {
                 return node->states.empty() ? nothing() : node;
             }
             if (type == "minecraft:ore_vein") {
-                // Ore veins are their own feature in this implementation; the surface chain
-                // has nothing to say about them.
-                return nothing();
+                auto node = std::make_shared<Node>();
+                node->kind = Kind::OreVein;
+                node->state = resolve_block(value.value("ore_block", std::string()));
+                node->raw_state = resolve_block(value.value("raw_ore_block", std::string()));
+                node->filler_state = resolve_block(value.value("filler_block", std::string()));
+                node->f0 = value.value("raw_ore_chance", 0.02);
+                const auto resolve_function = [&](const char* key) -> DfPtr {
+                    if (!density_ || !value.contains(key)) {
+                        return nullptr;
+                    }
+                    const json::Value field = value[key];
+                    if (field.is_string()) {
+                        return density_->find(field.get<std::string>());
+                    }
+                    return field.is_object() ? density_->compile(field) : nullptr;
+                };
+                node->density_node = resolve_function("density");
+                node->richness_node = resolve_function("richness");
+                node->gap_node = resolve_function("filler_gap");
+                if (node->state < 0 || node->raw_state < 0 || node->filler_state < 0 ||
+                    !node->density_node || !node->richness_node || !node->gap_node) {
+                    return nothing();
+                }
+                has_ore_veins_ = true;
+                return node;
             }
             return nothing();
         }
@@ -426,6 +455,29 @@ namespace terila::world::worldgen {
                     static_cast<std::uint64_t>(context.x) * 0xC2B2AE3D27D4EB4Full;
                 return node.states[static_cast<std::size_t>((hash >> 33) % node.states.size())];
             }
+            case Kind::OreVein: {
+                if (!density_ || context.eval == nullptr) {
+                    return -1;
+                }
+                const double density = density_->sample(node.density_node, context.x,
+                    context.y, context.z, *context.eval);
+                if (density <= 0.0) {
+                    return -1;
+                }
+                RandomSource random = ore_factory_.at(context.x, context.y, context.z);
+                if (random.next_float() > static_cast<float>(density)) {
+                    return -1;
+                }
+                const double richness = density_->sample(node.richness_node, context.x,
+                    context.y, context.z, *context.eval);
+                if (random.next_float() < static_cast<float>(richness) &&
+                    static_cast<float>(density_->sample(node.gap_node, context.x, context.y,
+                        context.z, *context.eval)) < 0.0f) {
+                    return random.next_float() < static_cast<float>(node.f0)
+                        ? node.raw_state : node.state;
+                }
+                return node.filler_state;
+            }
             default: return -1;
             }
         }
@@ -532,9 +584,11 @@ namespace terila::world::worldgen {
         NodePtr root_;
         BlockResolver block_;
         BiomeResolver biome_;
-        const DensityGraph* density_ = nullptr;
+        DensityGraph* density_ = nullptr;
         int min_y_ = -64;
+        bool has_ore_veins_ = false;
         PositionalFactory surface_factory_;
+        PositionalFactory ore_factory_;
     };
 
 } // namespace terila::world::worldgen

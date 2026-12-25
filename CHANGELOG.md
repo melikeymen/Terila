@@ -7,6 +7,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The 26.4 material chain now runs the `minecraft:ore_vein` rules, so the copper and
+  iron veins paint the deep rock the way the game does. Before, these rules were parsed as
+  "no material", leaving the deepslate iron ore, tuff, raw blocks and granite of the
+  overworld veins to the standalone ore features, which never matched the game's volume,
+  density and gap draws. Ore-vein mismatches over the nine chunk parity sample fell out of
+  the top list: `tuff -> deepslate` 1,669 and `deepslate_iron_ore -> deepslate` 365 are
+  gone, raw iron and raw copper blocks now match exactly, and the total mismatch count fell
+  from 14,631 to 11,425. The leftover vein differences sit on cells where the cave and
+  terrain shape already differs. The decoration pass also walks ore veins with the game's
+  column hull instead of a clipped per-sphere test, keeping the feature stream in step for
+  neighbouring chunk writes; the pinned moss, pale moss, cave vine and ore counts follow.
 - A 26.3 client no longer crashes while the chunks load. Stored chunk payloads are tagged
   with the wire layout that wrote them, and a save from before the tag is decoded once
   before it is streamed. A world written while the 26.3 encoder packed 26.4 biome

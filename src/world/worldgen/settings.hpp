@@ -160,6 +160,7 @@ namespace terila::world::worldgen {
         std::string_view material_rule_id() const noexcept { return material_rule_id_; }
 
         const DensityGraph& density() const noexcept { return density_; }
+        DensityGraph& density() noexcept { return density_; }
         const BiomeParameters& climate() const noexcept { return climate_; }
         bool has_climate() const noexcept { return climate_ready_; }
 
