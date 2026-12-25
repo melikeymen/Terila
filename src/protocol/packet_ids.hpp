@@ -122,6 +122,10 @@ namespace terila::protocol {
         std::int32_t play_block_update = -1;
         std::int32_t play_block_changed_ack = -1;
         std::int32_t play_section_blocks_update = -1;
+
+        // Trading: the offer list on the way out, the picked offer on the way in.
+        std::int32_t play_merchant_offers = -1;
+        std::int32_t play_select_trade = -1;
     };
 
     // Filled once by load_packet_ids before any handler runs. The table is a plain global, so

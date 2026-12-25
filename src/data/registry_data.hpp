@@ -98,6 +98,10 @@ namespace terila::data {
         using ComponentIds = std::unordered_map<std::string, std::int32_t,
             BlockStateHash, std::equal_to<>>;
         ComponentIds component_ids;
+        // minecraft:villager_type and minecraft:villager_profession, read by the villager
+        // metadata packet and the merchant window.
+        ComponentIds villager_type_ids;
+        ComponentIds villager_profession_ids;
         std::unordered_map<std::string, std::int32_t> enchantment_ids;
         // minecraft:command_argument_type, needed to describe arguments in the command tree.
         using CommandArgumentTypes = std::unordered_map<std::string, std::int32_t,

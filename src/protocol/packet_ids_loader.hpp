@@ -187,6 +187,8 @@ namespace terila::protocol {
         set(ids.play_block_update, find("play", "clientbound", "minecraft:block_update"), "play_block_update");
         set(ids.play_block_changed_ack, find("play", "clientbound", "minecraft:block_changed_ack"), "play_block_changed_ack");
         set(ids.play_section_blocks_update, find("play", "clientbound", "minecraft:section_blocks_update"), "play_section_blocks_update");
+        set(ids.play_merchant_offers, find("play", "clientbound", "minecraft:merchant_offers"), "play_merchant_offers");
+        set(ids.play_select_trade, find("play", "serverbound", "minecraft:select_trade"), "play_select_trade");
 
         LOG_DEBUG(Protocol, "resolved IDs: login=0x{:02X} pos=0x{:02X} event=0x{:02X} center=0x{:02X} chunk=0x{:02X}",
             ids.play_login, ids.play_player_position, ids.play_game_event,
