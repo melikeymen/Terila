@@ -248,7 +248,8 @@ namespace terila::network {
         if (result == terila::entity::TradeResult::Done) {
             const auto& spec = terila::entity::data::kVillagerTrades[
                 mob->villager.offers[static_cast<std::size_t>(*index)].trade];
-            add_experience(spec.xp);
+            // The trade's xp is the villager's: reward() inside trade() already paid it.
+            // Vanilla gives the player nothing for a sale, so none is granted here.
             // Trading is the gossip the village remembers: the harder the deal the more
             // standing it earns, and reputation() reads it back on the next quote.
             if (village >= 0) {
