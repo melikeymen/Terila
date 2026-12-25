@@ -104,6 +104,12 @@ namespace terila::world {
         // its home and work station back.
         void release_claims(const std::array<std::uint8_t, 16>& owner);
 
+        // What the village thinks of a player: trades and gossip move it, and the trade
+        // window reads it back through price(). Keyed by player name, per village, and
+        // stored with the village record so a restart keeps the standing.
+        int reputation(std::int32_t village_id, std::string_view player) const;
+        void add_reputation(std::int32_t village_id, std::string_view player, int delta);
+
         // Counts a villager that already exists towards its village's population; called
         // once per restored villager at startup so the book does not spawn replacements
         // for people it already has.
@@ -139,9 +145,12 @@ namespace terila::world {
             // Cached for top_up; recomputed whenever a POI lands.
             double center_x = 0.0;
             double center_z = 0.0;
+            // player name -> reputation; merges fold the maps together.
+            std::unordered_map<std::string, int> reputations;
         };
 
         void add_poi(BlockPos pos, PoiKind kind, std::string profession);
+        std::int32_t index_of_id(std::int32_t id) const;
         std::int32_t resolve(std::int32_t village) const;
         void refresh_center(std::int32_t village);
         std::size_t bed_count(std::int32_t village) const;

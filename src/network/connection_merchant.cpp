@@ -4,6 +4,7 @@
 #include "entity/villager_data.hpp"
 #include "protocol/menu.hpp"
 #include "protocol/merchant.hpp"
+#include "world/villages.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -77,12 +78,31 @@ namespace terila::network {
         }
     }
 
+    std::int32_t Connection::trade_village(const terila::entity::Mob& mob) const {
+        auto& book = terila::world::VillageBook::shared();
+        if (mob.villager.village_id >= 0 &&
+            book.village_by_id(mob.villager.village_id)) {
+            return mob.villager.village_id;
+        }
+        if (const auto closest = book.village_near(mob.x, mob.z, 160.0)) {
+            return closest->id;
+        }
+        return -1;
+    }
+
+    int Connection::trade_reputation(std::int32_t village_id) const {
+        if (village_id < 0) {
+            return 0;
+        }
+        return terila::world::VillageBook::shared().reputation(village_id, username_);
+    }
+
     void Connection::send_merchant_offers(terila::entity::Mob& mob) {
         const std::int64_t game_time = clock_ != nullptr ? clock_->game_time : 0;
 
         std::vector<terila::protocol::MerchantOfferWire> offers;
         offers.reserve(mob.villager.offers.size());
-        const int reputation = 0;    // village reputation lands with the village itself
+        const int reputation = trade_reputation(trade_village(mob));
         for (const auto& offer : mob.villager.offers) {
             const auto index = static_cast<std::size_t>(offer.trade);
             if (index >= std::size(terila::entity::data::kVillagerTrades)) {
@@ -220,12 +240,21 @@ namespace terila::network {
             return add_to_inventory(found->second, count, nullptr);
         };
 
+        const std::int32_t village = trade_village(*mob);
+        const int reputation = trade_reputation(village);
         const auto result = terila::entity::trade(mob->villager,
-            static_cast<std::size_t>(*index), stock, 0, rng);
+            static_cast<std::size_t>(*index), stock, reputation, rng);
 
         if (result == terila::entity::TradeResult::Done) {
-            add_experience(terila::entity::data::kVillagerTrades[
-                mob->villager.offers[static_cast<std::size_t>(*index)].trade].xp);
+            const auto& spec = terila::entity::data::kVillagerTrades[
+                mob->villager.offers[static_cast<std::size_t>(*index)].trade];
+            add_experience(spec.xp);
+            // Trading is the gossip the village remembers: the harder the deal the more
+            // standing it earns, and reputation() reads it back on the next quote.
+            if (village >= 0) {
+                terila::world::VillageBook::shared().add_reputation(
+                    village, username_, spec.xp);
+            }
             send_merchant_offers(*mob);
             send_villager_data(*mob);
             LOG_DEBUG(Network, "{} traded offer {} with {}", username_, *index, mob->type_name);
