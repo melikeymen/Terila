@@ -583,6 +583,10 @@ namespace terila::network {
             const terila::item::ComponentsPtr& components) const;
         void commit_menu_player_to_inventory();
         void refresh_menu_player_from_inventory();
+        // The village record a villager trades for, resolved through VillageBook, and
+        // this player's standing in it — what price() and trade() are given.
+        std::int32_t trade_village(const terila::entity::Mob& mob) const;
+        int trade_reputation(std::int32_t village_id) const;
 
         // --- connection_gui.cpp: a window a plugin owns -----------------------------
         std::int32_t open_gui(std::int32_t rows, std::string_view title);

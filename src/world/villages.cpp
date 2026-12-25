@@ -194,6 +194,10 @@ namespace terila::world {
                     villages_[village_index].pois.push_back(member);
                 }
                 villages_[village_index].spawned += from.spawned;
+                for (const auto& [player, value] : from.reputations) {
+                    villages_[village_index].reputations[player] += value;
+                }
+                from.reputations.clear();
                 from.spawned = 0;
                 from.merged = true;
                 from.merged_into = village_index;
@@ -474,6 +478,41 @@ namespace terila::world {
         }
     }
 
+    // Caller holds mutex_.
+    std::int32_t VillageBook::index_of_id(std::int32_t id) const {
+        for (std::size_t i = 0; i < villages_.size(); ++i) {
+            if (villages_[i].id == id) {
+                std::int32_t index = static_cast<std::int32_t>(i);
+                while (villages_[index].merged) {
+                    index = villages_[index].merged_into;
+                }
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    int VillageBook::reputation(std::int32_t village_id,
+        std::string_view player) const {
+        std::lock_guard lock(mutex_);
+        const std::int32_t index = index_of_id(village_id);
+        if (index < 0) {
+            return 0;
+        }
+        const auto found = villages_[index].reputations.find(std::string(player));
+        return found == villages_[index].reputations.end() ? 0 : found->second;
+    }
+
+    void VillageBook::add_reputation(std::int32_t village_id, std::string_view player,
+        int delta) {
+        std::lock_guard lock(mutex_);
+        const std::int32_t index = index_of_id(village_id);
+        if (index < 0) {
+            return;
+        }
+        villages_[index].reputations[std::string(player)] += delta;
+    }
+
     void VillageBook::note_villager(double x, double z) {
         std::lock_guard lock(mutex_);
         const double radius_sq = kVillageRadius * kVillageRadius;
@@ -573,6 +612,15 @@ namespace terila::world {
                 entry["Beds"] = nbt::NbtValue(std::move(beds));
                 entry["Bells"] = nbt::NbtValue(std::move(bells));
                 entry["JobSites"] = nbt::NbtValue(std::move(sites));
+
+                nbt::NbtList reputations;
+                for (const auto& [player, value] : record.reputations) {
+                    nbt::NbtCompound standing;
+                    standing["Player"] = nbt::NbtValue(player);
+                    standing["Value"] = nbt::NbtValue(value);
+                    reputations.push_back(nbt::NbtValue(std::move(standing)));
+                }
+                entry["Reputations"] = nbt::NbtValue(std::move(reputations));
                 list.push_back(nbt::NbtValue(std::move(entry)));
             }
         }
@@ -723,6 +771,25 @@ namespace terila::world {
                     read_claimed(*site, poi);
                     pois_.push_back(std::move(poi));
                     villages_[village_index].pois.push_back(pois_.size() - 1);
+                }
+            }
+
+            const auto* reputations = players::detail::member(*map, "Reputations");
+            if (reputations != nullptr &&
+                reputations->get_if<nbt::NbtList>() != nullptr) {
+                for (const auto& item : *reputations->get_if<nbt::NbtList>()) {
+                    const auto* standing = item.get_if<nbt::NbtCompound>();
+                    if (standing == nullptr) {
+                        continue;
+                    }
+                    const std::string player = players::detail::text_of(
+                        players::detail::member(*standing, "Player"));
+                    if (player.empty()) {
+                        continue;
+                    }
+                    villages_[village_index].reputations[player] =
+                        static_cast<int>(players::detail::integer_of(
+                            players::detail::member(*standing, "Value"), 0));
                 }
             }
 
