@@ -572,6 +572,22 @@ TEST(RedstoneTest, ABlockOfRedstoneDrivesALampAndARepeater) {
     EXPECT_EQ(diode.at(4, 0, 0), kLampOn);
 }
 
+TEST(RedstoneTest, ABlockOfRedstoneStronglyPowersTheBlockItTouches) {
+    Sim sim;
+    sim.set(0, 0, 0, kRedstoneBlock);
+    // The solid block beside the redstone block carries the signal onward: dust on
+    // top of it and a lamp touching it both read full power, like the game does.
+    sim.set(1, 0, 0, kStone);
+    sim.set(1, 1, 0, Sim::wire(0));
+    sim.set(2, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+
+    sim.settle();
+
+    EXPECT_EQ(sim.at(1, 1, 0), Sim::wire(15));
+    EXPECT_EQ(sim.at(2, 0, 0), kLampOn);
+}
+
 TEST(RedstoneTest, ALeverLightsALampAndReleasesIt) {
     Sim sim;
     sim.set(0, 0, 0, kLeverOff);
