@@ -1895,7 +1895,7 @@ TEST(PatchVegetationTest, LushCavesClayPatchSpreadsBelowTheFloor) {
     EXPECT_EQ(above, 0u);
     EXPECT_GT(count_state(scene, scene.water), 0u);
 }
-TEST(TemplateRotatorTest, TurnsStairsFacingAndSwapsTheCorner) {
+TEST(TemplateRotatorTest, TurnsStairsFacingAndKeepsTheCorner) {
     REQUIRE_WORLDGEN_DATA();
     const auto rotate = worldgen::template_rotator(registry());
     const auto stairs = [](const char* facing, const char* shape) {
@@ -1910,7 +1910,7 @@ TEST(TemplateRotatorTest, TurnsStairsFacingAndSwapsTheCorner) {
     EXPECT_EQ(rotate(north, 2), south);
     EXPECT_EQ(rotate(north, 3), west);
     EXPECT_EQ(rotate(east, 3), north);
-    EXPECT_EQ(rotate(stairs("north", "inner_left"), 1), stairs("east", "inner_right"));
+    EXPECT_EQ(rotate(stairs("north", "inner_left"), 1), stairs("east", "inner_left"));
 }
 
 TEST(TemplateRotatorTest, TurnsSignRotationInQuarterSteps) {

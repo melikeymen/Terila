@@ -7,6 +7,21 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Structures now use the vanilla 26.3 placement and jigsaw rules, so they sit in the
+  ground instead of floating over a square hole. Sites draw from the game's spread seeds,
+  frequency rolls and exclusion zones; jigsaw pieces follow the game's start height,
+  rotation, pool and set member draws, bounding boxes, attachment and free-area tests, and
+  joint offsets. Terrain adaptation (`beard_thin`, `beard_box`, `bury`, `encapsulate`) now
+  runs through a beardifier in the density field, terrain-matching pieces sit column by
+  column on the surface, rigid pieces keep their connection height, and the old filler
+  blocks are gone. Ruined portals and shipwrecks use the vanilla height, rotation, mirror
+  and pivot. Block states in structures now follow the game's mirror-then-rotation
+  transform, so stairs, doors, signs, rails and window panes keep the right directions
+  after a piece is turned or mirrored. `TemplateRotatorTest` and the structure tests cover
+  the new state rules, and the trial chamber and trail ruin ingame check stays green.
+- Cached structure plans and cached jigsaw templates no longer leak between structure
+  runners or state resolvers: the plan cache is keyed to its runner instance, and the
+  template cache key carries a fingerprint of the resolver.
 - The 26.4 material chain now runs the `minecraft:ore_vein` rules, so the copper and
   iron veins paint the deep rock the way the game does. Before, these rules were parsed as
   "no material", leaving the deepslate iron ore, tuff, raw blocks and granite of the

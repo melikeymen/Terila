@@ -1,184 +1,49 @@
 #pragma once
 
-// Jigsaw structure assembly: a structure starts from a template pool, each piece
-// exposes jigsaw blocks that name a target pool and a target jigsaw name. The
-// game picks a piece from that pool whose jigsaw block has the matching name,
-// aligns the two pieces so the jigsaw blocks face each other, and replaces the
-// jigsaw blocks with their final_state (usually air).
+// Jigsaw structure assembly: a structure starts from a template pool, each piece exposes
+// jigsaw blocks that name a target pool and a target jigsaw name. The game picks a piece
+// from that pool whose jigsaw block matches, aligns the two jigsaws so they face each
+// other, checks the footprint against the space already taken and lays the piece at the
+// height the connection gives it. The flow follows the game's placer: the start piece is
+// shifted to its ground plane, terrain-matching connections take their height from the
+// world surface, and every connection leaves a junction the terrain beardifier smooths.
 
 #include "data/input_store.hpp"
 #include "world/worldgen/structures/catalog.hpp"
 #include "world/worldgen/structures/placement.hpp"
+#include "world/worldgen/structures/site.hpp"
 #include "world/worldgen/structures/template.hpp"
+#include "world/worldgen/java_random.hpp"
 
 #include "world/worldgen/json_alias.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
+#include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace terila::world::worldgen {
 
-    // A jigsaw block entity from a template's NBT.
-    struct JigsawBlock {
-        std::int32_t x = 0;
-        std::int32_t y = 0;
-        std::int32_t z = 0;
-        std::string name;           // This jigsaw's name (e.g., "minecraft:plate_entry")
-        std::string target_pool;    // Pool to draw the next piece from
-        std::string target_name;    // Name the next piece's jigsaw must have
-        std::string final_state;    // What to replace this jigsaw with after connecting
-        std::string joint;          // "aligned" or "rollable"
-        std::string orientation;    // From state properties: "north_up", "south_up", etc.
-    };
-
-    // Orientation of a jigsaw block, parsed from state properties.
-    enum class JigsawOrientation : std::uint8_t {
-        NorthUp,
-        SouthUp,
-        EastUp,
-        WestUp,
-        UpNorth,
-        UpSouth,
-        UpEast,
-        UpWest,
-        DownNorth,
-        DownSouth,
-        DownEast,
-        DownWest,
-        Unknown
-    };
-
-    inline JigsawOrientation parse_orientation(std::string_view state) {
-        const std::size_t bracket = state.find('[');
-        if (bracket == std::string_view::npos) {
-            return JigsawOrientation::Unknown;
-        }
-        const std::size_t orient_pos = state.find("orientation=");
-        if (orient_pos == std::string_view::npos) {
-            return JigsawOrientation::Unknown;
-        }
-        const std::size_t start = orient_pos + std::string_view("orientation=").size();
-        const std::size_t end = state.find_first_of(",]", start);
-        const std::string_view orient = state.substr(start, end - start);
-
-        if (orient == "north_up") return JigsawOrientation::NorthUp;
-        if (orient == "south_up") return JigsawOrientation::SouthUp;
-        if (orient == "east_up") return JigsawOrientation::EastUp;
-        if (orient == "west_up") return JigsawOrientation::WestUp;
-        if (orient == "up_north") return JigsawOrientation::UpNorth;
-        if (orient == "up_south") return JigsawOrientation::UpSouth;
-        if (orient == "up_east") return JigsawOrientation::UpEast;
-        if (orient == "up_west") return JigsawOrientation::UpWest;
-        if (orient == "down_north") return JigsawOrientation::DownNorth;
-        if (orient == "down_south") return JigsawOrientation::DownSouth;
-        if (orient == "down_east") return JigsawOrientation::DownEast;
-        if (orient == "down_west") return JigsawOrientation::DownWest;
-        return JigsawOrientation::Unknown;
-    }
-
-    // Opposite orientation for jigsaw alignment (aligned joint).
-    inline JigsawOrientation opposite(JigsawOrientation o) {
-        switch (o) {
-            case JigsawOrientation::NorthUp: return JigsawOrientation::SouthUp;
-            case JigsawOrientation::SouthUp: return JigsawOrientation::NorthUp;
-            case JigsawOrientation::EastUp:  return JigsawOrientation::WestUp;
-            case JigsawOrientation::WestUp:  return JigsawOrientation::EastUp;
-            case JigsawOrientation::UpNorth: return JigsawOrientation::DownSouth;
-            case JigsawOrientation::UpSouth: return JigsawOrientation::DownNorth;
-            case JigsawOrientation::UpEast:  return JigsawOrientation::DownWest;
-            case JigsawOrientation::UpWest:  return JigsawOrientation::DownEast;
-            case JigsawOrientation::DownNorth: return JigsawOrientation::UpSouth;
-            case JigsawOrientation::DownSouth: return JigsawOrientation::UpNorth;
-            case JigsawOrientation::DownEast:  return JigsawOrientation::UpWest;
-            case JigsawOrientation::DownWest:  return JigsawOrientation::UpEast;
-            default: return JigsawOrientation::Unknown;
-        }
-    }
-
-    // A piece placed in the world during jigsaw assembly.
-    struct PlacedPiece {
-        StructureTemplate tmpl;
-        std::int32_t origin_x = 0;
-        std::int32_t origin_y = 0;
-        std::int32_t origin_z = 0;
-        // A terrain-matching piece follows the ground under it; a rigid one keeps the
-        // height its connector gave it.
-        bool terrain_matching = false;
-        // Quarter turns clockwise the template is laid down with, so the piece faces the
-        // jigsaw it joins. The cells stay as the template holds them and are turned when
-        // they are written.
-        int rotation = 0;
-        std::vector<JigsawBlock> jigsaws;  // Jigsaws in world coordinates
-    };
-
-    inline std::int32_t piece_size_x(const PlacedPiece& piece) {
-        return rotated_size_x(piece.rotation, piece.tmpl.size_x, piece.tmpl.size_z);
-    }
-
-    inline std::int32_t piece_size_z(const PlacedPiece& piece) {
-        return rotated_size_z(piece.rotation, piece.tmpl.size_x, piece.tmpl.size_z);
-    }
-
-    // A quarter turn clockwise on a jigsaw orientation: the side it faces turns with the
-    // piece while up and down stay on the vertical axis.
-    inline JigsawOrientation rotate_orientation(JigsawOrientation orientation,
-        int quarter_turns) {
-        const auto turn = [](JigsawOrientation side) {
-            switch (side) {
-                case JigsawOrientation::NorthUp: return JigsawOrientation::EastUp;
-                case JigsawOrientation::EastUp: return JigsawOrientation::SouthUp;
-                case JigsawOrientation::SouthUp: return JigsawOrientation::WestUp;
-                case JigsawOrientation::WestUp: return JigsawOrientation::NorthUp;
-                case JigsawOrientation::UpNorth: return JigsawOrientation::UpEast;
-                case JigsawOrientation::UpEast: return JigsawOrientation::UpSouth;
-                case JigsawOrientation::UpSouth: return JigsawOrientation::UpWest;
-                case JigsawOrientation::UpWest: return JigsawOrientation::UpNorth;
-                case JigsawOrientation::DownNorth: return JigsawOrientation::DownEast;
-                case JigsawOrientation::DownEast: return JigsawOrientation::DownSouth;
-                case JigsawOrientation::DownSouth: return JigsawOrientation::DownWest;
-                case JigsawOrientation::DownWest: return JigsawOrientation::DownNorth;
-                default: return side;
-            }
-        };
-        JigsawOrientation turned = orientation;
-        for (int index = 0; index < (quarter_turns & 3); ++index) {
-            turned = turn(turned);
-        }
-        return turned;
-    }
-
-    // A pending jigsaw connection to resolve.
-    struct JigsawConnection {
-        std::int32_t x, y, z;        // World position of the jigsaw
-        JigsawOrientation orientation;
-        std::string target_pool;
-        std::string target_name;
-        std::string final_state;
-        std::string joint;
-    };
-
     // A template pool element.
     struct PoolElement {
-        enum class Type {
-            Single,
-            LegacySingle,
-            List,
-            Feature,
-            Empty
-        } type = Type::Empty;
+        enum class Type { Single, LegacySingle, List, Feature, Empty } type = Type::Empty;
 
-        std::string location;           // Template location for single/legacy_single
-        std::vector<PoolElement> elements;  // For list_pool_element
-        std::string feature;            // For feature_pool_element
-        std::string processors;         // Processor list id (or empty)
-        std::string projection;         // "rigid" or "terrain_matching"
+        std::string location;
+        std::vector<PoolElement> elements;
+        std::string feature;
+        std::string processors;
+        std::string projection = "rigid";
         int weight = 1;
     };
 
@@ -187,64 +52,31 @@ namespace terila::world::worldgen {
         std::string id;
         std::vector<PoolElement> elements;
         std::string fallback;
+
+        int total_weight() const {
+            int total = 0;
+            for (const PoolElement& element : elements) {
+                total += std::max(1, element.weight);
+            }
+            return total;
+        }
+
+        const PoolElement* template_at(int index) const {
+            for (const PoolElement& element : elements) {
+                const int weight = std::max(1, element.weight);
+                if (index < weight) {
+                    return &element;
+                }
+                index -= weight;
+            }
+            return nullptr;
+        }
     };
 
-    // A parsed file stays for the life of the process, so the documents that own their
-    // buffers live here as well.
-    inline json::Value parse_document(const std::string& text) {
-        static std::vector<std::unique_ptr<json::Document>> documents;
-        auto document = std::make_unique<json::Document>();
-        if (std::string error; !document->load_text(text, error)) {
-            return json::Value{};
-        }
-        documents.push_back(std::move(document));
-        return json::Value{ documents.back()->root(), true };
-    }
+    inline PoolElement parse_pool_element(const json::Value& je);
 
-    // Parse a pool element from JSON.
-    inline PoolElement parse_pool_element(const json::Value& je) {
-        PoolElement pe;
-        const std::string type = je.value("element_type", std::string());
-        if (type == "minecraft:single_pool_element") {
-            pe.type = PoolElement::Type::Single;
-        } else if (type == "minecraft:legacy_single_pool_element") {
-            pe.type = PoolElement::Type::LegacySingle;
-        } else if (type == "minecraft:list_pool_element") {
-            pe.type = PoolElement::Type::List;
-        } else if (type == "minecraft:feature_pool_element") {
-            pe.type = PoolElement::Type::Feature;
-        } else if (type == "minecraft:empty_pool_element") {
-            pe.type = PoolElement::Type::Empty;
-        }
-        pe.location = je.value("location", std::string());
-        pe.feature = je.value("feature", std::string());
-        // processors can be a string (processor list id) or an object {processors: [...]}
-        if (je.contains("processors")) {
-            const json::Value proc = je.at("processors");
-            if (proc.is_string()) {
-                pe.processors = proc.text();
-            } else if (proc.is_object() && proc.contains("processors")) {
-                // It's an inline processor list, we don't need the details for placement
-                pe.processors = "inline";
-            }
-        }
-        pe.projection = je.value("projection", "rigid");
-        pe.weight = static_cast<int>(je.at("weight").integer(1));
-        if (pe.type == PoolElement::Type::List) {
-            for (const json::Value child : je["elements"]) {
-                pe.elements.push_back(parse_pool_element(child));
-            }
-        }
-        return pe;
-    }
-
-    // Load a template pool from JSON file. The parsed pools are cached because the
-    // file is large and we may look up the same pool many times during assembly.
-    inline std::optional<TemplatePool> load_pool(const std::string& pool_id) {
+    inline bool load_pool_into(const std::string& pool_id, TemplatePool& out) {
         static std::unordered_map<std::string, TemplatePool> cache;
-        // Several workers may be the first to ask for a pool at the same time, and a map that
-        // is being filled while another thread reads it hangs or crashes. The file is read
-        // once, and the map is only read afterwards.
         static std::once_flag once;
         std::call_once(once, [&] {
             std::string text;
@@ -265,29 +97,74 @@ namespace terila::world::worldgen {
             }
         });
         const auto found = cache.find(pool_id);
-        if (found != cache.end()) {
-            return found->second;
+        if (found == cache.end()) {
+            return false;
         }
-        return std::nullopt;
+        out = found->second;
+        return true;
+    }
+
+    // Parse a pool element from JSON.
+    inline PoolElement parse_pool_element(const json::Value& je) {
+        PoolElement pe;
+        const std::string type = je.value("element_type", std::string());
+        if (type == "minecraft:single_pool_element") {
+            pe.type = PoolElement::Type::Single;
+        }
+        else if (type == "minecraft:legacy_single_pool_element") {
+            pe.type = PoolElement::Type::LegacySingle;
+        }
+        else if (type == "minecraft:list_pool_element") {
+            pe.type = PoolElement::Type::List;
+        }
+        else if (type == "minecraft:feature_pool_element") {
+            pe.type = PoolElement::Type::Feature;
+        }
+        else if (type == "minecraft:empty_pool_element") {
+            pe.type = PoolElement::Type::Empty;
+        }
+        pe.location = je.value("location", std::string());
+        pe.feature = je.value("feature", std::string());
+        if (je.contains("processors")) {
+            const json::Value proc = je.at("processors");
+            if (proc.is_string()) {
+                pe.processors = proc.text();
+            }
+            else if (proc.is_object() && proc.contains("processors")) {
+                pe.processors = "inline";
+            }
+        }
+        pe.projection = je.value("projection", "rigid");
+        pe.weight = static_cast<int>(je.at("weight").integer(1));
+        if (pe.type == PoolElement::Type::List) {
+            for (const json::Value child : je["elements"]) {
+                pe.elements.push_back(parse_pool_element(child));
+            }
+        }
+        return pe;
+    }
+
+    inline std::optional<TemplatePool> load_pool(const std::string& pool_id) {
+        TemplatePool pool;
+        if (!load_pool_into(pool_id, pool)) {
+            return std::nullopt;
+        }
+        return pool;
     }
 
     // ---------------------------------------------------------------------------------
     // Processor lists: the worldgen rules that weather a placed piece (cracked bricks,
     // mossy cobble, rot). A piece names a list in its pool element; the list runs over the
-    // template cells before they are written to the world.
+    // template cells before they are placed.
     // ---------------------------------------------------------------------------------
 
     struct RuleEntry {
-        enum class InputType {
-            AlwaysTrue,
-            BlockMatch,
-            RandomBlockMatch,
-            TagMatch
-        } input = InputType::AlwaysTrue;
+        enum class InputType { AlwaysTrue, BlockMatch, RandomBlockMatch, TagMatch } input =
+            InputType::AlwaysTrue;
 
-        std::int32_t input_state = -1;              // BlockMatch / RandomBlockMatch
-        std::vector<std::int32_t> input_states;     // TagMatch expansion
-        double probability = 1.0;                   // RandomBlockMatch
+        std::int32_t input_state = -1;
+        std::vector<std::int32_t> input_states;
+        double probability = 1.0;
         std::int32_t output_state = 0;
     };
 
@@ -309,14 +186,16 @@ namespace terila::world::worldgen {
         return false;
     }
 
-    // A uniform draw in [0, 1) from an LCG state.
+    template<class Rng>
+    inline double unit_draw(Rng& rng) {
+        return rng.next_double();
+    }
+
     inline double unit_draw(std::uint64_t& state) {
         state = state * 6364136223846793005ull + 1442695040888963407ull;
         return static_cast<double>(state >> 11) * (1.0 / 9007199254740992.0);
     }
 
-    // Expands a `#tag` into the states the named blocks default to. The tag table itself is
-    // the catalog's, so a block tag and a biome tag are read by the same code.
     inline std::vector<std::int32_t> resolve_tag(const std::string& tag,
         const StateTextResolver& resolve) {
         std::vector<std::int32_t> states;
@@ -337,8 +216,6 @@ namespace terila::world::worldgen {
         return states;
     }
 
-    // One property value as the text a state lists it with: a string as it stands, a boolean
-    // as `true`/`false`, and a whole number as its digits.
     inline std::string property_text(const json::Value& value) {
         if (value.is_string()) {
             return value.text();
@@ -352,8 +229,6 @@ namespace terila::world::worldgen {
         return {};
     }
 
-    // A processor names a state either as a plain string or as `{id, properties}`; both
-    // forms become the `name[key=value,...]` text the resolver already reads.
     inline std::string state_text(const json::Value& value) {
         if (value.is_string()) {
             return value.text();
@@ -384,7 +259,6 @@ namespace terila::world::worldgen {
         return text;
     }
 
-    // The state a predicate matches: newer lists name a full state under `block_state`.
     inline std::int32_t predicate_state(const json::Value& predicate,
         const StateTextResolver& resolve) {
         if (predicate.contains("block_state")) {
@@ -396,13 +270,8 @@ namespace terila::world::worldgen {
         return -1;
     }
 
-    // Compiles one processor list against a state resolver. Location-sensitive rules
-    // (water under a path, axis-aligned decay) cannot be judged from the template alone,
-    // so they are skipped rather than applied everywhere.
     inline std::optional<ProcessorList> load_processor_list(const std::string& id,
         const StateTextResolver& resolve) {
-        // Read once for the whole process, like the pools: generation asks for lists from
-        // several threads.
         static const json::Value file = [] {
             std::string text;
             if (!data::input::read_text_anywhere("worldgen/processor_lists.json", text)) {
@@ -430,17 +299,18 @@ namespace terila::world::worldgen {
                     list.integrity = processor.value("integrity", 1.0);
                     if (processor.contains("rottable_blocks")) {
                         list.has_rot_table = true;
-                        list.rot_table = resolve_tag(
-                            processor.at("rottable_blocks").text(), resolve);
+                        list.rot_table =
+                            resolve_tag(processor.at("rottable_blocks").text(), resolve);
                     }
-                } else if (type == "minecraft:protected_blocks") {
+                }
+                else if (type == "minecraft:protected_blocks") {
                     if (processor.contains("value")) {
-                        const auto states = resolve_tag(
-                            processor.at("value").text(), resolve);
+                        const auto states = resolve_tag(processor.at("value").text(), resolve);
                         list.protected_states.insert(list.protected_states.end(),
                             states.begin(), states.end());
                     }
-                } else if (type == "minecraft:rule") {
+                }
+                else if (type == "minecraft:rule") {
                     for (const json::Value rule : processor.at("rules")) {
                         if (rule.contains("location_predicate") &&
                             rule.at("location_predicate").value("predicate_type",
@@ -457,18 +327,21 @@ namespace terila::world::worldgen {
                         if (predicate_type == "minecraft:block_match") {
                             compiled.input = RuleEntry::InputType::BlockMatch;
                             compiled.input_state = predicate_state(predicate, resolve);
-                        } else if (predicate_type == "minecraft:random_block_match") {
+                        }
+                        else if (predicate_type == "minecraft:random_block_match") {
                             compiled.input = RuleEntry::InputType::RandomBlockMatch;
                             compiled.input_state = predicate_state(predicate, resolve);
                             compiled.probability = predicate.value("probability", 0.0);
-                        } else if (predicate_type == "minecraft:tag_match") {
+                        }
+                        else if (predicate_type == "minecraft:tag_match") {
                             compiled.input = RuleEntry::InputType::TagMatch;
-                            compiled.input_states = resolve_tag(
-                                predicate.value("tag", std::string()), resolve);
+                            compiled.input_states =
+                                resolve_tag(predicate.value("tag", std::string()), resolve);
                             if (compiled.input_states.empty()) {
                                 continue;
                             }
-                        } else {
+                        }
+                        else {
                             compiled.input = RuleEntry::InputType::AlwaysTrue;
                         }
                         compiled.output_state = rule.contains("output_state")
@@ -483,10 +356,8 @@ namespace terila::world::worldgen {
         return std::nullopt;
     }
 
-    // Runs a compiled list over the template's cells. Rot removes blocks first, then the
-    // rules rewrite what is left; a rule that matches ends the cell.
-    inline void apply_processors(StructureTemplate& tmpl, const ProcessorList& list,
-        std::uint64_t& rng) {
+    template<class Rng>
+    inline void apply_processors(StructureTemplate& tmpl, const ProcessorList& list, Rng& rng) {
         if (list.has_rot) {
             for (TemplateCell& cell : tmpl.cells) {
                 if (cell.state == 0) {
@@ -554,32 +425,42 @@ namespace terila::world::worldgen {
                 jb.z = static_cast<std::int32_t>(pos.at(std::size_t{ 2 }).integer());
             }
             jb.orientation = be.value("state", std::string());
+            parse_jigsaw_orientation(jb.orientation, jb.front, jb.top, jb.has_orientation);
             jb.name = nbt.value("name", std::string());
             jb.target_pool = nbt.value("pool", std::string());
             jb.target_name = nbt.value("target", std::string());
             jb.final_state = nbt.value("final_state", "minecraft:air");
-            jb.joint = nbt.value("joint", "aligned");
+            jb.joint = nbt.value("joint", "");
+            if (jb.joint.empty()) {
+                const bool horizontal = jb.front != kDirUp && jb.front != kDirDown;
+                jb.joint = horizontal ? "aligned" : "rollable";
+            }
+            jb.placement_priority =
+                static_cast<int>(nbt.at("placement_priority").integer(0));
+            jb.selection_priority =
+                static_cast<int>(nbt.at("selection_priority").integer(0));
             jigsaws.push_back(jb);
         }
         return jigsaws;
     }
 
-    // Load a template and its jigsaw blocks. Templates are cached because the same
-    // template may be loaded many times during jigsaw assembly.
     inline bool load_template_with_jigsaws(std::string_view id,
-        const StateTextResolver& resolve,
-        StructureTemplate& out_tmpl,
+        const StateTextResolver& resolve, StructureTemplate& out_tmpl,
         std::vector<JigsawBlock>& out_jigsaws) {
         static std::unordered_map<std::string, std::pair<StructureTemplate, std::vector<JigsawBlock>>> cache;
         static std::unordered_map<std::string, bool> negative_cache;
-        // Generation fills this cache from several workers at once, so every read and write
-        // of it is under the lock. A template is parsed outside the lock; the insert keeps
-        // the copy that won.
         static std::mutex mutex;
 
-        // The mounted input root is part of the key: a test that points the store at a
-        // different directory must not read the templates of another one.
-        const std::string key = data::input::root() + '|' + std::string(id);
+        // The resolved states in a cached template depend on the caller's resolver, so the
+        // key carries a small fingerprint of it: a caller that resolves states to other
+        // numbers gets its own template instead of the states of an earlier caller.
+        std::string key = data::input::root() + '|' + std::string(id) + '|';
+        if (resolve) {
+            key += std::to_string(resolve("minecraft:air")) + ',' +
+                std::to_string(resolve("minecraft:stone")) + ',' +
+                std::to_string(resolve("minecraft:stone_bricks")) + ',' +
+                std::to_string(resolve("minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]"));
+        }
         {
             const std::lock_guard lock(mutex);
             const auto cached = cache.find(key);
@@ -595,8 +476,6 @@ namespace terila::world::worldgen {
 
         std::string text;
         if (!data::input::read_text_anywhere(template_path(id), text)) {
-            // Not negative-cached: the store may simply not be mounted yet, and a template
-            // that is missing now can appear once the world's input is in place.
             return false;
         }
 
@@ -609,38 +488,12 @@ namespace terila::world::worldgen {
                 return false;
             }
             StructureTemplate tmpl;
-            const json::Value size = parsed.at("size");
-            tmpl.size_x = static_cast<std::int32_t>(size.at("x").integer(0));
-            tmpl.size_y = static_cast<std::int32_t>(size.at("y").integer(0));
-            tmpl.size_z = static_cast<std::int32_t>(size.at("z").integer(0));
-
-            const json::Value blocks = parsed.at("blocks");
-            if (blocks.is_object()) {
-                for (const auto& [name, positions] : blocks.members()) {
-                    const std::int32_t state = name.find("minecraft:structure_void") == 0
-                        ? kStructureVoid : resolve(name);
-                    for (const json::Value position : positions) {
-                        if (!position.is_array() || position.size() < 3) continue;
-                        TemplateCell cell;
-                        cell.x = static_cast<std::int32_t>(
-                            position.at(std::size_t{ 0 }).integer());
-                        cell.y = static_cast<std::int32_t>(
-                            position.at(std::size_t{ 1 }).integer());
-                        cell.z = static_cast<std::int32_t>(
-                            position.at(std::size_t{ 2 }).integer());
-                        cell.state = state;
-                        tmpl.cells.push_back(cell);
-                    }
-                }
+            if (!load_template(id, resolve, tmpl)) {
+                return false;
             }
 
             std::vector<JigsawBlock> jigsaws = extract_jigsaws(tmpl, parsed);
-            // A jigsaw block is scaffolding: the game replaces it with the state the block
-            // entity names as its final state as soon as the piece is placed, so the piece
-            // itself carries that state from here on.
             for (const JigsawBlock& jb : jigsaws) {
-                // A final state of structure void means the joint leaves the terrain alone, so
-                // the cell is skipped the same way a void cell of the palette is.
                 const std::int32_t final_state =
                     jb.final_state.find("minecraft:structure_void") != std::string::npos
                         ? kStructureVoid : resolve(jb.final_state);
@@ -659,30 +512,15 @@ namespace terila::world::worldgen {
         }
     }
 
-    // Pick a random pool element weighted by weight.
-    inline const PoolElement* pick_element(const TemplatePool& pool,
-        std::uint64_t& rng_state) {
-        if (pool.elements.empty()) return nullptr;
-        std::uint64_t total = 0;
-        for (const auto& e : pool.elements) {
-            total += static_cast<std::uint64_t>(std::max(1, e.weight));
+    template<class T>
+    inline void java_shuffle(std::vector<T>& list, LegacyRandom& random) {
+        for (int i = static_cast<int>(list.size()); i > 1; --i) {
+            const int j = random.next_int(i);
+            std::swap(list[static_cast<std::size_t>(i - 1)], list[static_cast<std::size_t>(j)]);
         }
-        if (total == 0) return nullptr;
-        std::uint64_t pick = rng_state % total;
-        rng_state = rng_state * 6364136223846793005ull + 1442695040888963407ull;
-        for (const auto& e : pool.elements) {
-            const std::uint64_t w = static_cast<std::uint64_t>(std::max(1, e.weight));
-            if (pick < w) {
-                return &e;
-            }
-            pick -= w;
-        }
-        return &pool.elements.back();
     }
 
-    // Recursively collect all single template locations from a pool element.
-    inline void collect_templates(const PoolElement& elem,
-        std::vector<std::string>& out) {
+    inline void collect_templates(const PoolElement& elem, std::vector<std::string>& out) {
         switch (elem.type) {
             case PoolElement::Type::Single:
             case PoolElement::Type::LegacySingle:
@@ -699,7 +537,6 @@ namespace terila::world::worldgen {
         }
     }
 
-    // Get all template locations a pool can produce (for preloading).
     inline std::vector<std::string> pool_templates(const TemplatePool& pool) {
         std::vector<std::string> out;
         for (const auto& elem : pool.elements) {
@@ -708,293 +545,647 @@ namespace terila::world::worldgen {
         return out;
     }
 
-    // Recursively pick and place pieces from a pool element.
-    inline bool place_pool_element(const PoolElement& elem,
-        const StateTextResolver& resolve,
-        std::vector<PlacedPiece>& placed,
-        std::vector<JigsawConnection>& pending,
-        std::int32_t origin_x, std::int32_t origin_y, std::int32_t origin_z,
-        std::uint64_t& rng, int rotation = 0) {
+    inline int element_bounding_box_size_y(const PoolElement& elem,
+        const StateTextResolver& resolve) {
+        int max_y = 0;
+        std::vector<std::string> templates;
+        collect_templates(elem, templates);
+        for (const std::string& id : templates) {
+            StructureTemplate tmpl;
+            std::vector<JigsawBlock> jigsaws;
+            if (load_template_with_jigsaws(id, resolve, tmpl, jigsaws)) {
+                max_y = std::max(max_y, tmpl.size_y);
+            }
+        }
+        return max_y;
+    }
+
+    inline int pool_max_size(const std::string& pool_id, const StateTextResolver& resolve) {
+        static std::unordered_map<std::string, int> cache;
+        static std::mutex mutex;
+        const std::string key = data::input::root() + '|' + pool_id;
+        {
+            const std::lock_guard lock(mutex);
+            const auto found = cache.find(key);
+            if (found != cache.end()) {
+                return found->second;
+            }
+        }
+        TemplatePool pool;
+        int max_y = 0;
+        if (load_pool_into(pool_id, pool)) {
+            const int total = pool.total_weight();
+            for (int index = 0; index < total; ++index) {
+                const PoolElement* element = pool.template_at(index);
+                if (element == nullptr) {
+                    continue;
+                }
+                max_y = std::max(max_y, element_bounding_box_size_y(*element, resolve));
+            }
+        }
+        const std::lock_guard lock(mutex);
+        cache.emplace(key, max_y);
+        return max_y;
+    }
+
+    // The world position and rotated directions of each jigsaw of an element, shuffled and
+    // sorted by selection priority, as the game asks for them when it grows a structure.
+    inline std::vector<JigsawBlock> element_jigsaws(const PoolElement& elem,
+        const StateTextResolver& resolve, std::int32_t position_x, std::int32_t position_y,
+        std::int32_t position_z, int rotation, LegacyRandom& random) {
+        std::vector<JigsawBlock> result;
         switch (elem.type) {
             case PoolElement::Type::Single:
             case PoolElement::Type::LegacySingle: {
-                if (elem.location.empty()) return true;
+                if (elem.location.empty()) {
+                    return result;
+                }
                 StructureTemplate tmpl;
                 std::vector<JigsawBlock> jigsaws;
                 if (!load_template_with_jigsaws(elem.location, resolve, tmpl, jigsaws)) {
-                    return false;
+                    return result;
                 }
-                if (tmpl.empty()) return true;
-
-                // A pool element's processors weather the template before it is placed.
-                if (!elem.processors.empty() && elem.processors != "inline") {
-                    if (auto list = load_processor_list(elem.processors, resolve)) {
-                        apply_processors(tmpl, *list, rng);
-                    }
+                for (const JigsawBlock& source : jigsaws) {
+                    JigsawBlock jb = source;
+                    int tx = 0, ty = 0, tz = 0;
+                    transform_position(0, rotation, 0, 0, jb.x, jb.y, jb.z, tx, ty, tz);
+                    jb.x = tx + position_x;
+                    jb.y = ty + position_y;
+                    jb.z = tz + position_z;
+                    jb.front = rotate_direction(jb.front, rotation);
+                    jb.top = rotate_direction(jb.top, rotation);
+                    result.push_back(std::move(jb));
                 }
-
-                const std::int32_t size_x = tmpl.size_x;
-                const std::int32_t size_z = tmpl.size_z;
-                PlacedPiece piece;
-                piece.tmpl = std::move(tmpl);
-                piece.origin_x = origin_x;
-                piece.origin_y = origin_y;
-                piece.origin_z = origin_z;
-                piece.terrain_matching = elem.projection == "terrain_matching";
-                piece.rotation = rotation & 3;
-                // A jigsaw turns with its piece, so its connection is made where the turn
-                // puts it.
-                for (auto& jb : jigsaws) {
-                    std::int32_t local_x = jb.x;
-                    std::int32_t local_z = jb.z;
-                    rotate_cell(piece.rotation, size_x, size_z, local_x, local_z);
-                    jb.x = local_x + origin_x;
-                    jb.y += origin_y;
-                    jb.z = local_z + origin_z;
-                }
-                piece.jigsaws = std::move(jigsaws);
-                placed.push_back(std::move(piece));
-                return true;
+                break;
             }
-            case PoolElement::Type::List: {
-                for (const auto& child : elem.elements) {
-                    if (!place_pool_element(child, resolve, placed, pending,
-                            origin_x, origin_y, origin_z, rng, rotation)) {
-                        return false;
-                    }
+            case PoolElement::Type::List:
+                for (const PoolElement& child : elem.elements) {
+                    auto part = element_jigsaws(child, resolve, position_x, position_y,
+                        position_z, rotation, random);
+                    result.insert(result.end(), part.begin(), part.end());
                 }
-                return true;
-            }
+                break;
             case PoolElement::Type::Feature:
             case PoolElement::Type::Empty:
-                return true;
+                break;
+        }
+        java_shuffle(result, random);
+        std::stable_sort(result.begin(), result.end(),
+            [](const JigsawBlock& a, const JigsawBlock& b) {
+                return a.selection_priority > b.selection_priority;
+            });
+        return result;
+    }
+
+    inline bool elem_is_rigid(const PoolElement& elem) {
+        return elem.projection != "terrain_matching";
+    }
+
+    inline bool elem_ignore_air(const PoolElement& elem) {
+        return elem.type == PoolElement::Type::LegacySingle;
+    }
+
+    // The bounding box of an element laid at a position with a rotation, with the transform
+    // around the origin the game uses for jigsaw pieces.
+    inline BeardBox element_box(const PoolElement& elem, const StateTextResolver& resolve,
+        std::int32_t position_x, std::int32_t position_y, std::int32_t position_z,
+        int rotation) {
+        std::vector<std::string> templates;
+        collect_templates(elem, templates);
+        BeardBox result;
+        for (const std::string& id : templates) {
+            StructureTemplate tmpl;
+            std::vector<JigsawBlock> jigsaws;
+            if (!load_template_with_jigsaws(id, resolve, tmpl, jigsaws)) {
+                continue;
+            }
+            result = beard_union(result, piece_box(position_x, position_y, position_z,
+                rotation, 0, 0, 0, tmpl.size_x, tmpl.size_y, tmpl.size_z));
+        }
+        return result;
+    }
+
+    inline int element_ground_delta(const PoolElement&) {
+        return 1;
+    }
+
+    // Load a template for an element once per piece and build the placed piece.
+    inline bool make_piece(const PoolElement& elem, const StateTextResolver& resolve,
+        std::int32_t origin_x, std::int32_t origin_y, std::int32_t origin_z, int rotation,
+        int ground_delta, LegacyRandom& random, PlacedPiece& out) {
+        if (elem.type != PoolElement::Type::Single &&
+            elem.type != PoolElement::Type::LegacySingle) {
+            return false;
+        }
+        if (elem.location.empty()) {
+            return false;
+        }
+        StructureTemplate tmpl;
+        std::vector<JigsawBlock> jigsaws;
+        if (!load_template_with_jigsaws(elem.location, resolve, tmpl, jigsaws)) {
+            return false;
+        }
+        if (tmpl.empty()) {
+            return false;
+        }
+        if (!elem.processors.empty() && elem.processors != "inline") {
+            if (auto list = load_processor_list(elem.processors, resolve)) {
+                apply_processors(tmpl, *list, random);
+            }
+        }
+        out = PlacedPiece{};
+        out.tmpl = std::move(tmpl);
+        out.origin_x = origin_x;
+        out.origin_y = origin_y;
+        out.origin_z = origin_z;
+        out.rotation = rotation & 3;
+        out.ground_delta = ground_delta;
+        out.terrain_matching = !elem_is_rigid(elem);
+        out.ignore_air = elem_ignore_air(elem);
+        out.jigsaws = std::move(jigsaws);
+        return true;
+    }
+
+    struct JigsawPlacementContext {
+        const StateTextResolver* resolve = nullptr;
+        std::string start_pool_id;
+        std::uint64_t seed = 0;
+        std::int32_t chunk_x = 0;
+        std::int32_t chunk_z = 0;
+        std::int32_t start_y = 0;
+        // Draws the start height already took from the shared random before the placer
+        // picks the rotation and the center piece.
+        int random_pre_draws = 0;
+        bool project_start_to_heightmap = false;
+        int max_depth = kJigsawDepth;
+        int max_pieces = 1024;
+        int max_horizontal = kJigsawReach;
+        int max_vertical = 384;
+        bool expansion_hack = false;
+        std::string start_jigsaw_name;
+        std::function<int(std::int32_t, std::int32_t)> world_surface_first_free;
+        std::int32_t world_min_y = -64;
+        std::int32_t world_max_y = 320;
+    };
+
+    struct JigsawPlacementResult {
+        std::vector<PlacedPiece> pieces;
+        std::int32_t anchor_x = 0;
+        std::int32_t anchor_y = 0;
+        std::int32_t anchor_z = 0;
+        bool has_anchor = false;
+    };
+
+    struct JigsawPieceState {
+        std::size_t piece_index = 0;
+        int depth = 0;
+        int priority = 0;
+        std::uint64_t sequence = 0;
+        bool forbidden_is_source = false;
+        BeardBox forbidden;
+    };
+
+    // The pieces a piece may connect to, in the order the game tries them.
+    inline std::vector<PoolElement> shuffled_pool_templates(const std::string& pool_id,
+        LegacyRandom& random, bool include_pool) {
+        std::vector<PoolElement> result;
+        TemplatePool pool;
+        if (!load_pool_into(pool_id, pool)) {
+            return result;
+        }
+        auto append = [&result, &random](const TemplatePool& source) {
+            std::vector<PoolElement> expanded;
+            const int total = source.total_weight();
+            for (int index = 0; index < total; ++index) {
+                const PoolElement* element = source.template_at(index);
+                if (element != nullptr) {
+                    expanded.push_back(*element);
+                }
+            }
+            java_shuffle(expanded, random);
+            result.insert(result.end(), expanded.begin(), expanded.end());
+        };
+        if (include_pool) {
+            append(pool);
+        }
+        if (!pool.fallback.empty() && pool.fallback != "minecraft:empty") {
+            TemplatePool fallback;
+            if (load_pool_into(pool.fallback, fallback)) {
+                append(fallback);
+            }
+        }
+        return result;
+    }
+
+    inline bool can_attach(const JigsawBlock& source, const JigsawBlock& target) {
+        if (source.front != direction_opposite(target.front)) {
+            return false;
+        }
+        const bool rollable = source.joint == "rollable";
+        if (!rollable && source.top != target.top) {
+            return false;
+        }
+        if (!target.name.empty() && source.target_name != target.name) {
+            return false;
         }
         return true;
     }
 
-    // One way to continue a jigsaw: an element of the target pool and the jigsaw block
-    // inside it that carries the name being looked for.
-    struct JigsawCandidate {
-        PoolElement elem;
-        JigsawBlock jigsaw;
-        std::int32_t size_x = 0;
-        std::int32_t size_z = 0;
-    };
-
-    // Every candidate for (pool, jigsaw name), built once per pair. The pool scan reads
-    // whole templates, so caching it keeps a large structure from re-reading the village
-    // houses for every street it grows.
-    inline const std::vector<JigsawCandidate>& candidates_for(const std::string& pool_id,
-        const std::string& target_name, const StateTextResolver& resolve) {
-        // A std::map keeps the address of an entry stable while another worker inserts the
-        // next pool, so the reference handed back stays valid after the lock is dropped. The
-        // scan itself runs outside the lock: two workers that need the same pool may scan it
-        // twice, but neither waits on the other's template loading.
-        static std::map<std::string, std::vector<JigsawCandidate>> cache;
-        static std::mutex mutex;
-        const std::string key = pool_id + '\x1f' + target_name;
-        {
-            const std::lock_guard lock(mutex);
-            const auto cached = cache.find(key);
-            if (cached != cache.end()) {
-                return cached->second;
-            }
-        }
-
-        std::vector<JigsawCandidate> list;
-        auto pool_opt = load_pool(pool_id);
-        if (pool_opt) {
-            for (const auto& elem : pool_opt->elements) {
-                std::vector<std::string> templates;
-                collect_templates(elem, templates);
-                for (const auto& tmpl_id : templates) {
-                    StructureTemplate tmpl;
-                    std::vector<JigsawBlock> jigsaws;
-                    if (!load_template_with_jigsaws(tmpl_id, resolve, tmpl, jigsaws)) continue;
-                    for (const auto& jb : jigsaws) {
-                        if (jb.name == target_name) {
-                            list.push_back({ elem, jb, tmpl.size_x, tmpl.size_z });
-                        }
-                    }
-                }
-            }
-        }
-        const std::lock_guard lock(mutex);
-        return cache.try_emplace(key, std::move(list)).first->second;
+    inline bool boxes_intersect(const BeardBox& a, const BeardBox& b, double shrink = 0.0) {
+        const double ax0 = a.min_x + shrink;
+        const double ax1 = a.max_x + 1 - shrink;
+        const double ay0 = a.min_y + shrink;
+        const double ay1 = a.max_y + 1 - shrink;
+        const double az0 = a.min_z + shrink;
+        const double az1 = a.max_z + 1 - shrink;
+        const double bx0 = b.min_x;
+        const double bx1 = b.max_x + 1;
+        const double by0 = b.min_y;
+        const double by1 = b.max_y + 1;
+        const double bz0 = b.min_z;
+        const double bz1 = b.max_z + 1;
+        return ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0 && az0 < bz1 && az1 > bz0;
     }
 
-    // Try to connect a pending jigsaw by picking a piece from its target pool.
-    inline bool try_connect_jigsaw(const JigsawConnection& conn,
-        const StateTextResolver& resolve,
-        std::vector<PlacedPiece>& placed,
-        std::vector<JigsawConnection>& new_pending,
-        std::uint64_t& rng,
-        int depth, std::int32_t centre_x, std::int32_t centre_z, int max_distance,
-        bool allow_rotation) {
-        if (depth > 50) return false;  // Prevent infinite recursion
-        if (conn.target_pool.empty()) return true;
+    inline bool box_inside(const BeardBox& outer, const BeardBox& inner) {
+        return inner.min_x >= outer.min_x && inner.max_x <= outer.max_x &&
+            inner.min_y >= outer.min_y && inner.max_y <= outer.max_y &&
+            inner.min_z >= outer.min_z && inner.max_z <= outer.max_z;
+    }
 
-        const std::vector<JigsawCandidate>& candidates =
-            candidates_for(conn.target_pool, conn.target_name, resolve);
-        if (candidates.empty()) {
-            // No matching piece; fall back to empty (which does nothing).
-            return true;
+    inline int pool_with_fallback_max_size(const std::string& pool_id,
+        const StateTextResolver& resolve) {
+        int max_y = pool_max_size(pool_id, resolve);
+        TemplatePool pool;
+        if (load_pool_into(pool_id, pool) && !pool.fallback.empty() &&
+            pool.fallback != "minecraft:empty") {
+            max_y = std::max(max_y, pool_max_size(pool.fallback, resolve));
+        }
+        return max_y;
+    }
+
+    inline bool point_in_box(const BeardBox& box, int x, int y, int z) {
+        return x >= box.min_x && x <= box.max_x && y >= box.min_y && y <= box.max_y &&
+            z >= box.min_z && z <= box.max_z;
+    }
+
+    // Assemble a jigsaw structure with the game's placer.
+    inline JigsawPlacementResult assemble_jigsaw_planned(
+        const JigsawPlacementContext& context) {
+        JigsawPlacementResult result;
+        const StateTextResolver& resolve = *context.resolve;
+        LegacyRandom random;
+        random.set_large_feature_seed(context.seed, context.chunk_x, context.chunk_z);
+        for (int draw = 0; draw < context.random_pre_draws; ++draw) {
+            random.next_int();
         }
 
-        // The draw picks the first candidate; when it does not fit, the rest of the pool is
-        // tried before the connection is given up, so a street is not lost to a bad draw.
-        const std::size_t picked = static_cast<std::size_t>(rng % candidates.size());
-        rng = rng * 6364136223846793005ull + 1442695040888963407ull;
-        // Both joint types join here. An aligned joint asks for two blocks that face each
-        // other with the same top, and a rollable one lets the new piece be rolled around
-        // the connector; the roll is a quarter turn of the piece, which is what the turn
-        // search below lays down anyway. A building's `bottom` jigsaws are rollable, and
-        // they are what hangs a well or a villager under the start piece.
-        const JigsawOrientation needed_orient = opposite(conn.orientation);
+        const int center_rotation = random.next_int(4);
+        TemplatePool start_pool;
+        if (!load_pool_into(context.start_pool_id, start_pool)) {
+            return result;
+        }
+        const int total = start_pool.total_weight();
+        if (total <= 0) {
+            return result;
+        }
+        const PoolElement* center_element = start_pool.template_at(random.next_int(total));
+        if (center_element == nullptr || center_element->type == PoolElement::Type::Empty) {
+            return result;
+        }
 
-        for (std::size_t attempt = 0; attempt < candidates.size(); ++attempt) {
-            const JigsawCandidate& chosen =
-                candidates[(picked + attempt) % candidates.size()];
-            const PoolElement& chosen_elem = chosen.elem;
-            const JigsawBlock& matching_jigsaw = chosen.jigsaw;
+        const std::int32_t position_x = context.chunk_x * 16;
+        const std::int32_t position_y = context.start_y;
+        const std::int32_t position_z = context.chunk_z * 16;
 
-            // The piece's jigsaw must land on the connection and face it. A piece may be laid
-            // down with a quarter turn, so the turn that puts its jigsaw right is the one
-            // used.
-            int rotation = 0;
-            bool aligned = false;
-            std::int32_t new_origin_x = 0;
-            std::int32_t new_origin_y = 0;
-            std::int32_t new_origin_z = 0;
-            for (; rotation < (allow_rotation ? 4 : 1); ++rotation) {
-                std::int32_t local_x = matching_jigsaw.x;
-                std::int32_t local_z = matching_jigsaw.z;
-                rotate_cell(rotation, chosen.size_x, chosen.size_z, local_x, local_z);
-                const JigsawOrientation piece_orient = rotate_orientation(
-                    parse_orientation(matching_jigsaw.orientation), rotation);
-                if (piece_orient != needed_orient) {
-                    continue;
+        std::int32_t anchored_x = position_x;
+        std::int32_t anchored_y = position_y;
+        std::int32_t anchored_z = position_z;
+        if (!context.start_jigsaw_name.empty()) {
+            bool found = false;
+            const auto jigsaws = element_jigsaws(*center_element, resolve, position_x,
+                position_y, position_z, center_rotation, random);
+            for (const JigsawBlock& jigsaw : jigsaws) {
+                if (jigsaw.name == context.start_jigsaw_name) {
+                    anchored_x = jigsaw.x;
+                    anchored_y = jigsaw.y;
+                    anchored_z = jigsaw.z;
+                    found = true;
+                    break;
                 }
-                new_origin_x = conn.x - local_x;
-                new_origin_y = conn.y - matching_jigsaw.y;
-                new_origin_z = conn.z - local_z;
-                aligned = true;
+            }
+            if (!found) {
+                return result;
+            }
+        }
+        const std::int32_t local_anchor_x = anchored_x - position_x;
+        const std::int32_t local_anchor_y = anchored_y - position_y;
+        const std::int32_t local_anchor_z = anchored_z - position_z;
+        const std::int32_t adjusted_x = position_x - local_anchor_x;
+        const std::int32_t adjusted_y = position_y - local_anchor_y;
+        const std::int32_t adjusted_z = position_z - local_anchor_z;
+
+        PlacedPiece center;
+        if (!make_piece(*center_element, resolve, adjusted_x, adjusted_y, adjusted_z,
+                center_rotation, element_ground_delta(*center_element), random, center)) {
+            return result;
+        }
+        BeardBox center_box = piece_box(center);
+        const int center_x = (center_box.max_x + center_box.min_x) / 2;
+        const int center_z = (center_box.max_z + center_box.min_z) / 2;
+        std::int32_t bottom_y = adjusted_y;
+        if (context.project_start_to_heightmap) {
+            if (!context.world_surface_first_free) {
+                return result;
+            }
+            bottom_y = position_y + context.world_surface_first_free(center_x, center_z);
+        }
+        const int old_absolute_ground = center_box.min_y + center.ground_delta;
+        const int move_y = bottom_y - old_absolute_ground;
+        center.origin_y += move_y;
+        center_box = piece_box(center);
+        const int center_y = bottom_y + local_anchor_y;
+
+        result.anchor_x = center_x;
+        result.anchor_y = center_y;
+        result.anchor_z = center_z;
+        result.has_anchor = true;
+        result.pieces.push_back(std::move(center));
+
+        BeardBox max_box;
+        max_box.min_x = center_x - context.max_horizontal;
+        max_box.max_x = center_x + context.max_horizontal;
+        max_box.min_z = center_z - context.max_horizontal;
+        max_box.max_z = center_z + context.max_horizontal;
+        max_box.min_y = std::max(center_y - context.max_vertical, context.world_min_y);
+        max_box.max_y = std::min(center_y + context.max_vertical, context.world_max_y);
+
+        std::vector<PoolElement> piece_elements;
+        piece_elements.push_back(*center_element);
+
+        std::vector<JigsawPieceState> queue;
+        std::vector<BeardBox> occupied;
+        std::uint64_t sequence = 0;
+        queue.push_back(JigsawPieceState{ 0, 0, 0, sequence++, false, center_box });
+
+        // A small stable priority queue: the highest placement priority grows first, and
+        // equal priorities keep the order they were added in.
+        std::size_t queue_head = 0;
+        while (queue_head < queue.size()) {
+            std::size_t best = queue_head;
+            for (std::size_t index = queue_head + 1; index < queue.size(); ++index) {
+                if (queue[index].priority > queue[best].priority ||
+                    (queue[index].priority == queue[best].priority &&
+                        queue[index].sequence < queue[best].sequence)) {
+                    best = index;
+                }
+            }
+            std::swap(queue[queue_head], queue[best]);
+            const JigsawPieceState state = queue[queue_head++];
+            if (state.depth > context.max_depth) {
+                continue;
+            }
+            const std::size_t source_index = state.piece_index;
+            const PlacedPiece source = result.pieces[source_index];
+            const PoolElement source_element = piece_elements[source_index];
+            const BeardBox source_box = piece_box(source);
+            const int source_box_y = source_box.min_y;
+            const bool source_rigid = elem_is_rigid(source_element);
+            const int source_ground_delta = source.ground_delta;
+            const auto source_jigsaws = element_jigsaws(source_element, resolve,
+                source.origin_x, source.origin_y, source.origin_z, source.rotation, random);
+
+            if (result.pieces.size() >= static_cast<std::size_t>(context.max_pieces)) {
                 break;
             }
-            if (!aligned) {
-                continue;
-            }
-
-            // Place the candidate at the computed origin, turned to face the connection.
-            const std::size_t placed_before = placed.size();
-            if (!place_pool_element(chosen_elem, resolve, placed, new_pending,
-                    new_origin_x, new_origin_y, new_origin_z, rng, rotation)) {
-                continue;
-            }
-            if (placed.size() == placed_before) {
-                continue;  // Nothing landed, so there is nothing to expand from.
-            }
-
-            // A structure may only grow as far from its centre as its data allows, so a long
-            // chain of streets cannot run off into the world.
-            bool within = true;
-            if (max_distance > 0) {
-                const std::int64_t limit =
-                    static_cast<std::int64_t>(max_distance) * max_distance;
-                for (std::size_t index = placed_before; index < placed.size(); ++index) {
-                    const PlacedPiece& piece = placed[index];
-                    const std::int64_t dx = piece.origin_x + piece_size_x(piece) / 2 - centre_x;
-                    const std::int64_t dz = piece.origin_z + piece_size_z(piece) / 2 - centre_z;
-                    if (dx * dx + dz * dz > limit) {
-                        within = false;
+            for (const JigsawBlock& source_jigsaw : source_jigsaws) {
+                const int source_front = source_jigsaw.front;
+                int step_x = 0, step_y = 0, step_z = 0;
+                direction_step(source_front, step_x, step_y, step_z);
+                const std::int32_t source_pos_x = source_jigsaw.x;
+                const std::int32_t source_pos_y = source_jigsaw.y;
+                const std::int32_t source_pos_z = source_jigsaw.z;
+                const std::int32_t target_jigsaw_x = source_pos_x + step_x;
+                const std::int32_t target_jigsaw_y = source_pos_y + step_y;
+                const std::int32_t target_jigsaw_z = source_pos_z + step_z;
+                const int source_local_y = source_pos_y - source_box_y;
+                const bool attach_inside = point_in_box(source_box, target_jigsaw_x,
+                    target_jigsaw_y, target_jigsaw_z);
+                std::vector<BeardBox> inside_boxes;
+                if (source_jigsaw.target_pool.empty()) {
+                    continue;
+                }
+                TemplatePool check_pool;
+                if (!load_pool_into(source_jigsaw.target_pool, check_pool)) {
+                    continue;
+                }
+                std::int32_t source_base_height = std::numeric_limits<std::int32_t>::min();
+                const auto target_pieces = shuffled_pool_templates(source_jigsaw.target_pool,
+                    random, state.depth != context.max_depth);
+                bool placed_one = false;
+                bool stop_targets = false;
+                for (const PoolElement& target_element : target_pieces) {
+                    if (target_element.type == PoolElement::Type::Empty) {
+                        break;
+                    }
+                    std::vector<int> rotations{ 0, 1, 2, 3 };
+                    java_shuffle(rotations, random);
+                    for (const int target_rotation : rotations) {
+                        const auto target_jigsaws = element_jigsaws(target_element, resolve,
+                            0, 0, 0, target_rotation, random);
+                        const BeardBox hack_box = element_box(target_element, resolve, 0, 0, 0,
+                            target_rotation);
+                        int expand_to = 0;
+                        if (context.expansion_hack &&
+                            hack_box.max_y - hack_box.min_y + 1 <= 16) {
+                            for (const JigsawBlock& candidate : target_jigsaws) {
+                                int cx = 0, cy = 0, cz = 0;
+                                direction_step(candidate.front, cx, cy, cz);
+                                const int nx = candidate.x + cx;
+                                const int ny = candidate.y + cy;
+                                const int nz = candidate.z + cz;
+                                if (!point_in_box(hack_box, nx, ny, nz)) {
+                                    continue;
+                                }
+                                expand_to = std::max(expand_to,
+                                    pool_with_fallback_max_size(candidate.target_pool,
+                                        resolve));
+                            }
+                        }
+                        for (const JigsawBlock& target_jigsaw : target_jigsaws) {
+                            if (!can_attach(source_jigsaw, target_jigsaw)) {
+                                continue;
+                            }
+                            const std::int32_t raw_x = target_jigsaw_x - target_jigsaw.x;
+                            const std::int32_t raw_y = target_jigsaw_y - target_jigsaw.y;
+                            const std::int32_t raw_z = target_jigsaw_z - target_jigsaw.z;
+                            const BeardBox raw_box = element_box(target_element, resolve,
+                                raw_x, raw_y, raw_z, target_rotation);
+                            const int raw_target_y = raw_box.min_y;
+                            const bool target_rigid = elem_is_rigid(target_element);
+                            const int delta_y = source_local_y - target_jigsaw.y + step_y;
+                            int target_box_y = 0;
+                            if (source_rigid && target_rigid) {
+                                target_box_y = source_box_y + delta_y;
+                            }
+                            else {
+                                if (source_base_height ==
+                                    std::numeric_limits<std::int32_t>::min()) {
+                                    source_base_height = context.world_surface_first_free
+                                        ? context.world_surface_first_free(source_pos_x,
+                                              source_pos_z)
+                                        : context.start_y;
+                                }
+                                target_box_y = source_base_height - target_jigsaw.y;
+                            }
+                            const int y_offset = target_box_y - raw_target_y;
+                            BeardBox target_box = raw_box;
+                            target_box.min_y += y_offset;
+                            target_box.max_y += y_offset;
+                            if (expand_to > 0) {
+                                const int new_size = std::max(expand_to + 1,
+                                    target_box.max_y - target_box.min_y);
+                                target_box.max_y = std::max(target_box.max_y,
+                                    target_box.min_y + new_size);
+                            }
+                            bool fits = false;
+                            if (attach_inside) {
+                                fits = box_inside(source_box, target_box);
+                                if (fits) {
+                                    for (const BeardBox& other : inside_boxes) {
+                                        if (boxes_intersect(target_box, other, 0.25)) {
+                                            fits = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            else {
+                                fits = box_inside(max_box, target_box) &&
+                                    !boxes_intersect(target_box, center_box, 0.25);
+                                if (fits) {
+                                    for (const BeardBox& other : occupied) {
+                                        if (boxes_intersect(target_box, other, 0.25)) {
+                                            fits = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (!fits) {
+                                continue;
+                            }
+                            if (result.pieces.size() >= static_cast<std::size_t>(context.max_pieces)) {
+                                stop_targets = true;
+                                break;
+                            }
+                            const int target_ground_delta = target_rigid
+                                ? source_ground_delta - delta_y
+                                : element_ground_delta(target_element);
+                            PlacedPiece target_piece;
+                            if (!make_piece(target_element, resolve, raw_x, raw_y + y_offset,
+                                    raw_z, target_rotation, target_ground_delta, random,
+                                    target_piece)) {
+                                continue;
+                            }
+                            int junction_y = 0;
+                            if (source_rigid) {
+                                junction_y = source_box_y + source_local_y;
+                            }
+                            else if (target_rigid) {
+                                junction_y = target_box_y + target_jigsaw.y;
+                            }
+                            else {
+                                if (source_base_height ==
+                                    std::numeric_limits<std::int32_t>::min()) {
+                                    source_base_height = context.world_surface_first_free
+                                        ? context.world_surface_first_free(source_pos_x,
+                                              source_pos_z)
+                                        : context.start_y;
+                                }
+                                junction_y = source_base_height + delta_y / 2;
+                            }
+                            PieceJunction source_junction;
+                            source_junction.source_x = target_jigsaw_x;
+                            source_junction.source_ground_y =
+                                junction_y - source_local_y + source_ground_delta;
+                            source_junction.source_z = target_jigsaw_z;
+                            source_junction.delta_y = delta_y;
+                            source_junction.target_rigid = target_rigid;
+                            result.pieces[source_index].junctions.push_back(source_junction);
+                            PieceJunction target_junction;
+                            target_junction.source_x = source_pos_x;
+                            target_junction.source_ground_y =
+                                junction_y - target_jigsaw.y + target_ground_delta;
+                            target_junction.source_z = source_pos_z;
+                            target_junction.delta_y = -delta_y;
+                            target_junction.target_rigid = source_rigid;
+                            target_piece.junctions.push_back(target_junction);
+                            if (attach_inside) {
+                                inside_boxes.push_back(target_box);
+                            }
+                            else {
+                                occupied.push_back(target_box);
+                            }
+                            const std::size_t new_index = result.pieces.size();
+                            result.pieces.push_back(std::move(target_piece));
+                            piece_elements.push_back(target_element);
+                            if (state.depth + 1 <= context.max_depth) {
+                                queue.push_back(JigsawPieceState{ new_index, state.depth + 1,
+                                    source_jigsaw.placement_priority, sequence++, false,
+                                    BeardBox{} });
+                            }
+                            placed_one = true;
+                            stop_targets = true;
+                            break;
+                        }
+                        if (stop_targets) {
+                            break;
+                        }
+                    }
+                    if (stop_targets) {
                         break;
                     }
                 }
+                (void)placed_one;
             }
-            if (!within) {
-                placed.resize(placed_before);  // The whole connection is dropped.
-                continue;
-            }
-
-            // The new piece's jigsaws (except the one we just connected) become new pending
-            // connections.
-            const PlacedPiece& new_piece = placed.back();
-            for (const auto& jb : new_piece.jigsaws) {
-                if (jb.x == conn.x && jb.y == conn.y && jb.z == conn.z) continue;  // The one we connected
-                if (jb.target_pool.empty()) continue;
-                JigsawConnection new_conn;
-                new_conn.x = jb.x;
-                new_conn.y = jb.y;
-                new_conn.z = jb.z;
-                new_conn.orientation = parse_orientation(jb.orientation);
-                new_conn.target_pool = jb.target_pool;
-                new_conn.target_name = jb.target_name;
-                new_conn.final_state = jb.final_state;
-                new_conn.joint = jb.joint;
-                new_pending.push_back(new_conn);
-            }
-            return true;
         }
-        return false;
+
+        return result;
     }
 
-    // Assemble a jigsaw structure starting from a start pool.
-    // Returns the placed pieces. The start piece is placed at the given origin.
-    // `max_pieces` bounds the village/street expansion, which in vanilla is bounded by
-    // the structure's `size` field: an unbounded breadth-first walk would grow until the
-    // memory runs out.
+    // Compatibility entry point for callers that lay an assembly down at a position
+    // instead of a chunk: the chunk is derived from the origin and the start height is the
+    // origin's height.
     inline std::vector<PlacedPiece> assemble_jigsaw(const std::string& start_pool_id,
-        const StateTextResolver& resolve,
-        std::int32_t origin_x, std::int32_t origin_y, std::int32_t origin_z,
-        std::uint64_t seed, int max_pieces = 64, int max_depth = 200, int max_distance = 0,
-        const StateRotator& rotate = {}) {
-        std::vector<PlacedPiece> placed;
-        std::vector<JigsawConnection> pending;
-
-        auto start_pool_opt = load_pool(start_pool_id);
-        if (!start_pool_opt) return placed;
-
-        // Pick and place the start piece.
-        const PoolElement* start_elem = pick_element(*start_pool_opt, seed);
-        if (!start_elem) return placed;
-
-        if (!place_pool_element(*start_elem, resolve, placed, pending,
-                origin_x, origin_y, origin_z, seed)) {
-            return placed;
-        }
-
-        // Convert the start piece's jigsaws to pending connections.
-        for (const auto& piece : placed) {
-            for (const auto& jb : piece.jigsaws) {
-                if (jb.target_pool.empty()) continue;
-                JigsawConnection conn;
-                conn.x = jb.x;
-                conn.y = jb.y;
-                conn.z = jb.z;
-                conn.orientation = parse_orientation(jb.orientation);
-                conn.target_pool = jb.target_pool;
-                conn.target_name = jb.target_name;
-                conn.final_state = jb.final_state;
-                conn.joint = jb.joint;
-                pending.push_back(conn);
+        const StateTextResolver& resolve, std::int32_t origin_x, std::int32_t origin_y,
+        std::int32_t origin_z, std::uint64_t seed, int max_pieces = 64, int max_depth = 200,
+        int max_distance = 0, const StateRotator& rotate = {}) {
+        (void)rotate;
+        JigsawPlacementContext context;
+        context.resolve = &resolve;
+        context.start_pool_id = start_pool_id;
+        context.seed = seed;
+        context.chunk_x = floor_div(origin_x, 16);
+        context.chunk_z = floor_div(origin_z, 16);
+        context.start_y = origin_y;
+        context.max_depth = max_depth;
+        context.max_pieces = max_pieces;
+        context.max_horizontal = max_distance > 0 ? max_distance : 128;
+        context.max_vertical = 384;
+        context.world_min_y = -2048;
+        context.world_max_y = 2048;
+        context.world_surface_first_free = [origin_y](std::int32_t, std::int32_t) {
+            return origin_y;
+        };
+        JigsawPlacementResult result = assemble_jigsaw_planned(context);
+        if (origin_x != context.chunk_x * 16 || origin_z != context.chunk_z * 16) {
+            for (PlacedPiece& piece : result.pieces) {
+                piece.origin_x += origin_x - context.chunk_x * 16;
+                piece.origin_z += origin_z - context.chunk_z * 16;
             }
         }
-
-        // Resolve pending connections (breadth-first, bounded by the piece cap). One
-        // iteration grows the structure by one layer, so the structure's size caps the
-        // number of layers it may grow.
-        for (int iteration = 0; iteration < max_depth && !pending.empty() &&
-            static_cast<int>(placed.size()) < max_pieces; ++iteration) {
-            std::vector<JigsawConnection> current = std::move(pending);
-            pending.clear();
-            for (const auto& conn : current) {
-                if (static_cast<int>(placed.size()) >= max_pieces) break;
-                try_connect_jigsaw(conn, resolve, placed, pending, seed, iteration,
-                    origin_x, origin_z, max_distance, static_cast<bool>(rotate));
-            }
-        }
-
-        return placed;
+        return std::move(result.pieces);
     }
 
 } // namespace terila::world::worldgen

@@ -372,3 +372,56 @@ design and the gap analysis; this file is the "what exists" side.
   component carves the water body into the sulfur floor, wraps it in the sulfur barrier and
   reports whether it placed; then the single block component scans down for the solid block
   under the water to place the potent sulfur.
+
+## 18. Structures (26.3)
+
+- Structure sets are read from the 26.3 data: `random_spread` with its salt, spacing,
+  separation, spread type, frequency and legacy frequency methods, exclusion zones, and the
+  weighted set members. Sites use `setLargeFeatureWithSalt` for the default spread, the
+  legacy pillager `sourceX >> 4` seed, salt 10387320 and `setLargeFeatureSeed`. A set draws
+  its member with `setLargeFeatureSeed`; a member whose biomes reject the site hands the
+  draw back, and a single-member set skips the draw.
+- Jigsaw structures follow `JigsawPlacement` for 26.3: the start chunk corner is the start
+  position, the start height is sampled from the same random the placer continues with,
+  the start rotation and pool element are drawn in the game's order, `start_jigsaw_name`
+  anchors the start, and the start piece sits `bottomY - (box.minY + groundLevelDelta)` with
+  `groundLevelDelta` one. The bounding box is checked against the max distance from the
+  center, pieces may attach inside the source piece or in the free area of the max box,
+  and the `joinIsNotEmpty` deflated test keeps new pieces apart from earlier children, the
+  source and the center. Source-local and context-local free areas are kept separately.
+- Jigsaw joints use `sourceJigsawLocalY = sourcePos.y - sourceBox.minY` and the target
+  template's local y; the shared ground offset is carried along rigid chains and reset to
+  one when a terrain-matching piece takes over. The target box y comes from the source box
+  plus the joint delta for a rigid chain, and from the world surface first free height for
+  a terrain-matching piece. Piece junctions are passed to the beardifier with their
+  vanilla source and delta values.
+- `element_jigsaws` returns the element's jigsaws turned by the piece rotation and sorted
+  by selection priority after the game's shuffle; the shuffled pool templates keep their
+  own copies, and the empty pool element stops expansion. Beard boxes are invalid until a
+  real box is added, so an element without cells does not collide at the origin.
+- Terrain adaptation comes from the data (`none`, `bury`, `beard_thin`, `beard_box`,
+  `encapsulate`) and runs through `Beardifier` in the density context: ground and air are
+  buried or bearded around rigid pieces, and junctions smooth the seam between pieces.
+  Portal and shipwreck pieces adapt none. A terrain-matching piece is laid column by
+  column with `surface(x, z) + cell.y`; a rigid piece keeps `origin_y + local_y`. Air cells
+  are skipped only where the element says `legacy_single`; structure void cells are always
+  skipped. No filler blocks are written under a structure; the terrain adaptation shapes
+  the ground before the chunk is filled.
+- Ruined portals and shipwrecks use their vanilla start height, rotation, mirror and pivot;
+  the portal scans for a fitting y and the wreck settles on the floor under the water or
+  the beach. Piece positions and bounds use the game's mirror-then-rotation transform around
+  the pivot.
+- Block states follow the same mirror-then-rotation transform as the game. A state keeps
+  its direction for facing blocks (doors, trapdoors, stairs, furnaces, chests, ladders),
+  pillars, signs and banners (sixteenths of a turn), jigsaw and crafter orientations, stair
+  corners, door hinges, rail shapes, and pane, iron bar, fence, wall, wire, vine and
+  multiface connections. Mirroring swaps the matching sides (`left_right` flips z,
+  `front_back` flips x) and turns that follow rotate the sides clockwise. The state table
+  is built from the registry variants once and indexed by state id, mirror and quarter
+  turn.
+- The structure runner collects every structure that reaches a chunk before the density
+  grid is sampled, sets the beardifier on the density context, samples the grid on the CPU
+  while a beard is active, writes the pieces after fill and carving, then clears the
+  beardifier and the cell cache. The cached plan of a runner is keyed to that runner
+  instance, and cached jigsaw templates carry a fingerprint of the state resolver so two
+  resolvers never share resolved states.

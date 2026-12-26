@@ -1,15 +1,16 @@
 #pragma once
 
-// The structures Terila builds. The runner below walks the spread grid of every structure set
-// and asks the type behind it what stands at a candidate site. The types live one per file
-// under `types/` (a ruined portal, a shipwreck, a jigsaw structure), the way the game keeps
-// one class per structure type; how often a set places, how far apart, at which height and
-// how the terrain is made to meet the result all come from the data.
+// The structures Terila builds. The runner below walks the spread grid of every structure
+// set and asks the type of the member picked for that site what stands there. How often a
+// set places, how far apart and where its set members sit come from the data; the plan of a
+// site is kept for the chunks its pieces reach, and the terrain adaptation of the chosen
+// pieces becomes the beardifier of the chunk before the density field is sampled.
 
 #include "data/input_store.hpp"
 #include "log/logger.hpp"
 #include "world/terrain_biomes.hpp"
 #include "world/terrain_noise.hpp"
+#include "world/worldgen/beardifier.hpp"
 #include "world/worldgen/structures/catalog.hpp"
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/site.hpp"
@@ -19,19 +20,20 @@
 #include "world/worldgen/structures/types/shipwreck.hpp"
 #include "world/worldgen/structures/writer.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace terila::world::worldgen {
 
-    // The structure types that are not data-driven jigsaw structures. Everything else the
-    // game builds from a start pool comes from the catalog.
     enum class StructureKindType { RuinedPortal, Shipwreck };
 
     struct StructureKind {
@@ -42,8 +44,7 @@ namespace terila::world::worldgen {
         bool underwater = false;
     };
 
-    // The two families of structures placed from whole templates. Their shapes are named in
-    // the game's own code, so they are the only ones listed here.
+    // The whole-template structures: ruined portals and the two shipwreck families.
     inline std::vector<StructureKind> built_structures() {
         StructureKind portal;
         portal.id = "minecraft:ruined_portal";
@@ -63,13 +64,27 @@ namespace terila::world::worldgen {
         wreck.set_id = "minecraft:shipwrecks";
         wreck.type = StructureKindType::Shipwreck;
         wreck.underwater = true;
-        for (const char* hull : { "rightsideup_full", "upsidedown_full", "sideways_full" }) {
+        for (const char* hull : { "with_mast", "upsidedown_full", "upsidedown_fronthalf",
+                 "upsidedown_backhalf", "sideways_full", "sideways_fronthalf",
+                 "sideways_backhalf", "rightsideup_full", "rightsideup_fronthalf",
+                 "rightsideup_backhalf", "with_mast_degraded", "upsidedown_full_degraded",
+                 "upsidedown_fronthalf_degraded", "upsidedown_backhalf_degraded",
+                 "sideways_full_degraded", "sideways_fronthalf_degraded",
+                 "sideways_backhalf_degraded", "rightsideup_full_degraded",
+                 "rightsideup_fronthalf_degraded", "rightsideup_backhalf_degraded" }) {
             wreck.templates.push_back(std::string("minecraft:shipwreck/") + hull);
         }
 
         StructureKind beached = wreck;
         beached.id = "minecraft:shipwreck_beached";
         beached.underwater = false;
+        beached.templates.clear();
+        for (const char* hull : { "with_mast", "sideways_full", "sideways_fronthalf",
+                 "sideways_backhalf", "rightsideup_full", "rightsideup_fronthalf",
+                 "rightsideup_backhalf", "with_mast_degraded", "rightsideup_full_degraded",
+                 "rightsideup_fronthalf_degraded", "rightsideup_backhalf_degraded" }) {
+            beached.templates.push_back(std::string("minecraft:shipwreck/") + hull);
+        }
 
         std::vector<StructureKind> kinds;
         kinds.push_back(std::move(portal));
@@ -78,6 +93,14 @@ namespace terila::world::worldgen {
         return kinds;
     }
 
+    // The pieces chosen for the chunk being generated, with the templates of their plans
+    // kept alive and the beardifier their terrain adaptation builds.
+    struct CollectedStructures {
+        std::vector<std::shared_ptr<const StructurePlan>> keep_alive;
+        std::vector<PieceView> pieces;
+        Beardifier beard;
+    };
+
     class Structures {
     public:
         bool init(std::uint64_t seed, const terrain::IdResolver& block,
@@ -85,22 +108,35 @@ namespace terila::world::worldgen {
             const StateTextResolver& state = {}, const StateRotator& rotate = {},
             bool include_jigsaw = true) {
             seed_ = seed;
+            // A cached plan belongs to one runner only: a later runner can get the same
+            // address on the stack and in the heap, and must not read an old plan.
+            static std::atomic<std::uint64_t> next_instance{ 1 };
+            instance_id_ = next_instance.fetch_add(1, std::memory_order_relaxed);
             portals_.clear();
             wrecks_.clear();
             jigsaws_.clear();
+            members_.clear();
             rotate_ = rotate;
 
             const StateTextResolver resolve = state ? state : StateTextResolver([block](std::string_view text) {
-                // The generator knows block names, not states, so a palette entry lands on
-                // the block's default state.
                 const std::size_t bracket = text.find('[');
                 const std::string_view name =
                     bracket == std::string_view::npos ? text : text.substr(0, bracket);
                 const auto id = block(name);
                 return id ? *id : 0;
             });
-            // The ground a piece stands on is filled with the same block a beard uses.
-            filler_ = resolve("minecraft:dirt");
+
+            auto member_weight = [](const std::string& set_id, const std::string& id) {
+                const auto set = structure_set_members().find(set_id);
+                if (set != structure_set_members().end()) {
+                    for (const StructureSetMember& member : set->second) {
+                        if (member.id == id) {
+                            return member.weight;
+                        }
+                    }
+                }
+                return 1;
+            };
 
             for (StructureKind& kind : kinds) {
                 const StructureSpread spread = spread_of_set(kind.set_id);
@@ -125,28 +161,27 @@ namespace terila::world::worldgen {
                         biomes.push_back(id);
                     }
                 }
-                // A list nobody could name is not an empty list: the data asks for biomes and
-                // this build cannot say which, so the structure is left out instead of being
-                // placed in every biome of the world.
                 if (!biome_names.empty() && biomes.empty()) {
                     LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is left "
                         "out", kind.id);
                     continue;
                 }
+                const int weight = member_weight(kind.set_id, kind.id);
                 switch (kind.type) {
                     case StructureKindType::RuinedPortal:
                         portals_.emplace_back(spread, std::move(shapes), std::move(biomes));
+                        members_.push_back(MemberRef{ kind.id, kind.set_id, weight,
+                            MemberRef::Kind::Portal, portals_.size() - 1 });
                         break;
                     case StructureKindType::Shipwreck:
                         wrecks_.emplace_back(spread, kind.underwater, std::move(shapes),
                             std::move(biomes));
+                        members_.push_back(MemberRef{ kind.id, kind.set_id, weight,
+                            MemberRef::Kind::Wreck, wrecks_.size() - 1 });
                         break;
                 }
             }
 
-            // The jigsaw structures come from the data: the catalog names the start pool, the
-            // height the start stands at, how far the pieces may grow and the biomes the
-            // structure may sit in.
             for (const JigsawSpec& spec : include_jigsaw ? jigsaw_specs()
                                                          : std::vector<JigsawSpec>{}) {
                 const StructureSpread spread = spread_of_set(spec.set_id);
@@ -166,105 +201,284 @@ namespace terila::world::worldgen {
                     continue;
                 }
                 jigsaws_.emplace_back(spec, spread, std::move(biomes), resolve, rotate_);
+                members_.push_back(MemberRef{ spec.id, spec.set_id,
+                    member_weight(spec.set_id, spec.id), MemberRef::Kind::Jigsaw,
+                    jigsaws_.size() - 1 });
             }
             return !portals_.empty() || !wrecks_.empty() || !jigsaws_.empty();
         }
 
         bool empty() const { return portals_.empty() && wrecks_.empty() && jigsaws_.empty(); }
 
-        // Writes every structure that reaches into the chunk. `sea_level` keeps a wreck under
-        // the water and a portal above it.
+        // Collects every structure of this chunk and builds the beardifier of the terrain
+        // adaptation. The caller sets the beardifier on the density context before sampling
+        // the chunk grid, then writes the collected pieces after the terrain is filled.
+        template<class SurfaceFn, class BiomeFn>
+        CollectedStructures collect(std::int32_t chunk_x, std::int32_t chunk_z,
+            std::int32_t sea_level, SurfaceFn&& surface, BiomeFn&& biome_of) const {
+            CollectedStructures collected;
+            if (members_.empty()) {
+                return collected;
+            }
+
+            struct SetView {
+                std::string id;
+                StructureSpread spread;
+                std::vector<const MemberRef*> members;
+                std::int32_t reach = 0;
+            };
+            std::vector<SetView> sets;
+            for (const MemberRef& member : members_) {
+                auto found = std::find_if(sets.begin(), sets.end(),
+                    [&member](const SetView& set) { return set.id == member.set_id; });
+                if (found == sets.end()) {
+                    SetView view;
+                    view.id = member.set_id;
+                    view.spread = spread_of_set(member.set_id);
+                    sets.push_back(std::move(view));
+                    found = sets.end() - 1;
+                }
+                found->members.push_back(&member);
+            }
+            for (SetView& set : sets) {
+                for (const MemberRef* member : set.members) {
+                    set.reach = std::max(set.reach, member_reach(*member));
+                }
+            }
+            std::sort(sets.begin(), sets.end(),
+                [](const SetView& a, const SetView& b) { return a.id < b.id; });
+
+            for (const SetView& set : sets) {
+                const StructureSpread& spread = set.spread;
+                if (spread.spacing <= 0) {
+                    continue;
+                }
+                const std::int32_t base_x = spread_cell(chunk_x, spread.spacing);
+                const std::int32_t base_z = spread_cell(chunk_z, spread.spacing);
+                for (std::int32_t gz = base_z - 2; gz <= base_z + 2; ++gz) {
+                    for (std::int32_t gx = base_x - 2; gx <= base_x + 2; ++gx) {
+                        const StructureSite site = spread_site(seed_, spread, gx, gz);
+                        if (!site.valid) {
+                            continue;
+                        }
+                        if (std::abs(site.chunk_x - chunk_x) > set.reach ||
+                            std::abs(site.chunk_z - chunk_z) > set.reach) {
+                            continue;
+                        }
+                        if (!spread_frequency_allows(spread, seed_, site.chunk_x,
+                                site.chunk_z)) {
+                            continue;
+                        }
+                        if (excluded_by(spread, site.chunk_x, site.chunk_z)) {
+                            continue;
+                        }
+                        SiteQuery query;
+                        query.seed = seed_;
+                        query.chunk_x = site.chunk_x;
+                        query.chunk_z = site.chunk_z;
+                        query.centre_x = site.chunk_x * 16 + 8;
+                        query.centre_z = site.chunk_z * 16 + 8;
+                        query.origin_x = site.chunk_x * 16;
+                        query.origin_z = site.chunk_z * 16;
+                        query.sea_level = sea_level;
+                        query.ground = surface(query.centre_x, query.centre_z);
+                        query.biome = biome_of(query.centre_x, query.centre_z);
+                        query.terrain_top = [&surface](std::int32_t x, std::int32_t z) {
+                            return surface(x, z);
+                        };
+                        query.world_surface_first_free =
+                            [&surface, sea_level](std::int32_t x, std::int32_t z) {
+                                return std::max(surface(x, z) + 1, sea_level);
+                            };
+                        query.ocean_floor_first_free =
+                            [&surface](std::int32_t x, std::int32_t z) {
+                                return surface(x, z) + 1;
+                            };
+                        query.world_surface_top =
+                            [&query](std::int32_t x, std::int32_t z) {
+                                return query.world_surface_first_free(x, z) - 1;
+                            };
+
+                        // The set draws one member, weighted, from its own random stream;
+                        // a member whose biomes reject the site hands the draw back.
+                        const MemberRef* chosen = nullptr;
+                        const std::size_t count = set.members.size();
+                        if (count == 1) {
+                            if (member_wants(*set.members[0], query)) {
+                                chosen = set.members[0];
+                            }
+                        }
+                        else {
+                            LegacyRandom random;
+                            random.set_large_feature_seed(static_cast<std::int64_t>(seed_),
+                                site.chunk_x, site.chunk_z);
+                            int total = 0;
+                            for (const MemberRef* member : set.members) {
+                                total += std::max(1, member->weight);
+                            }
+                            std::vector<bool> tried(count, false);
+                            for (std::size_t attempt = 0; attempt < count; ++attempt) {
+                                int pick = random.next_int(total);
+                                std::size_t index = 0;
+                                for (std::size_t i = 0; i < count; ++i) {
+                                    if (tried[i]) {
+                                        continue;
+                                    }
+                                    pick -= std::max(1, set.members[i]->weight);
+                                    if (pick < 0) {
+                                        index = i;
+                                        break;
+                                    }
+                                }
+                                tried[index] = true;
+                                if (member_wants(*set.members[index], query)) {
+                                    chosen = set.members[index];
+                                    break;
+                                }
+                            }
+                        }
+                        if (chosen == nullptr) {
+                            continue;
+                        }
+                        const StructurePlan& plan = cached_plan(*chosen, query);
+                        if (!plan_reaches_chunk(plan.pieces, chunk_x, chunk_z)) {
+                            continue;
+                        }
+                        collected.keep_alive.push_back(plan_shared(*chosen, query));
+                        for (const PieceView& piece : plan.pieces) {
+                            collected.pieces.push_back(piece);
+                            if (!piece.terrain_matching) {
+                                collected.beard.add_rigid(piece_box(piece),
+                                    static_cast<int>(member_adaptation(*chosen)),
+                                    piece.ground_delta);
+                            }
+                            for (const PieceJunction& junction : piece.junctions) {
+                                Beardifier::Junction converted;
+                                converted.source_x = junction.source_x;
+                                converted.source_ground_y = junction.source_ground_y;
+                                converted.source_z = junction.source_z;
+                                converted.delta_y = junction.delta_y;
+                                converted.target_rigid = junction.target_rigid;
+                                collected.beard.add_junction(converted);
+                            }
+                        }
+                    }
+                }
+            }
+            collected.beard.finish();
+            return collected;
+        }
+
+        template<class SurfaceFn, class Write>
+        int write(const CollectedStructures& collected, std::int32_t chunk_x,
+            std::int32_t chunk_z, SurfaceFn&& surface, Write&& write_fn) const {
+            return write_plan(collected.pieces, TerrainAdaptation::None, chunk_x, chunk_z,
+                surface, 0, rotate_, write_fn);
+        }
+
+        // Writes every structure that reaches into the chunk. Kept for callers that generate
+        // terrain without a beardifier pass.
         template<class SurfaceFn, class BiomeFn, class Write>
         int apply(std::int32_t chunk_x, std::int32_t chunk_z, std::int32_t sea_level,
             SurfaceFn&& surface, BiomeFn&& biome_of, Write&& write) const {
-            return apply_types(portals_, chunk_x, chunk_z, sea_level, surface, biome_of, write) +
-                apply_types(wrecks_, chunk_x, chunk_z, sea_level, surface, biome_of, write) +
-                apply_types(jigsaws_, chunk_x, chunk_z, sea_level, surface, biome_of, write);
+            CollectedStructures collected =
+                collect(chunk_x, chunk_z, sea_level, surface, biome_of);
+            return this->write(collected, chunk_x, chunk_z, surface, write);
         }
+
+        // The jigsaw and whole-template types, exposed for tests that pin one type.
+        const std::vector<RuinedPortalType>& portals() const { return portals_; }
+        const std::vector<ShipwreckType>& wrecks() const { return wrecks_; }
+        const std::vector<JigsawStructureType>& jigsaws() const { return jigsaws_; }
 
     private:
-        // Every type is asked the same way: the sites of its spread grid that reach into this
-        // chunk, the sites it wants, the plan it draws and the walk into the chunk.
-        template<class Type, class SurfaceFn, class BiomeFn, class Write>
-        int apply_types(const std::vector<Type>& types, std::int32_t chunk_x,
-            std::int32_t chunk_z, std::int32_t sea_level, SurfaceFn&& surface,
-            BiomeFn&& biome_of, Write&& write) const {
-            int placed = 0;
-            for (const Type& type : types) {
-                // A site only reaches the chunks its own pieces can put a block in, and most of
-                // the sites of the grid around a chunk are far outside that. Asking their
-                // ground and biome walks a density column each, so the reach is checked first.
-                const std::int32_t reach = type.reach_chunks();
-                scan_sites(type.spread(), chunk_x, chunk_z,
-                    [chunk_x, chunk_z, reach](std::int32_t site_x, std::int32_t site_z) {
-                        return std::abs(site_x - chunk_x) <= reach &&
-                            std::abs(site_z - chunk_z) <= reach;
-                    },
-                    sea_level, surface, biome_of, [&](const SiteQuery& site) {
-                        if (!type.wants(site)) {
-                            return;
-                        }
-                        // A large structure reaches into the chunks around the one it starts
-                        // in, so it is only written for a chunk one of its pieces covers.
-                        const StructurePlan& plan = cached_plan(type, site);
-                        if (!plan_reaches_chunk(plan.pieces, chunk_x, chunk_z)) {
-                            return;
-                        }
-                        placed += write_plan(plan.pieces, type.adaptation(), chunk_x, chunk_z,
-                            surface, filler_, rotate_, write);
-                    });
+        struct MemberRef {
+            enum class Kind { Portal, Wreck, Jigsaw };
+            std::string id;
+            std::string set_id;
+            int weight = 1;
+            Kind kind = Kind::Jigsaw;
+            std::size_t index = 0;
+        };
+
+        std::int32_t member_reach(const MemberRef& member) const {
+            switch (member.kind) {
+                case MemberRef::Kind::Portal: return portals_[member.index].reach_chunks();
+                case MemberRef::Kind::Wreck: return wrecks_[member.index].reach_chunks();
+                case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].reach_chunks();
             }
-            return placed;
+            return 0;
         }
 
-        // Hands every site of the spread grid around this chunk to the structure type. A
-        // template reaches at most a few chunks, so the neighbouring cells are the only ones
-        // that can cover the chunk being generated.
-        template<class ReachFn, class SurfaceFn, class BiomeFn, class Visit>
-        void scan_sites(const StructureSpread& spread, std::int32_t chunk_x,
-            std::int32_t chunk_z, ReachFn&& in_reach, std::int32_t sea_level,
-            SurfaceFn&& surface, BiomeFn&& biome_of, Visit&& visit) const {
-            const std::int32_t base_x = spread_cell(chunk_x, spread.spacing);
-            const std::int32_t base_z = spread_cell(chunk_z, spread.spacing);
-            for (std::int32_t gz = base_z - 2; gz <= base_z + 2; ++gz) {
-                for (std::int32_t gx = base_x - 2; gx <= base_x + 2; ++gx) {
-                    const StructureSite site = spread_site(seed_, spread, gx, gz);
-                    if (!site.valid || !in_reach(site.chunk_x, site.chunk_z)) {
+        TerrainAdaptation member_adaptation(const MemberRef& member) const {
+            switch (member.kind) {
+                case MemberRef::Kind::Portal: return portals_[member.index].adaptation();
+                case MemberRef::Kind::Wreck: return wrecks_[member.index].adaptation();
+                case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].adaptation();
+            }
+            return TerrainAdaptation::None;
+        }
+
+        bool member_wants(const MemberRef& member, const SiteQuery& site) const {
+            switch (member.kind) {
+                case MemberRef::Kind::Portal: return portals_[member.index].wants(site);
+                case MemberRef::Kind::Wreck: return wrecks_[member.index].wants(site);
+                case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].wants(site);
+            }
+            return false;
+        }
+
+        bool excluded_by(const StructureSpread& spread, std::int32_t chunk_x,
+            std::int32_t chunk_z) const {
+            if (!spread.has_exclusion || spread.exclusion_range <= 0 ||
+                spread.exclusion_set.empty()) {
+                return false;
+            }
+            const StructureSpread other = spread_of_set(spread.exclusion_set);
+            if (other.spacing <= 0) {
+                return false;
+            }
+            const int range = spread.exclusion_range;
+            const std::int32_t gx0 = floor_div(chunk_x - range, other.spacing);
+            const std::int32_t gx1 = floor_div(chunk_x + range, other.spacing);
+            const std::int32_t gz0 = floor_div(chunk_z - range, other.spacing);
+            const std::int32_t gz1 = floor_div(chunk_z + range, other.spacing);
+            for (std::int32_t gz = gz0; gz <= gz1; ++gz) {
+                for (std::int32_t gx = gx0; gx <= gx1; ++gx) {
+                    const StructureSite other_site = spread_site(seed_, other, gx, gz);
+                    if (!other_site.valid) {
                         continue;
                     }
-                    SiteQuery query;
-                    query.seed = seed_;
-                    query.chunk_x = site.chunk_x;
-                    query.chunk_z = site.chunk_z;
-                    query.centre_x = site.chunk_x * 16 + 8;
-                    query.centre_z = site.chunk_z * 16 + 8;
-                    query.ground = surface(query.centre_x, query.centre_z);
-                    query.sea_level = sea_level;
-                    query.biome = biome_of(query.centre_x, query.centre_z);
-                    visit(query);
+                    if (std::abs(other_site.chunk_x - chunk_x) <= range &&
+                        std::abs(other_site.chunk_z - chunk_z) <= range) {
+                        return true;
+                    }
                 }
             }
+            return false;
         }
 
-        // A plan is the same for every chunk its pieces reach, and assembling one walks the
-        // pools of the structure again; a village asks for its plan from the twenty odd chunks
-        // its pieces can touch. The cache is per thread and holds the plan itself, because the
-        // pieces of a plan point into the assembly it carries.
-        struct PlanCache {
-            // The working set is one plan per site of the four grid cells a chunk can see, per
-            // structure set: a few dozen entries, so eight times that is plenty.
-            static constexpr std::size_t kSlots = 256;
+        StructurePlan make_plan(const MemberRef& member, const SiteQuery& site) const {
+            switch (member.kind) {
+                case MemberRef::Kind::Portal: return portals_[member.index].plan(site);
+                case MemberRef::Kind::Wreck: return wrecks_[member.index].plan(site);
+                case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].plan(site);
+            }
+            return StructurePlan{};
+        }
 
+        struct PlanCache {
+            static constexpr std::size_t kSlots = 256;
             struct Slot {
                 const void* owner = nullptr;
-                const void* type = nullptr;
+                const void* member = nullptr;
+                std::uint64_t instance = 0;
                 std::uint64_t seed = 0;
                 std::int32_t chunk_x = 0;
                 std::int32_t chunk_z = 0;
                 bool valid = false;
                 std::shared_ptr<const StructurePlan> plan;
             };
-
             Slot slots[kSlots]{};
         };
 
@@ -273,37 +487,41 @@ namespace terila::world::worldgen {
             return cache;
         }
 
-        template<class Type>
-        const StructurePlan& cached_plan(const Type& type, const SiteQuery& site) const {
-            const std::uint64_t key = terrain::detail::hash64(
-                static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&type)) ^
-                seed_ * 0x9E3779B97F4A7C15ull ^
-                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.chunk_x)) << 32) ^
-                static_cast<std::uint32_t>(site.chunk_z));
+        std::shared_ptr<const StructurePlan> plan_shared(const MemberRef& member,
+            const SiteQuery& site) const {
             PlanCache& cache = thread_plans();
-            PlanCache::Slot& slot =
-                cache.slots[static_cast<std::size_t>(key) & (PlanCache::kSlots - 1)];
-            if (slot.valid && slot.owner == this && slot.type == &type &&
-                slot.seed == seed_ && slot.chunk_x == site.chunk_x &&
-                slot.chunk_z == site.chunk_z) {
-                return *slot.plan;
+            const std::size_t hash =
+                (reinterpret_cast<std::uintptr_t>(&member) >> 4) ^
+                (static_cast<std::size_t>(site.chunk_x) * 73856093u) ^
+                (static_cast<std::size_t>(site.chunk_z) * 19349663u);
+            PlanCache::Slot& slot = cache.slots[hash & (PlanCache::kSlots - 1)];
+            if (slot.valid && slot.owner == this && slot.instance == instance_id_ &&
+                slot.member == &member && slot.seed == seed_ &&
+                slot.chunk_x == site.chunk_x && slot.chunk_z == site.chunk_z) {
+                return slot.plan;
             }
             slot.owner = this;
-            slot.type = &type;
+            slot.instance = instance_id_;
+            slot.member = &member;
             slot.seed = seed_;
             slot.chunk_x = site.chunk_x;
             slot.chunk_z = site.chunk_z;
             slot.valid = true;
-            slot.plan = std::make_shared<const StructurePlan>(type.plan(site));
-            return *slot.plan;
+            slot.plan = std::make_shared<const StructurePlan>(make_plan(member, site));
+            return slot.plan;
+        }
+
+        const StructurePlan& cached_plan(const MemberRef& member, const SiteQuery& site) const {
+            return *plan_shared(member, site);
         }
 
         std::uint64_t seed_ = 0;
+        std::uint64_t instance_id_ = 0;
         std::vector<RuinedPortalType> portals_;
         std::vector<ShipwreckType> wrecks_;
         std::vector<JigsawStructureType> jigsaws_;
+        std::vector<MemberRef> members_;
         StateRotator rotate_;
-        std::int32_t filler_ = 0;
     };
 
 } // namespace terila::world::worldgen
