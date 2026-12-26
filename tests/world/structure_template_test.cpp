@@ -715,6 +715,78 @@ namespace {
         EXPECT_EQ(rotate(jigsaw("up_north"), 1, 1), jigsaw("up_west"));
     }
 
+    TEST(StructureTemplateTest, MirrorAndTurnDiretionalStatesLikeTheGame) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::template_rotator;
+        RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto rotate = template_rotator(registry);
+        const auto state = [&registry](std::string_view text) {
+            return terila::world::worldgen::template_state_id(text, registry.block_states,
+                registry.block_state_ids);
+        };
+        const auto pane = [&](bool north, bool east, bool south, bool west) {
+            return state(std::string("minecraft:glass_pane[east=") + (east ? "true" : "false") +
+                ",north=" + (north ? "true" : "false") + ",south=" +
+                (south ? "true" : "false") + ",waterlogged=false,west=" +
+                (west ? "true" : "false") + "]");
+        };
+        const auto north_only = pane(true, false, false, false);
+        ASSERT_GT(north_only, 0);
+        // A window keeps its open sides under the turn and the mirror.
+        EXPECT_EQ(rotate(north_only, 1), pane(false, true, false, false));
+        EXPECT_EQ(rotate(north_only, 2), pane(false, false, true, false));
+        EXPECT_EQ(rotate(north_only, 3), pane(false, false, false, true));
+        EXPECT_EQ(rotate(north_only, 1, 0), pane(false, false, true, false));
+        EXPECT_EQ(rotate(north_only, 2, 0), north_only);
+        EXPECT_EQ(rotate(north_only, 1, 1), pane(false, false, false, true));
+
+        const auto stairs = [&](const char* facing, const char* shape) {
+            return state(std::string("minecraft:oak_stairs[facing=") + facing +
+                ",half=bottom,shape=" + shape + ",waterlogged=false]");
+        };
+        // Turning keeps the relative corner; mirroring swaps it on the matching axis.
+        EXPECT_EQ(rotate(stairs("north", "inner_left"), 1), stairs("east", "inner_left"));
+        EXPECT_EQ(rotate(stairs("north", "outer_right"), 1, 0),
+            stairs("south", "outer_left"));
+        EXPECT_EQ(rotate(stairs("east", "outer_right"), 2, 0),
+            stairs("west", "outer_left"));
+        EXPECT_EQ(rotate(stairs("east", "inner_left"), 2, 0),
+            stairs("west", "inner_left"));
+
+        const auto door = [&](const char* facing, const char* hinge) {
+            return state(std::string("minecraft:oak_door[facing=") + facing +
+                ",half=lower,hinge=" + hinge + ",open=false,powered=false]");
+        };
+        EXPECT_EQ(rotate(door("north", "left"), 1, 0), door("south", "right"));
+        EXPECT_EQ(rotate(door("east", "left"), 2, 0), door("west", "right"));
+        EXPECT_EQ(rotate(door("north", "left"), 1), door("east", "left"));
+
+        const auto rail = [&](const char* shape) {
+            return state(std::string("minecraft:rail[shape=") + shape + ",waterlogged=false]");
+        };
+        EXPECT_EQ(rotate(rail("north_south"), 1), rail("east_west"));
+        EXPECT_EQ(rotate(rail("ascending_north"), 1), rail("ascending_east"));
+        EXPECT_EQ(rotate(rail("ascending_north"), 1, 0), rail("ascending_south"));
+        EXPECT_EQ(rotate(rail("south_east"), 1, 0), rail("north_east"));
+
+        const auto sign = [&](int turns) {
+            return state("minecraft:oak_sign[rotation=" + std::to_string(turns) +
+                ",waterlogged=false]");
+        };
+        EXPECT_EQ(rotate(sign(0), 1, 0), sign(8));
+        EXPECT_EQ(rotate(sign(4), 2, 0), sign(12));
+        EXPECT_EQ(rotate(sign(4), 1, 0), sign(4));
+
+        const auto jigsaw = [&](const char* orientation) {
+            return state(std::string("minecraft:jigsaw[orientation=") + orientation + "]");
+        };
+        EXPECT_EQ(rotate(jigsaw("north_up"), 1, 0), jigsaw("south_up"));
+        EXPECT_EQ(rotate(jigsaw("up_north"), 1, 1), jigsaw("up_west"));
+    }
+
     TEST(StructureTemplateTest, AQuarterTurnTurnsDirectionsAxesAndStairShapes) {
         using terila::world::worldgen::template_rotator;
 
