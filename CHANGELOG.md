@@ -5,6 +5,21 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- Igloos, ocean ruins and swamp huts now generate from the 26.3 structure data. Igloos
+  stack the top, ladder pieces and hidden laboratory below the entrance surface; the
+  laboratory roll, depth, pivots and per-piece entrance heights follow the game, and the
+  floor trapdoor turns into snow when no ladder reaches it. Ocean ruins pick warm or cold
+  templates, large and small shapes, weather templates by their integrity, turn up to five
+  sand or gravel cells into the matching suspicious block, and grow the surrounding cluster
+  of small ruins with the game's position draws. Swamp huts take one of the four horizontal
+  orientations, sit at the average surface height of their footprint in the start chunk and
+  lengthen their corner posts down to lower ground. Structure blocks in extracted
+  templates are now treated as markers and never written as blocks. The new structure types
+  are read from `structures.json` and `structure_sets.json`, so a data change adds or
+  retunes them without new code.
+
 ### Fixed
 
 - Structures now use the vanilla 26.3 placement and jigsaw rules, so they sit in the

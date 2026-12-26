@@ -301,30 +301,38 @@ namespace terila::world::worldgen {
         return table;
     }
 
+    // The set a structure belongs to, read once from structure_sets.json.
+    inline const std::unordered_map<std::string, std::string>& structure_set_of() {
+        static const std::unordered_map<std::string, std::string> table = [] {
+            std::unordered_map<std::string, std::string> loaded;
+            const json::Value& sets = structure_sets_doc();
+            for (const json::Value set : sets.at("data")) {
+                const std::string set_id = set.value("id", std::string());
+                const json::Value data = set.at("data");
+                if (!data.contains("structures")) {
+                    continue;
+                }
+                for (const json::Value member : data.at("structures")) {
+                    const std::string id = member.value("structure", std::string());
+                    if (!id.empty()) {
+                        loaded.emplace(id, set_id);
+                    }
+                }
+            }
+            return loaded;
+        }();
+        return table;
+    }
+
     // The structures a set may place, so a set that names five village kinds hands each kind
     // the placement of the one set they share.
     inline std::vector<JigsawSpec> jigsaw_specs() {
         std::vector<JigsawSpec> specs;
         const json::Value& structures = structures_doc();
-        const json::Value& sets = structure_sets_doc();
-        if (!structures.contains("data") || !sets.contains("data")) {
+        if (!structures.contains("data")) {
             return specs;
         }
-
-        std::unordered_map<std::string, std::string> set_of;
-        for (const json::Value set : sets.at("data")) {
-            const std::string set_id = set.value("id", std::string());
-            const json::Value data = set.at("data");
-            if (!data.contains("structures")) {
-                continue;
-            }
-            for (const json::Value member : data.at("structures")) {
-                const std::string id = member.value("structure", std::string());
-                if (!id.empty()) {
-                    set_of.emplace(id, set_id);
-                }
-            }
-        }
+        const auto& set_of = structure_set_of();
 
         for (const json::Value entry : structures.at("data")) {
             const json::Value data = entry.at("data");
@@ -382,6 +390,47 @@ namespace terila::world::worldgen {
             if (spec.start_pool.empty()) {
                 continue;
             }
+            specs.push_back(std::move(spec));
+        }
+        return specs;
+    }
+
+    // The whole-template structures that are not jigsaw assemblies: igloos, ocean ruins and
+    // swamp huts. Their data names the same fields the game's codecs read: the placement
+    // set and biomes, and for ocean ruins the warmth, size chance and cluster chance.
+    struct TemplateStructureSpec {
+        std::string id;
+        std::string type;
+        std::string set_id;
+        std::vector<std::string> biome_names;
+        bool cold = false;
+        float large_probability = 0.0f;
+        float cluster_probability = 0.0f;
+    };
+
+    inline std::vector<TemplateStructureSpec> template_structure_specs() {
+        std::vector<TemplateStructureSpec> specs;
+        const json::Value& structures = structures_doc();
+        if (!structures.contains("data")) {
+            return specs;
+        }
+        const auto& set_of = structure_set_of();
+        for (const json::Value entry : structures.at("data")) {
+            const json::Value data = entry.at("data");
+            const std::string type = data.value("type", std::string());
+            if (type != "minecraft:igloo" && type != "minecraft:ocean_ruin" &&
+                type != "minecraft:swamp_hut") {
+                continue;
+            }
+            TemplateStructureSpec spec;
+            spec.id = entry.value("id", std::string());
+            spec.type = type;
+            const auto set = set_of.find(spec.id);
+            spec.set_id = set == set_of.end() ? std::string() : set->second;
+            spec.biome_names = biome_names_of(spec.id);
+            spec.cold = data.value("biome_temp", std::string("warm")) == "cold";
+            spec.large_probability = data.value("large_probability", 0.0);
+            spec.cluster_probability = data.value("cluster_probability", 0.0);
             specs.push_back(std::move(spec));
         }
         return specs;

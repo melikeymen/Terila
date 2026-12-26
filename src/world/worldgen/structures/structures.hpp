@@ -15,9 +15,12 @@
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/site.hpp"
 #include "world/worldgen/structures/template.hpp"
+#include "world/worldgen/structures/types/igloo.hpp"
 #include "world/worldgen/structures/types/jigsaw_structure.hpp"
+#include "world/worldgen/structures/types/ocean_ruin.hpp"
 #include "world/worldgen/structures/types/ruined_portal.hpp"
 #include "world/worldgen/structures/types/shipwreck.hpp"
+#include "world/worldgen/structures/types/swamp_hut.hpp"
 #include "world/worldgen/structures/writer.hpp"
 
 #include <algorithm>
@@ -115,6 +118,9 @@ namespace terila::world::worldgen {
             portals_.clear();
             wrecks_.clear();
             jigsaws_.clear();
+            igloos_.clear();
+            ocean_ruins_.clear();
+            swamp_huts_.clear();
             members_.clear();
             rotate_ = rotate;
 
@@ -205,10 +211,57 @@ namespace terila::world::worldgen {
                     member_weight(spec.set_id, spec.id), MemberRef::Kind::Jigsaw,
                     jigsaws_.size() - 1 });
             }
-            return !portals_.empty() || !wrecks_.empty() || !jigsaws_.empty();
+
+            for (const TemplateStructureSpec& spec :
+                include_jigsaw ? template_structure_specs()
+                               : std::vector<TemplateStructureSpec>{}) {
+                const StructureSpread spread = spread_of_set(spec.set_id);
+                if (spread.spacing <= 0) {
+                    continue;
+                }
+                std::vector<int> biomes;
+                for (const std::string& name : spec.biome_names) {
+                    const int id = biome_id(name);
+                    if (id >= 0) {
+                        biomes.push_back(id);
+                    }
+                }
+                if (!spec.biome_names.empty() && biomes.empty()) {
+                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is left "
+                        "out", spec.id);
+                    continue;
+                }
+                const int weight = member_weight(spec.set_id, spec.id);
+                if (spec.type == "minecraft:igloo") {
+                    igloos_.emplace_back(spread, std::move(biomes), resolve);
+                    if (igloos_.back().loaded()) {
+                        members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
+                            MemberRef::Kind::Igloo, igloos_.size() - 1 });
+                    }
+                    else {
+                        igloos_.pop_back();
+                    }
+                }
+                else if (spec.type == "minecraft:ocean_ruin") {
+                    ocean_ruins_.emplace_back(spread, std::move(biomes), resolve, spec.cold,
+                        spec.large_probability, spec.cluster_probability);
+                    members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
+                        MemberRef::Kind::OceanRuin, ocean_ruins_.size() - 1 });
+                }
+                else if (spec.type == "minecraft:swamp_hut") {
+                    swamp_huts_.emplace_back(spread, std::move(biomes), resolve);
+                    members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
+                        MemberRef::Kind::SwampHut, swamp_huts_.size() - 1 });
+                }
+            }
+            return !portals_.empty() || !wrecks_.empty() || !jigsaws_.empty() ||
+                !igloos_.empty() || !ocean_ruins_.empty() || !swamp_huts_.empty();
         }
 
-        bool empty() const { return portals_.empty() && wrecks_.empty() && jigsaws_.empty(); }
+        bool empty() const {
+            return portals_.empty() && wrecks_.empty() && jigsaws_.empty() &&
+                igloos_.empty() && ocean_ruins_.empty() && swamp_huts_.empty();
+        }
 
         // Collects every structure of this chunk and builds the beardifier of the terrain
         // adaptation. The caller sets the beardifier on the density context before sampling
@@ -390,10 +443,13 @@ namespace terila::world::worldgen {
         const std::vector<RuinedPortalType>& portals() const { return portals_; }
         const std::vector<ShipwreckType>& wrecks() const { return wrecks_; }
         const std::vector<JigsawStructureType>& jigsaws() const { return jigsaws_; }
+        const std::vector<IglooType>& igloos() const { return igloos_; }
+        const std::vector<OceanRuinType>& ocean_ruins() const { return ocean_ruins_; }
+        const std::vector<SwampHutType>& swamp_huts() const { return swamp_huts_; }
 
     private:
         struct MemberRef {
-            enum class Kind { Portal, Wreck, Jigsaw };
+            enum class Kind { Portal, Wreck, Jigsaw, Igloo, OceanRuin, SwampHut };
             std::string id;
             std::string set_id;
             int weight = 1;
@@ -406,6 +462,9 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Portal: return portals_[member.index].reach_chunks();
                 case MemberRef::Kind::Wreck: return wrecks_[member.index].reach_chunks();
                 case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].reach_chunks();
+                case MemberRef::Kind::Igloo: return igloos_[member.index].reach_chunks();
+                case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].reach_chunks();
+                case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].reach_chunks();
             }
             return 0;
         }
@@ -415,6 +474,9 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Portal: return portals_[member.index].adaptation();
                 case MemberRef::Kind::Wreck: return wrecks_[member.index].adaptation();
                 case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].adaptation();
+                case MemberRef::Kind::Igloo: return igloos_[member.index].adaptation();
+                case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].adaptation();
+                case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].adaptation();
             }
             return TerrainAdaptation::None;
         }
@@ -424,6 +486,9 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Portal: return portals_[member.index].wants(site);
                 case MemberRef::Kind::Wreck: return wrecks_[member.index].wants(site);
                 case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].wants(site);
+                case MemberRef::Kind::Igloo: return igloos_[member.index].wants(site);
+                case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].wants(site);
+                case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].wants(site);
             }
             return false;
         }
@@ -463,6 +528,9 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Portal: return portals_[member.index].plan(site);
                 case MemberRef::Kind::Wreck: return wrecks_[member.index].plan(site);
                 case MemberRef::Kind::Jigsaw: return jigsaws_[member.index].plan(site);
+                case MemberRef::Kind::Igloo: return igloos_[member.index].plan(site);
+                case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].plan(site);
+                case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].plan(site);
             }
             return StructurePlan{};
         }
@@ -520,6 +588,9 @@ namespace terila::world::worldgen {
         std::vector<RuinedPortalType> portals_;
         std::vector<ShipwreckType> wrecks_;
         std::vector<JigsawStructureType> jigsaws_;
+        std::vector<IglooType> igloos_;
+        std::vector<OceanRuinType> ocean_ruins_;
+        std::vector<SwampHutType> swamp_huts_;
         std::vector<MemberRef> members_;
         StateRotator rotate_;
     };

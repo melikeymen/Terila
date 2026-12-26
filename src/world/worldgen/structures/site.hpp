@@ -375,6 +375,22 @@ namespace terila::world::worldgen {
         return shapes[site_hash(site, 0xC2B2AE3Dull) % shapes.size()];
     }
 
+    // A random whole number in the closed range the game's Mth.nextInt draws.
+    inline int random_range(LegacyRandom& random, int min_inclusive, int max_inclusive) {
+        return min_inclusive + random.next_int(max_inclusive - min_inclusive + 1);
+    }
+
+    // The world position of one template cell of a piece.
+    inline void cell_world_position(const PieceView& piece, const TemplateCell& cell,
+        std::int32_t& x, std::int32_t& y, std::int32_t& z) {
+        int local_x = 0, local_y = 0, local_z = 0;
+        transform_position(piece.mirror, piece.rotation, piece.pivot_x, piece.pivot_z, cell.x,
+            cell.y, cell.z, local_x, local_y, local_z);
+        x = piece.origin_x + local_x;
+        y = piece.origin_y + local_y;
+        z = piece.origin_z + local_z;
+    }
+
     inline PieceView whole_piece(const StructureTemplate& tmpl, std::int32_t origin_x,
         std::int32_t origin_y, std::int32_t origin_z, int rotation, int mirror,
         std::int32_t pivot_x, std::int32_t pivot_z, bool ignore_air) {

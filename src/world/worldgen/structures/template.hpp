@@ -480,7 +480,11 @@ namespace terila::world::worldgen {
         };
         std::vector<OrderedCell> ordered;
         for (const auto& [key, positions] : blocks.members()) {
-            const std::int32_t state = key.find("minecraft:structure_void") == 0
+            // Structure blocks are markers the game removes before a piece lands, so they
+            // are never written as blocks.
+            const std::int32_t state =
+                (key.find("minecraft:structure_void") == 0 ||
+                    key.find("minecraft:structure_block") == 0)
                 ? kStructureVoid : resolve(key);
             for (const auto& position : positions) {
                 if (!position.is_array() || position.size() < 3) {
