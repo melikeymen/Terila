@@ -425,3 +425,44 @@ design and the gap analysis; this file is the "what exists" side.
   beardifier and the cell cache. The cached plan of a runner is keyed to that runner
   instance, and cached jigsaw templates carry a fingerprint of the state resolver so two
   resolvers never share resolved states.
+
+## 19. Template structures (26.3)
+
+- Igloos, ocean ruins and swamp huts are read from `structures.json` and
+  `structure_sets.json` instead of being listed in code. The catalog carries their type,
+  placement set, biome tag and, for ocean ruins, the warmth, large chance and cluster
+  chance. They join the same weighted set-member draw as the other structure types.
+- Extracted templates mark structure blocks as markers, so the loader reads them as
+  structure void and the writer never places them. Template structure types still keep the
+  air cells they place: an igloo clears the snow inside it, while an ocean ruin ignores air
+  and markers.
+- An igloo site draws its turn, then rolls the hidden basement. With the basement it adds
+  the laboratory piece at offset (0, -3, -2) below `depth * 3` and `depth - 1` ladder pieces
+  at offset (2, -3, 4) below `i * 3`; the top igloo is added last. Every piece sets its
+  pivot from the data ((3, 5, 5) top, (1, 1, 1) middle, (3, 6, 7) bottom), reads the world
+  surface height at its entrance column and shifts by `height - 90 - 1`. The trapdoor cell
+  (3, 0, 5) of the top piece becomes a snow block when no ladder piece reaches the cell
+  below it and the ground fills that cell.
+- An ocean ruin site draws its turn, whether the ruin is large (base integrity 0.9) or
+  small (0.8), then the template: warm ruins pick one of eight small or four big warm
+  shapes, cold ruins pick one brick, cracked and mossy shape index from the small or big
+  arrays with integrities 0.8/0.7/0.5. Each piece drops cells by the block rot integrity,
+  then turns at most five surviving sand (warm) or gravel (cold) cells into suspicious
+  sand or gravel after shuffling the surviving cells the way the capped processor does. A
+  large ruin that passes the cluster chance lays out the eight candidate positions with the
+  game's inclusive range draws, picks four to eight satellites, turns each and keeps those
+  whose footprint misses the parent ruin's box.
+- An ocean ruin piece takes its y from the ocean floor at its corner, then scans every
+  column of its rotated footprint for the lowest floor. When the floor drops more than two
+  blocks below the corner column and more than `width - 2` columns sit below it, the piece
+  drops to the lowest floor plus one.
+- A swamp hut site draws one of the four horizontal orientations (north, east, south,
+  west). The bounding box is 7 by 9 on the z axis or 9 by 7 on the x axis, the floor sits
+  at the average surface height of the footprint columns inside the start chunk, and the
+  block plan is laid out in local coordinates mapped through the piece orientation: local x
+  runs toward east/west and local z toward north/south, with the same spruce planks, logs,
+  fences, stairs, air, crafting table, cauldron and potted red mushroom the game places.
+  Stairs keep the directions the game names. Corner posts at local (1, 2), (5, 2), (1, 7) and
+  (5, 7) reach down through air and fluid to the ground.
+- Witch and cat spawns and loot tables stay out, as the other structure pieces in this
+  checkout do not place entities or block entities.

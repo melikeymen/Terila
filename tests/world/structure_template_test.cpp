@@ -715,6 +715,78 @@ namespace {
         EXPECT_EQ(rotate(jigsaw("up_north"), 1, 1), jigsaw("up_west"));
     }
 
+    TEST(StructureTemplateTest, MirrorAndTurnDiretionalStatesLikeTheGame) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::template_rotator;
+        RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto rotate = template_rotator(registry);
+        const auto state = [&registry](std::string_view text) {
+            return terila::world::worldgen::template_state_id(text, registry.block_states,
+                registry.block_state_ids);
+        };
+        const auto pane = [&](bool north, bool east, bool south, bool west) {
+            return state(std::string("minecraft:glass_pane[east=") + (east ? "true" : "false") +
+                ",north=" + (north ? "true" : "false") + ",south=" +
+                (south ? "true" : "false") + ",waterlogged=false,west=" +
+                (west ? "true" : "false") + "]");
+        };
+        const auto north_only = pane(true, false, false, false);
+        ASSERT_GT(north_only, 0);
+        // A window keeps its open sides under the turn and the mirror.
+        EXPECT_EQ(rotate(north_only, 1), pane(false, true, false, false));
+        EXPECT_EQ(rotate(north_only, 2), pane(false, false, true, false));
+        EXPECT_EQ(rotate(north_only, 3), pane(false, false, false, true));
+        EXPECT_EQ(rotate(north_only, 1, 0), pane(false, false, true, false));
+        EXPECT_EQ(rotate(north_only, 2, 0), north_only);
+        EXPECT_EQ(rotate(north_only, 1, 1), pane(false, false, false, true));
+
+        const auto stairs = [&](const char* facing, const char* shape) {
+            return state(std::string("minecraft:oak_stairs[facing=") + facing +
+                ",half=bottom,shape=" + shape + ",waterlogged=false]");
+        };
+        // Turning keeps the relative corner; mirroring swaps it on the matching axis.
+        EXPECT_EQ(rotate(stairs("north", "inner_left"), 1), stairs("east", "inner_left"));
+        EXPECT_EQ(rotate(stairs("north", "outer_right"), 1, 0),
+            stairs("south", "outer_left"));
+        EXPECT_EQ(rotate(stairs("east", "outer_right"), 2, 0),
+            stairs("west", "outer_left"));
+        EXPECT_EQ(rotate(stairs("east", "inner_left"), 2, 0),
+            stairs("west", "inner_left"));
+
+        const auto door = [&](const char* facing, const char* hinge) {
+            return state(std::string("minecraft:oak_door[facing=") + facing +
+                ",half=lower,hinge=" + hinge + ",open=false,powered=false]");
+        };
+        EXPECT_EQ(rotate(door("north", "left"), 1, 0), door("south", "right"));
+        EXPECT_EQ(rotate(door("east", "left"), 2, 0), door("west", "right"));
+        EXPECT_EQ(rotate(door("north", "left"), 1), door("east", "left"));
+
+        const auto rail = [&](const char* shape) {
+            return state(std::string("minecraft:rail[shape=") + shape + ",waterlogged=false]");
+        };
+        EXPECT_EQ(rotate(rail("north_south"), 1), rail("east_west"));
+        EXPECT_EQ(rotate(rail("ascending_north"), 1), rail("ascending_east"));
+        EXPECT_EQ(rotate(rail("ascending_north"), 1, 0), rail("ascending_south"));
+        EXPECT_EQ(rotate(rail("south_east"), 1, 0), rail("north_east"));
+
+        const auto sign = [&](int turns) {
+            return state("minecraft:oak_sign[rotation=" + std::to_string(turns) +
+                ",waterlogged=false]");
+        };
+        EXPECT_EQ(rotate(sign(0), 1, 0), sign(8));
+        EXPECT_EQ(rotate(sign(4), 2, 0), sign(12));
+        EXPECT_EQ(rotate(sign(4), 1, 0), sign(4));
+
+        const auto jigsaw = [&](const char* orientation) {
+            return state(std::string("minecraft:jigsaw[orientation=") + orientation + "]");
+        };
+        EXPECT_EQ(rotate(jigsaw("north_up"), 1, 0), jigsaw("south_up"));
+        EXPECT_EQ(rotate(jigsaw("up_north"), 1, 1), jigsaw("up_west"));
+    }
+
     TEST(StructureTemplateTest, AQuarterTurnTurnsDirectionsAxesAndStairShapes) {
         using terila::world::worldgen::template_rotator;
 
@@ -1327,6 +1399,356 @@ namespace {
             trail_site.world_surface_first_free(trail_center_x, trail_center_z);
         EXPECT_EQ(trail_plan.pieces.front().origin_y,
             trail_surface + trail.height_min - 1);
+    }
+
+    TEST(TemplateStructureTest, CatalogReadsTemplateStructuresFromTheData) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::TemplateStructureSpec;
+        using terila::world::worldgen::spread_of_set;
+        using terila::world::worldgen::template_structure_specs;
+        TemplateStructureSpec igloo;
+        TemplateStructureSpec cold;
+        TemplateStructureSpec warm;
+        TemplateStructureSpec hut;
+        for (const TemplateStructureSpec& spec : template_structure_specs()) {
+            if (spec.id == "minecraft:igloo") igloo = spec;
+            if (spec.id == "minecraft:ocean_ruin_cold") cold = spec;
+            if (spec.id == "minecraft:ocean_ruin_warm") warm = spec;
+            if (spec.id == "minecraft:swamp_hut") hut = spec;
+        }
+        EXPECT_EQ(igloo.set_id, "minecraft:igloos");
+        EXPECT_FALSE(igloo.biome_names.empty());
+        EXPECT_EQ(spread_of_set(igloo.set_id).spacing, 32);
+        EXPECT_EQ(cold.set_id, "minecraft:ocean_ruins");
+        EXPECT_EQ(warm.set_id, "minecraft:ocean_ruins");
+        EXPECT_TRUE(cold.cold);
+        EXPECT_FALSE(warm.cold);
+        EXPECT_FLOAT_EQ(cold.large_probability, 0.3f);
+        EXPECT_FLOAT_EQ(cold.cluster_probability, 0.9f);
+        EXPECT_EQ(spread_of_set(cold.set_id).spacing, 20);
+        EXPECT_EQ(hut.set_id, "minecraft:swamp_huts");
+        EXPECT_EQ(spread_of_set(hut.set_id).spacing, 32);
+    }
+
+    TEST(TemplateStructureTest, IglooPiecesSitOnEntranceGroundAndSealTrapdoor) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::IglooType;
+        using terila::world::worldgen::LegacyRandom;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::template_state_id;
+        using terila::world::worldgen::transform_position;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+
+        std::uint64_t basement_seed = 0;
+        std::uint64_t alone_seed = 0;
+        for (std::uint64_t index = 1; index < 500 && (basement_seed == 0 || alone_seed == 0);
+             ++index) {
+            // Spread seeds over the whole word: small sequential seeds share their top bits
+            // after the feature seed fold and would all draw the same turn.
+            const std::uint64_t seed = 0x9E3779B97F4A7C15ull * index;
+            LegacyRandom random;
+            random.set_large_feature_seed(static_cast<std::int64_t>(seed), 1, 2);
+            random.next_int(4);
+            if (random.next_double() < 0.5) {
+                if (basement_seed == 0) basement_seed = seed;
+            }
+            else if (alone_seed == 0) {
+                alone_seed = seed;
+            }
+        }
+        ASSERT_NE(basement_seed, 0u);
+        ASSERT_NE(alone_seed, 0u);
+
+        StructureSpread spread;
+        spread.spacing = 1;
+        spread.separation = 0;
+        IglooType type(spread, {}, resolve);
+        ASSERT_TRUE(type.loaded());
+
+        const auto site_for = [](std::uint64_t seed) {
+            SiteQuery site;
+            site.seed = seed;
+            site.origin_x = 16;
+            site.origin_z = 32;
+            site.chunk_x = 1;
+            site.chunk_z = 2;
+            site.ground = 70;
+            site.terrain_top = [](std::int32_t, std::int32_t) { return 70; };
+            site.world_surface_top = [](std::int32_t, std::int32_t) { return 70; };
+            return site;
+        };
+        const auto seeded_random = [](std::uint64_t seed) {
+            LegacyRandom random;
+            random.set_large_feature_seed(static_cast<std::int64_t>(seed), 1, 2);
+            return random;
+        };
+        const auto cell_state_at = [&resolve](const terila::world::worldgen::PieceView& piece,
+                                       std::int32_t wx, std::int32_t wy, std::int32_t wz) {
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                std::int32_t x = 0, y = 0, z = 0;
+                terila::world::worldgen::cell_world_position(piece, cell, x, y, z);
+                if (x == wx && y == wy && z == wz) {
+                    return cell.state;
+                }
+            }
+            return std::int32_t{ -1 };
+        };
+
+        // Without the hidden basement the igloo is one piece on the ground, and the trapdoor
+        // in its floor is replaced by a snow block.
+        {
+            const SiteQuery site = site_for(alone_seed);
+            LegacyRandom random = seeded_random(alone_seed);
+            const int rotation = random.next_int(4);
+            const auto plan = type.plan(site);
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            EXPECT_EQ(piece.origin_y, 69);
+            EXPECT_EQ(piece.rotation, rotation);
+            int tx = 0, ty = 0, tz = 0;
+            transform_position(0, rotation, 3, 5, 3, 0, 5, tx, ty, tz);
+            tx += piece.origin_x;
+            tz += piece.origin_z;
+            EXPECT_EQ(cell_state_at(piece, tx, 69, tz), resolve("minecraft:snow_block"));
+        }
+
+        // With the basement the ladder reaches the trapdoor and the trapdoor stays, while the
+        // bottom of the stack sits below the igloo.
+        {
+            const SiteQuery site = site_for(basement_seed);
+            LegacyRandom random = seeded_random(basement_seed);
+            const int rotation = random.next_int(4);
+            (void)random.next_double();
+            const int depth = random.next_int(8) + 4;
+            const auto plan = type.plan(site);
+            ASSERT_EQ(plan.pieces.size(), static_cast<std::size_t>(depth + 1));
+            const auto& top = plan.pieces.back();
+            EXPECT_EQ(top.origin_y, 69);
+            EXPECT_EQ(top.rotation, rotation);
+            EXPECT_EQ(plan.pieces.front().origin_y, 69 - 3 - depth * 3);
+            int tx = 0, ty = 0, tz = 0;
+            transform_position(0, rotation, 3, 5, 3, 0, 5, tx, ty, tz);
+            tx += top.origin_x;
+            tz += top.origin_z;
+            EXPECT_NE(cell_state_at(top, tx, 69, tz), resolve("minecraft:snow_block"));
+            bool ladder_below = false;
+            for (std::size_t index = 0; index + 1 < plan.pieces.size(); ++index) {
+                const auto& piece = plan.pieces[index];
+                for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                    if (cell.state == 0) continue;
+                    std::int32_t x = 0, y = 0, z = 0;
+                    terila::world::worldgen::cell_world_position(piece, cell, x, y, z);
+                    if (x == tx && y == 68 && z == tz) {
+                        ladder_below = true;
+                    }
+                }
+            }
+            EXPECT_TRUE(ladder_below);
+        }
+    }
+
+    TEST(TemplateStructureTest, OceanRuinsBuildClustersAndCapSuspiciousBlocks) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::LegacyRandom;
+        using terila::world::worldgen::OceanRuinType;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        StructureSpread spread;
+        spread.spacing = 20;
+        spread.separation = 8;
+        OceanRuinType warm(spread, {}, resolve, false, 0.3f, 0.9f);
+        OceanRuinType cold(spread, {}, resolve, true, 0.3f, 0.9f);
+        const auto site_for = [](std::uint64_t seed) {
+            SiteQuery site;
+            site.seed = seed;
+            site.chunk_x = 0;
+            site.chunk_z = 0;
+            site.origin_x = 0;
+            site.origin_z = 0;
+            site.ground = 48;
+            site.sea_level = 63;
+            site.terrain_top = [](std::int32_t, std::int32_t) { return 48; };
+            site.ocean_floor_first_free = [](std::int32_t, std::int32_t) { return 49; };
+            return site;
+        };
+        std::uint64_t cluster_seed = 0;
+        for (std::uint64_t index = 1; index < 500 && cluster_seed == 0; ++index) {
+            const std::uint64_t seed = 0x9E3779B97F4A7C15ull * index;
+            const auto plan = warm.plan(site_for(seed));
+            if (plan.pieces.size() >= 2) {
+                cluster_seed = seed;
+            }
+        }
+        ASSERT_NE(cluster_seed, 0u) << "no large warm ruin spawned a cluster";
+
+        const auto plan = warm.plan(site_for(cluster_seed));
+        LegacyRandom random;
+        random.set_large_feature_seed(static_cast<std::int64_t>(cluster_seed), 0, 0);
+        const int rotation = random.next_int(4);
+        ASSERT_GE(plan.pieces.size(), 2u);
+        const auto& main = plan.pieces.front();
+        EXPECT_EQ(main.rotation, rotation);
+        EXPECT_EQ(main.origin_x, 0);
+        EXPECT_EQ(main.origin_z, 0);
+        EXPECT_EQ(main.origin_y, 49);
+        EXPECT_TRUE(main.ignore_air);
+        EXPECT_EQ(terila::world::worldgen::template_of(main).size_x, 16);
+        const std::int32_t suspicious_sand = resolve("minecraft:suspicious_sand");
+        const std::int32_t suspicious_gravel = resolve("minecraft:suspicious_gravel");
+        const std::int32_t sand = resolve("minecraft:sand");
+        for (const auto& piece : plan.pieces) {
+            int suspicious = 0;
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                if (cell.state == suspicious_sand || cell.state == suspicious_gravel) {
+                    ++suspicious;
+                }
+                // Air and structure markers are never written as blocks by the writer.
+                EXPECT_NE(cell.state, resolve("minecraft:structure_block"));
+            }
+            EXPECT_LE(suspicious, 5);
+        }
+        // A cold ruin leaves suspicious gravel and never turns sand suspicious.
+        bool saw_suspicious_gravel = false;
+        for (std::uint64_t index = 1; index < 60; ++index) {
+            const std::uint64_t seed = 0x9E3779B97F4A7C15ull * index;
+            const auto cold_plan = cold.plan(site_for(seed));
+            for (const auto& piece : cold_plan.pieces) {
+                for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                    if (cell.state == suspicious_sand) {
+                        ADD_FAILURE() << "cold ruin turned sand suspicious";
+                    }
+                    if (cell.state == suspicious_gravel) {
+                        saw_suspicious_gravel = true;
+                    }
+                }
+            }
+        }
+        EXPECT_TRUE(saw_suspicious_gravel);
+        (void)sand;
+    }
+
+    TEST(TemplateStructureTest, SwampHutTurnsItsPlanAndPostsReachTheGround) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::LegacyRandom;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::SwampHutType;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        StructureSpread spread;
+        spread.spacing = 32;
+        spread.separation = 8;
+        SwampHutType type(spread, {}, resolve);
+
+        const auto orientation_of = [](std::uint64_t seed) {
+            LegacyRandom random;
+            random.set_large_feature_seed(static_cast<std::int64_t>(seed), 0, 0);
+            return random.next_int(4);
+        };
+        std::uint64_t north_seed = 0;
+        std::uint64_t east_seed = 0;
+        for (std::uint64_t index = 1; index < 200; ++index) {
+            const std::uint64_t seed = 0x9E3779B97F4A7C15ull * index;
+            const int orientation = orientation_of(seed);
+            if (orientation == 0 && north_seed == 0) north_seed = seed;
+            if (orientation == 1 && east_seed == 0) east_seed = seed;
+        }
+        ASSERT_NE(north_seed, 0u);
+        ASSERT_NE(east_seed, 0u);
+
+        const auto site_for = [](std::uint64_t seed) {
+            SiteQuery site;
+            site.seed = seed;
+            site.chunk_x = 0;
+            site.chunk_z = 0;
+            site.origin_x = 0;
+            site.origin_z = 0;
+            site.ground = 70;
+            site.terrain_top = [](std::int32_t, std::int32_t) { return 70; };
+            site.world_surface_top = [](std::int32_t, std::int32_t) { return 70; };
+            return site;
+        };
+        const auto cell_at = [](const terila::world::worldgen::PieceView& piece, std::int32_t wx,
+                                 std::int32_t wy, std::int32_t wz) {
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                std::int32_t x = 0, y = 0, z = 0;
+                terila::world::worldgen::cell_world_position(piece, cell, x, y, z);
+                if (x == wx && y == wy && z == wz) {
+                    return cell.state;
+                }
+            }
+            return std::int32_t{ -1 };
+        };
+
+        // Facing north fills x 0..6 and z 0..8; the local (2, 3, 2) fence lands at (2, 74, 6).
+        {
+            const auto plan = type.plan(site_for(north_seed));
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            EXPECT_EQ(piece.origin_x, 0);
+            EXPECT_EQ(piece.origin_z, 0);
+            EXPECT_EQ(piece.origin_y, 71);
+            EXPECT_EQ(terila::world::worldgen::template_of(piece).size_x, 7);
+            EXPECT_EQ(terila::world::worldgen::template_of(piece).size_z, 9);
+            EXPECT_EQ(cell_at(piece, 2, 74, 6), resolve("minecraft:oak_fence"));
+            EXPECT_EQ(cell_at(piece, 3, 73, 2), resolve("minecraft:crafting_table"));
+        }
+
+        // Facing east swaps the footprint to x 0..8 and z 0..6; the same fence lands at (2, 74, 8),
+        // and the stairs keep the directions the piece names instead of turning with it.
+        {
+            const auto plan = type.plan(site_for(east_seed));
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            EXPECT_EQ(piece.origin_y, 71);
+            EXPECT_EQ(terila::world::worldgen::template_of(piece).size_x, 9);
+            EXPECT_EQ(terila::world::worldgen::template_of(piece).size_z, 7);
+            EXPECT_EQ(cell_at(piece, 2, 74, 2), resolve("minecraft:oak_fence"));
+            EXPECT_EQ(cell_at(piece, 1, 75, 0),
+                resolve("minecraft:spruce_stairs[facing=north,half=bottom,shape=outer_right,waterlogged=false]"));
+        }
+
+        // A corner whose ground falls away gets its post lengthened down to the ground.
+        {
+            SiteQuery site = site_for(north_seed);
+            // Local (1, 2) is the corner at world (1, 6) when the hut faces north.
+            site.terrain_top = [](std::int32_t x, std::int32_t z) {
+                return (x == 1 && z == 6) ? 68 : 70;
+            };
+            const auto plan = type.plan(site);
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            // The average over the 63 columns still rounds to 70, so the floor stays at 70;
+            // the piece box itself reaches down to the post cell at 69.
+            EXPECT_EQ(piece.origin_y, 69);
+            EXPECT_EQ(cell_at(piece, 2, 73, 6), resolve("minecraft:oak_fence"));
+            // The post grows into the air cell above the lowered ground and stops at the ground.
+            EXPECT_EQ(cell_at(piece, 1, 69, 6), resolve("minecraft:oak_log"));
+            EXPECT_EQ(cell_at(piece, 1, 68, 6), std::int32_t{ -1 });
+        }
     }
 
 } // namespace
