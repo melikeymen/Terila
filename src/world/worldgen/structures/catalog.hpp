@@ -220,9 +220,42 @@ namespace terila::world::worldgen {
                 }
                 const json::Value placement = data.at("placement");
                 StructureSpread spread;
+                spread.set_id = entry.value("id", std::string());
                 spread.salt = static_cast<std::uint64_t>(placement.at("salt").integer(0));
                 spread.spacing = static_cast<int>(placement.at("spacing").integer(0));
                 spread.separation = static_cast<int>(placement.at("separation").integer(0));
+                if (placement.value("spread_type", std::string("minecraft:linear")) ==
+                    "minecraft:triangular") {
+                    spread.spread_type = SpreadType::Triangular;
+                }
+                spread.frequency = placement.value("frequency", 1.0);
+                const std::string method = placement.value("frequency_reduction_method",
+                    std::string("default"));
+                if (method == "legacy_type_1") {
+                    spread.frequency_method = FrequencyMethod::LegacyType1;
+                }
+                else if (method == "legacy_type_2") {
+                    spread.frequency_method = FrequencyMethod::LegacyType2;
+                }
+                else if (method == "legacy_type_3") {
+                    spread.frequency_method = FrequencyMethod::LegacyType3;
+                }
+                if (placement.contains("locate_offset") &&
+                    placement.at("locate_offset").is_array()) {
+                    const json::Value& offset = placement.at("locate_offset");
+                    if (offset.size() >= 3) {
+                        spread.locate_x = static_cast<std::int32_t>(offset.at(0).integer(0));
+                        spread.locate_z = static_cast<std::int32_t>(offset.at(2).integer(0));
+                    }
+                }
+                if (placement.contains("exclusion_zone") &&
+                    placement.at("exclusion_zone").is_object()) {
+                    const json::Value& zone = placement.at("exclusion_zone");
+                    spread.has_exclusion = true;
+                    spread.exclusion_set = zone.value("other_set", std::string());
+                    spread.exclusion_range =
+                        static_cast<int>(zone.at("chunk_count").integer(0));
+                }
                 loaded.emplace(entry.value("id", std::string()), spread);
             }
             return loaded;
@@ -234,6 +267,38 @@ namespace terila::world::worldgen {
     inline StructureSpread spread_of_set(const std::string& set_id) {
         const auto found = structure_spreads().find(set_id);
         return found == structure_spreads().end() ? StructureSpread{} : found->second;
+    }
+
+    // One weighted member of a structure set.
+    struct StructureSetMember {
+        std::string id;
+        int weight = 1;
+    };
+
+    inline const std::unordered_map<std::string, std::vector<StructureSetMember>>&
+    structure_set_members() {
+        static const std::unordered_map<std::string, std::vector<StructureSetMember>> table = [] {
+            std::unordered_map<std::string, std::vector<StructureSetMember>> loaded;
+            const json::Value& doc = structure_sets_doc();
+            for (const json::Value entry : doc.at("data")) {
+                const json::Value data = entry.at("data");
+                if (!data.contains("structures")) {
+                    continue;
+                }
+                std::vector<StructureSetMember>& members =
+                    loaded[entry.value("id", std::string())];
+                for (const json::Value member : data.at("structures")) {
+                    StructureSetMember item;
+                    item.id = member.value("structure", std::string());
+                    item.weight = static_cast<int>(member.at("weight").integer(1));
+                    if (!item.id.empty()) {
+                        members.push_back(std::move(item));
+                    }
+                }
+            }
+            return loaded;
+        }();
+        return table;
     }
 
     // The structures a set may place, so a set that names five village kinds hands each kind

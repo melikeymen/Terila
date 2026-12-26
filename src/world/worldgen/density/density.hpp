@@ -1,5 +1,7 @@
 #pragma once
 
+#include "world/worldgen/beardifier.hpp"
+
 // The density-function graph the game serialises to worldgen/density_functions.json.
 //
 // A density function is a small tree of arithmetic and noise nodes: the router names a few
@@ -211,6 +213,9 @@ namespace terila::world::worldgen {
         // Identifies the world the evaluation belongs to: two generators on one thread must
         // not read each other's columns.
         std::uint64_t world = 0;
+        // The terrain adaptation of the structures of the chunk being generated. Null for a
+        // lone column or a chunk no structure shapes.
+        const Beardifier* beard = nullptr;
 
         // Column tops, shared per chunk: material rules ask for the same column many times.
         std::unordered_map<std::uint64_t, double>* column_tops = nullptr;
@@ -792,8 +797,12 @@ namespace terila::world::worldgen {
             case DfKind::BlendAlpha:
                 return 1.0;
             case DfKind::BlendOffset:
-            case DfKind::Beardifier:
                 return 0.0;
+            case DfKind::Beardifier:
+                return context.beard == nullptr ? 0.0
+                    : static_cast<double>(context.beard->sample(
+                          static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)),
+                          static_cast<int>(std::floor(z))));
             case DfKind::Interpolated:
                 return interpolated(node, x, y, z, context);
             case DfKind::Spline:
@@ -870,10 +879,11 @@ namespace terila::world::worldgen {
             case DfKind::Zero:
             case DfKind::BlendAlpha:
             case DfKind::BlendOffset:
-            case DfKind::Beardifier:
             case DfKind::ShiftA:
             case DfKind::ShiftB:
                 return true;
+            case DfKind::Beardifier:
+                return false;
             case DfKind::Y:
             case DfKind::Shift:
             case DfKind::Interpolated:

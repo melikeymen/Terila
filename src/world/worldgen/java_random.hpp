@@ -34,6 +34,13 @@ namespace terila::world::worldgen {
             set_seed(static_cast<std::uint64_t>(folded));
         }
 
+        void set_large_feature_with_salt(std::int64_t seed, int x, int z, int salt) {
+            const std::int64_t result = static_cast<std::int64_t>(x) * 341873128712ll +
+                static_cast<std::int64_t>(z) * 132897987541ll + seed +
+                static_cast<std::int64_t>(salt);
+            set_seed(static_cast<std::uint64_t>(result));
+        }
+
         int next_bits(int bits) {
             state_ = (state_ * kMultiplier + kAddend) & kMask;
             return static_cast<int>(state_ >> (48 - bits));

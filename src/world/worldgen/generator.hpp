@@ -487,6 +487,29 @@ namespace terila::world::worldgen {
                 stamp = now;
             };
 
+            // Structures are chosen before the density field: their terrain adaptation is
+            // part of the field, so the beardifier has to be in place before the grid is
+            // sampled. Their plans are kept until the surface is filled and carved.
+            thread_context().beard = nullptr;
+            CollectedStructures collected;
+            const auto biome_lookup = [this](std::int32_t x, std::int32_t z) {
+                const int index = biome_at(x, z);
+                return index >= 0 && index < static_cast<int>(biomes_.size())
+                    ? biomes_[static_cast<std::size_t>(index)].id : -1;
+            };
+            if (!structures_.empty()) {
+                collected = structures_.collect(cx, cz, sea_level_ + 1,
+                    [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); },
+                    biome_lookup);
+                cache.clear();
+                GridCache& grids = thread_grids();
+                for (auto& slot : grids.slots) {
+                    slot.valid = false;
+                }
+                thread_margin().valid = false;
+            }
+            thread_context().beard = collected.beard.empty() ? nullptr : &collected.beard;
+
             // The density field of this chunk on the grid the game interpolates over: four
             // blocks horizontally, eight vertically.
             thread_context().begin_chunk(interp_slots_);
@@ -578,17 +601,16 @@ namespace terila::world::worldgen {
 
             // Structures land on the finished surface, before the vegetation stage that fills
             // the air above it.
-            if (!structures_.empty()) {
-                structures_.apply(cx, cz, sea_level_ + 1,
+            if (!structures_.empty() && !collected.pieces.empty()) {
+                structures_.write(collected, cx, cz,
                     [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); },
-                    [this](std::int32_t x, std::int32_t z) {
-                        const int index = biome_at(x, z);
-                        return index >= 0 && index < static_cast<int>(biomes_.size())
-                            ? biomes_[static_cast<std::size_t>(index)].id : -1;
-                    },
                     [&put](std::int32_t x, std::int32_t y, std::int32_t z, std::int32_t state) {
                         put(x, y, z, state);
                     });
+            }
+            thread_context().beard = nullptr;
+            if (!structures_.empty()) {
+                cache.clear();
             }
 
             mark("structures");
@@ -1416,7 +1438,7 @@ namespace terila::world::worldgen {
 
         void build_grid(DensityGrid& grid, std::int32_t wx0, std::int32_t wz0) const {
             grid.init(wx0, wz0, min_y_, (world_top_ - min_y_) / 8 + 1);
-            if (device_grid(grid, wx0, wz0)) {
+            if (thread_context().beard == nullptr && device_grid(grid, wx0, wz0)) {
                 return;
             }
             EvalContext& context = thread_context();
@@ -1438,7 +1460,7 @@ namespace terila::world::worldgen {
         // The same grid points, handed to the device in one batch. The order is the grid's
         // own, so the values land in the array the CPU would have filled.
         bool device_grid(DensityGrid& grid, std::int32_t wx0, std::int32_t wz0) const {
-            if (!gpu_ready_) {
+            if (!gpu_ready_ || thread_context().beard != nullptr) {
                 return false;
             }
             thread_local std::vector<gpu::GridPoint> points;
@@ -2239,14 +2261,15 @@ namespace terila::world::worldgen {
                 return *found;
             }
             const std::int64_t key = cell_key(cell_x, cell_z);
-            if (cell_cache_ != nullptr) {
+            const bool shareable = cell_cache_ != nullptr && thread_context().beard == nullptr;
+            if (shareable) {
                 if (const auto shared = cell_cache_->find(key, cache_salt_)) {
                     cache.insert_cell(cell_x, cell_z, *shared);
                     return *shared;
                 }
             }
             const Column created = cell_column(cell_x, cell_z);
-            if (cell_cache_ != nullptr) {
+            if (shareable) {
                 cell_cache_->insert(key, cache_salt_, created);
             }
             cache.insert_cell(cell_x, cell_z, created);

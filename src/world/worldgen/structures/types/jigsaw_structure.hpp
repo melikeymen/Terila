@@ -3,13 +3,9 @@
 // The jigsaw structure type: one type for every structure the data builds from a start pool
 // (villages, outposts, ancient cities, trial chambers, trail ruins, bastions). What differs
 // between them is data, not code: the pool to start from, the height to start at, how far the
-// pieces may grow and how the terrain is made to meet them.
-//
-// The start height matters for more than looks. A structure that names no range sits at its
-// absolute height (ancient cities at -27, bastions at 33); trial chambers name a uniform
-// range from -40 to -20, so they are always under the ground; and a structure that projects
-// its start onto the heightmap adds the ground under the site to its own height, which is
-// what lifts a village onto the surface and keeps a trail ruin fifteen blocks below it.
+// pieces may grow and how the terrain is made to meet them. The start stands at the first
+// block of the site chunk, and a structure that projects its start onto the heightmap takes
+// its bottom height from the first free block of the world surface under its center.
 
 #include "world/worldgen/structures/catalog.hpp"
 #include "world/worldgen/structures/jigsaw.hpp"
@@ -25,7 +21,7 @@ namespace terila::world::worldgen {
     public:
         JigsawStructureType(const JigsawSpec& spec, StructureSpread spread,
             std::vector<int> biomes, StateTextResolver state, StateRotator rotate = {})
-            : spec_(spec), spread_(spread), biomes_(std::move(biomes)),
+            : spec_(spec), spread_(std::move(spread)), biomes_(std::move(biomes)),
               state_(std::move(state)), rotate_(std::move(rotate)) {
             max_depth_ = spec_.size > 0 ? spec_.size : kJigsawDepth;
             max_distance_ = spec_.max_distance > 0 ? spec_.max_distance : kJigsawReach;
@@ -34,9 +30,6 @@ namespace terila::world::worldgen {
 
         const StructureSpread& spread() const { return spread_; }
 
-        // How far from the site a piece of this assembly can put a block: the reach every piece
-        // centre stays inside, plus the widest template a pool of this build carries. The runner
-        // skips the sites farther than this before it asks the terrain for their ground.
         std::int32_t reach_chunks() const { return (max_distance_ + 64) / 16 + 1; }
 
         TerrainAdaptation adaptation() const {
@@ -48,17 +41,46 @@ namespace terila::world::worldgen {
         }
 
         StructurePlan plan(const SiteQuery& site) const {
-            std::int32_t origin_y =
-                spec_.sample_start_height(site.seed, site.chunk_x, site.chunk_z);
-            if (spec_.project_start_to_heightmap) {
-                // The game adds the first free height under the site to the start height, so
-                // the same number means "on the surface" for a village and "this far below
-                // it" for a ruin.
-                origin_y += site.ground;
+            std::int32_t start_height = spec_.has_height ? spec_.height_min : 0;
+            int pre_draws = 0;
+            if (spec_.has_height && spec_.height_max > spec_.height_min) {
+                LegacyRandom random;
+                random.set_large_feature_seed(static_cast<std::int64_t>(site.seed),
+                    site.chunk_x, site.chunk_z);
+                const int span = spec_.height_max - spec_.height_min + 1;
+                start_height = spec_.height_min + random.next_int(span);
+                pre_draws = 1;
             }
-            return plan_of(assemble_jigsaw(spec_.start_pool, state_, site.centre_x, origin_y,
-                site.centre_z, site_hash(site, 0x9E3779B97F4A7C15ull), max_pieces_, max_depth_,
-                max_distance_, rotate_));
+
+            JigsawPlacementContext context;
+            context.resolve = &state_;
+            context.start_pool_id = spec_.start_pool;
+            context.seed = site.seed;
+            context.chunk_x = site.chunk_x;
+            context.chunk_z = site.chunk_z;
+            context.start_y = start_height;
+            context.random_pre_draws = pre_draws;
+            context.project_start_to_heightmap = spec_.project_start_to_heightmap;
+            context.max_depth = max_depth_;
+            context.max_pieces = 2048;
+            context.max_horizontal = max_distance_;
+            context.max_vertical = 384;
+            context.world_min_y = -64;
+            context.world_max_y = 320;
+            context.expansion_hack = spec_.use_expansion_hack;
+            context.start_jigsaw_name = spec_.start_jigsaw_name;
+            context.world_surface_first_free = site.world_surface_first_free
+                ? site.world_surface_first_free
+                : std::function<int(std::int32_t, std::int32_t)>(
+                      [](std::int32_t, std::int32_t) { return 0; });
+
+            JigsawPlacementResult result = assemble_jigsaw_planned(context);
+            StructurePlan plan = plan_of(std::move(result.pieces));
+            plan.anchor_x = result.anchor_x;
+            plan.anchor_y = result.anchor_y;
+            plan.anchor_z = result.anchor_z;
+            plan.has_anchor = result.has_anchor;
+            return plan;
         }
 
     private:
