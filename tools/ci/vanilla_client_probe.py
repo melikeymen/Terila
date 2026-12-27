@@ -18,6 +18,7 @@ import concurrent.futures
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -234,7 +235,8 @@ def launch_client(info: dict, host: str, port: int, work: Path,
     ]
     log("launching vanilla client")
     out = open(work / "client-stdout.log", "wb")
-    return subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
+    kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    return subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, **kwargs)
 
 
 def tail(path: Path, limit: int = 1 << 20) -> str:
@@ -255,10 +257,9 @@ def collect_crash(game_dir: Path, work: Path) -> str | None:
     latest = game_dir / "logs" / "latest.log"
     if crashes:
         shutil.copy(crashes[0], work / "crash-report.txt")
-        return f"crash report: {crashes[0].name}"
     if latest.exists():
         shutil.copy(latest, work / "client-latest.log")
-    return None
+    return f"crash report: {crashes[0].name}" if crashes else None
 
 
 def main() -> int:
@@ -299,16 +300,33 @@ def main() -> int:
             if lines:
                 result = f"server reported: {lines[-1].strip()}"
                 break
+            client_tail = tail(work / "client-stdout.log")
+            if ("Failed to create backend Vulkan" in client_tail
+                    and "Failed to create backend OpenGL" in client_tail):
+                result = "client has no usable GPU backend (see client-stdout.log)"
+                break
             time.sleep(2)
         else:
             result = f"timeout after {args.timeout}s"
     finally:
         if proc.poll() is None:
-            proc.terminate()
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
             try:
                 proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
 
     report["seconds"] = round(time.time() - start, 1)
     crash = collect_crash(info["game_dir"], work)
