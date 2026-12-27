@@ -1,7 +1,11 @@
 #include <gtest/gtest.h>
 
 #include "commands/registry.hpp"
+#include "protocol/advancements.hpp"
 #include "protocol/command_tree.hpp"
+#include "protocol/string.hpp"
+#include "protocol/suggestions.hpp"
+#include "protocol/varint.hpp"
 #include "version/features.hpp"
 
 #include <cstdint>
@@ -446,4 +450,88 @@ TEST(CommandTreeTest, AProviderRidesAlongWithTheNode) {
     const std::vector<std::uint8_t> needle(provider.begin(), provider.end());
     EXPECT_TRUE(std::search(with.begin(), with.end(), needle.begin(), needle.end()) != with.end());
 #endif
+}
+
+TEST(CommandSuggestionsTest, ReadsTheRequestAndLine) {
+    std::vector<std::uint8_t> payload{ 0x2A };
+    protocol::write_string(payload, "/give @p");
+
+    const auto request = protocol::read_command_suggestion(payload);
+    ASSERT_TRUE(request.has_value());
+    EXPECT_EQ(request->request, 42);
+    EXPECT_EQ(request->command, "/give @p");
+}
+
+TEST(CommandSuggestionsTest, RejectsEmptyOrIncomplete) {
+    EXPECT_FALSE(protocol::read_command_suggestion({}).has_value());
+    EXPECT_FALSE(protocol::read_command_suggestion({ 0x01 }).has_value());
+    EXPECT_FALSE(protocol::read_command_suggestion({ 0x01, 0x05, 'a' }).has_value());
+}
+
+TEST(CommandSuggestionsTest, WritesTheRequestSpanAndWords) {
+    protocol::packet_ids().play_command_suggestions = 0x0F;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(protocol::write_command_suggestions(out, 42, 1, 4, { "give", "gamemode" }));
+
+    const auto packet = protocol::read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->id, 0x0F);
+
+    std::vector<std::uint8_t> expected = { 42, 1, 4, 2 };
+    protocol::write_string(expected, "give");
+    expected.push_back(0);
+    protocol::write_string(expected, "gamemode");
+    expected.push_back(0);
+    EXPECT_EQ(packet->payload, expected);
+}
+
+TEST(AdvancementWireTest, SeenAdvancementsReadsActionAndTab) {
+    std::vector<std::uint8_t> open{ 0x00 };
+    protocol::write_string(open, "minecraft:story/root");
+
+    const auto seen = protocol::read_seen_advancements(open);
+    ASSERT_TRUE(seen.has_value());
+    EXPECT_EQ(seen->action, 0);
+    EXPECT_EQ(seen->tab, "minecraft:story/root");
+
+    const auto closed = protocol::read_seen_advancements({ 0x01 });
+    ASSERT_TRUE(closed.has_value());
+    EXPECT_EQ(closed->action, 1);
+    EXPECT_TRUE(closed->tab.empty());
+
+    EXPECT_FALSE(protocol::read_seen_advancements({}).has_value());
+    EXPECT_FALSE(protocol::read_seen_advancements({ 0x00 }).has_value());
+    EXPECT_FALSE(protocol::read_seen_advancements({ 0x00, 0x05, 'a' }).has_value());
+}
+
+TEST(AdvancementWireTest, UpdateCarriesFlagsCountsAndProgress) {
+    protocol::packet_ids().play_update_advancements = 0x72;
+
+    protocol::AdvancementWire advancement;
+    advancement.id = "minecraft:story/root";
+    advancement.requirements = { { "a" } };
+    advancement.telemetry = true;
+    advancement.x = 1.0f;
+    advancement.y = 2.0f;
+
+    protocol::AdvancementProgressWire progress;
+    progress.id = "minecraft:story/root";
+    progress.criteria = { { "a", 1234 } };
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(protocol::write_update_advancements(out, true, { advancement }, { "old" },
+        { progress }, true));
+
+    const auto packet = protocol::read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->id, 0x72);
+    ASSERT_GE(packet->payload.size(), 3u);
+    EXPECT_EQ(packet->payload[0], 1) << "reset";
+    EXPECT_EQ(packet->payload[1], 1) << "one added advancement";
+    const auto id = protocol::read_string(packet->payload.data() + 2,
+        packet->payload.size() - 2);
+    ASSERT_TRUE(id.has_value());
+    EXPECT_EQ(id->value, "minecraft:story/root");
+    EXPECT_EQ(packet->payload.back(), 1) << "show advancements";
 }

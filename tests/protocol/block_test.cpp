@@ -76,3 +76,65 @@ TEST(BlockWorldTest, ApplyGrowsThePaletteAndTracksBlockCount) {
     EXPECT_EQ(chunk.sections[0].block_count, 1);
     EXPECT_EQ(chunk.sections[0].block_bits, 4);
 }
+
+TEST(BlockPosTest, PacksEachAxisIntoItsField) {
+    EXPECT_EQ(terila::protocol::pack_block_pos(0, 0, 0), 0);
+    EXPECT_EQ(terila::protocol::pack_block_pos(0, 1, 0), 1);
+    EXPECT_EQ(terila::protocol::pack_block_pos(0, 0, 1), 1LL << 12);
+    EXPECT_EQ(terila::protocol::pack_block_pos(1, 0, 0), 1LL << 38);
+
+    // The y field keeps its sign in the low twelve bits.
+    const auto negative_y = static_cast<std::uint64_t>(terila::protocol::pack_block_pos(0, -1, 0));
+    EXPECT_EQ(negative_y & 0xFFF, 0xFFF);
+}
+
+TEST(BlockPosTest, UnpackShortDataReturnsZero) {
+    const std::uint8_t data[] = { 0x01, 0x02, 0x03 };
+    const auto pos = terila::protocol::unpack_block_pos(data, sizeof(data));
+    EXPECT_EQ(pos.x, 0);
+    EXPECT_EQ(pos.y, 0);
+    EXPECT_EQ(pos.z, 0);
+    EXPECT_EQ(terila::protocol::unpack_block_pos(nullptr, 0).x, 0);
+}
+
+TEST(BlockUpdateTest, BlockChangedAckCarriesTheSequence) {
+    terila::protocol::packet_ids().play_block_changed_ack = 0x09;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_block_changed_ack(out, 300));
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x03, 0x09, 0xAC, 0x02 }));
+}
+
+TEST(BlockUpdateTest, BlockUpdateStateUsesAVarint) {
+    terila::protocol::packet_ids().play_block_update = 0x08;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_block_update(out, 0, 0, 0, 300));
+    ASSERT_EQ(out.size(), 12u);
+    EXPECT_EQ(out[0], 0x0B);
+    EXPECT_EQ(out[1], 0x08);
+    EXPECT_EQ(out[10], 0xAC);
+    EXPECT_EQ(out[11], 0x02);
+}
+
+TEST(BlockUpdateTest, SectionBlocksUpdateWritesPositionsThenStates) {
+    terila::protocol::packet_ids().play_section_blocks_update = 0x4F;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_section_blocks_update(out, -1, 2, 3,
+        { { 0x0102, 5 }, { 0x0304, 300 } }));
+
+    std::vector<std::uint8_t> expected_payload;
+    const std::int64_t section_pos =
+        (static_cast<std::int64_t>(-1 & 0x3FFFFF) << 42) |
+        (static_cast<std::int64_t>(3 & 0x3FFFFF) << 20) |
+        static_cast<std::int64_t>(2 & 0xFFFFF);
+    terila::protocol::write_int64(expected_payload, section_pos);
+    expected_payload.push_back(2);
+    expected_payload.insert(expected_payload.end(), { 0x01, 0x02, 0x03, 0x04 });
+    expected_payload.insert(expected_payload.end(), { 0x05, 0xAC, 0x02 });
+
+    std::vector<std::uint8_t> expected;
+    ASSERT_TRUE(terila::protocol::write_packet(expected, 0x4F, expected_payload));
+    EXPECT_EQ(out, expected);
+}

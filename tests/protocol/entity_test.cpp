@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -172,4 +174,105 @@ TEST(EntityTest, HurtAnimationCarriesFloatYaw) {
     };
 
     EXPECT_EQ(out, expected);
+}
+
+TEST(EntityTest, AngleToByteCoversTheCircleAndRejectsNonFinite) {
+    EXPECT_EQ(terila::protocol::angle_to_byte(0.0f), 0x00);
+    EXPECT_EQ(terila::protocol::angle_to_byte(45.0f), 0x20);
+    EXPECT_EQ(terila::protocol::angle_to_byte(90.0f), 0x40);
+    EXPECT_EQ(terila::protocol::angle_to_byte(180.0f), 0x80);
+    EXPECT_EQ(terila::protocol::angle_to_byte(-90.0f), 0xC0);
+    EXPECT_EQ(terila::protocol::angle_to_byte(std::nanf("")), 0x00);
+    EXPECT_EQ(terila::protocol::angle_to_byte(std::numeric_limits<float>::infinity()), 0x00);
+}
+
+TEST(EntityTest, RemoveEntitiesListsTheIds) {
+    terila::protocol::packet_ids().play_remove_entities = 0x44;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_remove_entities(out, { 5, 300 }));
+
+    const std::vector<std::uint8_t> expected = {
+        0x05, 0x44,         // length, packet id
+        0x02,               // two entities
+        0x05, 0xAC, 0x02    // 5, 300
+    };
+    EXPECT_EQ(out, expected);
+
+    out.clear();
+    ASSERT_TRUE(terila::protocol::write_remove_entity(out, 7));
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x03, 0x44, 0x01, 0x07 }));
+}
+
+TEST(EntityTest, RotateHeadWritesTheAngleByte) {
+    terila::protocol::packet_ids().play_rotate_head = 0x46;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_rotate_head(out, 7, 90.0f));
+
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x03, 0x46, 0x07, 0x40 }));
+}
+
+TEST(EntityTest, MoveEntityRotWritesIdGroundAndAngles) {
+    terila::protocol::packet_ids().play_move_entity_rot = 0x3A;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_move_entity_rot(out, 7, 90.0f, -90.0f, false));
+
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x05, 0x3A, 0x07, 0x00, 0x40, 0xC0 }));
+}
+
+TEST(EntityTest, PlayerEntityDataNormalisesTheMainHand) {
+    terila::protocol::packet_ids().play_set_entity_data = 101;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_player_entity_data(out, 7, 0x40, 5));
+
+    const std::vector<std::uint8_t> expected = {
+        9, 101, 7,
+        15, 42, 1,          // any nonzero main hand is right
+        16, 0, 0x40,
+        0xFF
+    };
+    EXPECT_EQ(out, expected);
+
+    out.clear();
+    ASSERT_TRUE(terila::protocol::write_player_entity_data(out, 7, 0, 0));
+    EXPECT_EQ(out[5], 0) << "main hand left";
+}
+
+TEST(EntityTest, MoveVehicleCarriesPositionAndAngles) {
+    terila::protocol::packet_ids().play_move_vehicle_clientbound = 0x52;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_move_vehicle(out, 1.0, 2.0, 3.0, 90.0f, 45.0f));
+
+    const auto packet = terila::protocol::read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->id, 0x52);
+    ASSERT_EQ(packet->payload.size(), 32u);
+    const auto x = terila::protocol::read_double(packet->payload.data(), packet->payload.size(), 0);
+    const auto y = terila::protocol::read_double(packet->payload.data(), packet->payload.size(), 8);
+    const auto z = terila::protocol::read_double(packet->payload.data(), packet->payload.size(), 16);
+    const auto yaw = terila::protocol::read_float(packet->payload.data(), packet->payload.size(), 24);
+    const auto pitch = terila::protocol::read_float(packet->payload.data(), packet->payload.size(), 28);
+    ASSERT_TRUE(x && y && z && yaw && pitch);
+    EXPECT_DOUBLE_EQ(*x, 1.0);
+    EXPECT_DOUBLE_EQ(*y, 2.0);
+    EXPECT_DOUBLE_EQ(*z, 3.0);
+    EXPECT_FLOAT_EQ(*yaw, 90.0f);
+    EXPECT_FLOAT_EQ(*pitch, 45.0f);
+}
+
+TEST(EntityTest, SetPassengersListsTheRiders) {
+    terila::protocol::packet_ids().play_set_passengers = 0x5A;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_set_passengers(out, 7, { 11, 12 }));
+
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x05, 0x5A, 0x07, 0x02, 0x0B, 0x0C }));
+
+    out.clear();
+    ASSERT_TRUE(terila::protocol::write_set_passengers(out, 7, {}));
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x03, 0x5A, 0x07, 0x00 }));
 }

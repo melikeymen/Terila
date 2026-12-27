@@ -18,7 +18,7 @@ namespace terila::world::worldgen {
     // states at 16x16x16. 26.3 keeps one biome per four-block cell: the container is
     // 4x4x4, indirect palettes stop at three bits, and anything wider reads back through
     // the global registry.
-    inline constexpr bool kPerBlockBiomes = TERILA_MC_AT_LEAST(26, 4);
+    inline constexpr bool kPerBlockBiomes = TERILA_MC_AT_LEAST(26, 4, 0);
     inline constexpr int kBiomeAxis = kPerBlockBiomes ? 16 : 4;
     inline constexpr int kBiomeCells = kBiomeAxis * kBiomeAxis * kBiomeAxis;
 

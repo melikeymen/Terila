@@ -83,7 +83,7 @@ namespace {
     std::vector<std::uint8_t> hat_payload(const std::array<std::uint8_t, 16>& uuid,
         bool show_hat) {
         std::vector<std::uint8_t> out;
-        terila::protocol::write_varint(out, 0x80);
+        out.push_back(0x80);
         terila::protocol::write_varint(out, 1);
         out.insert(out.end(), uuid.begin(), uuid.end());
         out.push_back(show_hat ? 1 : 0);
@@ -94,13 +94,10 @@ namespace {
     std::optional<std::vector<bool>> hats_in_add_payload(
         const std::vector<std::uint8_t>& payload) {
         std::vector<bool> hats;
-        std::size_t offset = 0;
-        const auto actions =
-            terila::protocol::read_varint(payload.data(), payload.size());
-        if (!actions || actions->value != 0x9D) {
+        if (payload.empty() || payload[0] != 0x9D) {
             return std::nullopt;
         }
-        offset += actions->consumed;
+        std::size_t offset = 1;
         const auto count = terila::protocol::read_varint(payload.data() + offset,
             payload.size() - offset);
         if (!count || count->value < 0) {

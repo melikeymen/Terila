@@ -166,8 +166,8 @@ namespace terila::world::decode {
             }
             // Mirrors the encoder: 26.3 packs one biome per four-block cell.
             if (!detail::decode_palette_container(data_start, data_size, sub_pos,
-                TERILA_MC_AT_LEAST(26, 4) ? 4096 : 64,
-                TERILA_MC_AT_LEAST(26, 4) ? 9 : 4,
+                TERILA_MC_AT_LEAST(26, 4, 0) ? 4096 : 64,
+                TERILA_MC_AT_LEAST(26, 4, 0) ? 9 : 4,
                 sec.biome_bits, sec.biome_palette, sec.biome_states)) {
                 if (report) {
                     LOG_WARN(Chunk, "decode: biome palette failed at section {}", s);

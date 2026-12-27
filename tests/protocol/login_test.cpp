@@ -250,3 +250,126 @@ TEST(LoginTest, ServerBrandCarriesItsIdentifierAndName) {
     EXPECT_EQ(brand->value, "terila");
     EXPECT_EQ(identifier->consumed + brand->consumed, packet->payload.size());
 }
+
+TEST(LoginTest, UsernamesHaveTheGamesLengthAndAlphabet) {
+    EXPECT_TRUE(is_valid_username("abc"));
+    EXPECT_TRUE(is_valid_username("abcdefghijklmnop"));
+    EXPECT_TRUE(is_valid_username("Steve_123"));
+    EXPECT_FALSE(is_valid_username("ab"));
+    EXPECT_FALSE(is_valid_username("abcdefghijklmnopq"));
+    EXPECT_FALSE(is_valid_username("Bad-Name"));
+    EXPECT_FALSE(is_valid_username("has space"));
+    EXPECT_FALSE(is_valid_username("\xC5\x9F"));
+    EXPECT_FALSE(is_valid_username(""));
+}
+
+TEST(LoginTest, ReadLoginStartFlagsWrongIdAndBadName)
+{
+    std::vector<std::uint8_t> payload;
+    write_string(payload, "Steve");
+    std::vector<std::uint8_t> out;
+    write_packet(out, 0x01, payload);
+
+    bool rejected = false;
+    auto result = read_login_start(out.data(), out.size(), &rejected);
+    EXPECT_FALSE(result.has_value());
+    EXPECT_TRUE(rejected);
+
+    auto bad_name = make_login_start_packet("Bad-Name");
+    rejected = false;
+    result = read_login_start(bad_name.data(), bad_name.size(), &rejected);
+    EXPECT_FALSE(result.has_value());
+    EXPECT_TRUE(rejected);
+
+    auto malformed = [] {
+        std::vector<std::uint8_t> body;
+        body.push_back(0x05);
+        body.push_back('a');
+        std::vector<std::uint8_t> frame;
+        write_packet(frame, 0x00, body);
+        return frame;
+    }();
+    rejected = false;
+    result = read_login_start(malformed.data(), malformed.size(), &rejected);
+    EXPECT_FALSE(result.has_value());
+    EXPECT_TRUE(rejected);
+}
+
+TEST(LoginTest, ReadLoginStartIgnoresAPartialProfileUuid)
+{
+    std::vector<std::uint8_t> payload;
+    write_string(payload, "Steve");
+    payload.insert(payload.end(), 8, 0xAB);
+    std::vector<std::uint8_t> out;
+    write_packet(out, 0x00, payload);
+
+    const auto result = read_login_start(out.data(), out.size());
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->username, "Steve");
+    EXPECT_FALSE(result->has_uuid);
+}
+
+TEST(LoginTest, WriteLoginSuccessLaysOutTheProfile)
+{
+    std::array<std::uint8_t, 16> uuid{};
+    uuid[0] = 0x11;
+    uuid[15] = 0x22;
+    std::array<std::uint8_t, 16> session_id{};
+    session_id[0] = 0xAA;
+    session_id[15] = 0xBB;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(write_login_success(out, "Alex", uuid, session_id));
+    const auto packet = read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet.has_value());
+    ASSERT_GE(packet->payload.size(), 16u + 5u + 1u + 16u);
+
+    EXPECT_EQ(packet->payload[0], 0x11);
+    EXPECT_EQ(packet->payload[15], 0x22);
+    const auto name = read_string(packet->payload.data() + 16, packet->payload.size() - 16);
+    ASSERT_TRUE(name.has_value());
+    EXPECT_EQ(name->value, "Alex");
+    const std::size_t after_name = 16 + name->consumed;
+    ASSERT_LT(after_name, packet->payload.size());
+    EXPECT_EQ(packet->payload[after_name], 0x00) << "no profile properties";
+    EXPECT_EQ(packet->payload[after_name + 1], 0xAA);
+    EXPECT_EQ(packet->payload[after_name + 16], 0xBB);
+}
+
+TEST(LoginTest, WriteLoginSuccessRejectsBadCharacters)
+{
+    std::array<std::uint8_t, 16> uuid{};
+    std::array<std::uint8_t, 16> session_id{};
+    std::vector<std::uint8_t> out;
+    EXPECT_FALSE(write_login_success(out, "ab-cd", uuid, session_id));
+    EXPECT_TRUE(out.empty());
+    EXPECT_FALSE(write_login_success(out, "ab", uuid, session_id));
+}
+
+TEST(LoginTest, LoginDisconnectEscapesControlCharacters)
+{
+    packet_ids().login_disconnect = 0x00;
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(write_login_disconnect(out, "a\\b\nc\td"));
+
+    const auto packet = read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet.has_value());
+    const auto json = read_string(packet->payload.data(), packet->payload.size());
+    ASSERT_TRUE(json.has_value());
+    EXPECT_EQ(json->value, "{\"text\":\"a\\\\b\\nc\\td\"}");
+
+    out.clear();
+    ASSERT_TRUE(write_login_disconnect(out, std::string("x\x01y", 3)));
+    const auto packet2 = read_packet(out.data(), out.size());
+    ASSERT_TRUE(packet2.has_value());
+    const auto json2 = read_string(packet2->payload.data(), packet2->payload.size());
+    ASSERT_TRUE(json2.has_value());
+    EXPECT_EQ(json2->value, "{\"text\":\"x\\u0001y\"}");
+}
+
+TEST(LoginTest, ServerBrandRejectsAnOversizedName)
+{
+    std::vector<std::uint8_t> out;
+    EXPECT_FALSE(write_server_brand(out, std::string(32768, 'a')));
+    EXPECT_TRUE(out.empty());
+}

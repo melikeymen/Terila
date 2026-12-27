@@ -27,13 +27,17 @@ namespace {
 }
 
 TEST(Version, code_orders_like_a_version) {
-    EXPECT_LT(TERILA_MC_CODE(26, 3), TERILA_MC_CODE(26, 10));
-    EXPECT_LT(TERILA_MC_CODE(26, 10), TERILA_MC_CODE(27, 0));
-    EXPECT_EQ(TERILA_MC_CODE(26, 3), 2603);
+    EXPECT_LT(TERILA_MC_CODE(26, 3, 0), TERILA_MC_CODE(26, 10, 0));
+    EXPECT_LT(TERILA_MC_CODE(26, 10, 0), TERILA_MC_CODE(27, 0, 0));
+    EXPECT_EQ(TERILA_MC_CODE(26, 3, 0), 260300);
+    EXPECT_EQ(TERILA_MC_CODE(26, 4, 0), 260400);
+    EXPECT_LT(TERILA_MC_CODE(26, 4, 0), TERILA_MC_CODE(26, 4, 1));
+    EXPECT_LT(TERILA_MC_CODE(26, 4, 1), TERILA_MC_CODE(26, 4, 2));
+    EXPECT_LT(TERILA_MC_CODE(26, 4, 1), TERILA_MC_CODE(26, 5, 0));
 }
 
 TEST(Version, floor_is_26_3) {
-    EXPECT_EQ(TERILA_MC_FLOOR, TERILA_MC_CODE(26, 3));
+    EXPECT_EQ(TERILA_MC_FLOOR, TERILA_MC_CODE(26, 3, 0));
     EXPECT_GE(TERILA_MC_TARGET, TERILA_MC_FLOOR);
 }
 
@@ -46,6 +50,22 @@ TEST(Version, table_starts_at_the_floor_and_is_sorted) {
         EXPECT_LT(terila::version::table[i - 1].code, terila::version::table[i].code)
             << "row " << i << " is not newer than the one before it";
     }
+}
+
+TEST(Version, table_has_the_26_4_1_patch_row) {
+    bool found = false;
+    for (std::size_t i = 0; i < terila::version::row_count; ++i) {
+        const auto& row = terila::version::table[i];
+        if (row.code != TERILA_MC_CODE(26, 4, 1)) {
+            continue;
+        }
+        found = true;
+        EXPECT_EQ(row.name, "26.4.1");
+        EXPECT_EQ(row.number, 779);
+        EXPECT_EQ(row.data_version, 5141);
+        EXPECT_EQ(row.known_packs, "26.4.1");
+    }
+    EXPECT_TRUE(found);
 }
 
 TEST(Version, target_row_describes_the_compiled_protocol) {
@@ -71,5 +91,5 @@ TEST(Version, the_floor_keeps_its_features) {
 // 26.4 names the connection options in the login finished packet; the flag is set for it and
 // stays set for every later release.
 TEST(Version, connection_options_follow_the_target) {
-    EXPECT_EQ(has_connection_options, TERILA_MC_AT_LEAST(26, 4));
+    EXPECT_EQ(has_connection_options, TERILA_MC_AT_LEAST(26, 4, 0));
 }

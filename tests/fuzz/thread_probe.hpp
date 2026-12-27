@@ -23,6 +23,7 @@
 #include "world/worldgen/dimension.hpp"
 #include "world/trf/persist_writer.hpp"
 #include "world/trf/trf_store.hpp"
+#include "version/mc_version.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -65,9 +66,11 @@ namespace terila::test {
         inline bool mount_input() {
             static const bool available = [] {
                 std::error_code ec;
-                for (const char* prefix : { "input/26.3/", "input/26.4/", "input/",
-                         "../input/26.3/", "../../input/26.3/", "../../../input/26.3/",
-                         "../../../../input/26.3/" }) {
+                const std::string release = "input/" + std::string(terila::version::name()) + "/";
+                for (const std::string& prefix : { release, std::string("input/26.3/"),
+                         std::string("input/26.4/"), std::string("input/"),
+                         std::string("../input/26.3/"), std::string("../../input/26.3/"),
+                         std::string("../../../input/26.3/"), std::string("../../../../input/26.3/") }) {
                     const fs::path root(prefix);
                     if (fs::is_regular_file(root / "blocks" / "state_ids.json", ec) && !ec) {
                         terila::data::input::mount(root.string());

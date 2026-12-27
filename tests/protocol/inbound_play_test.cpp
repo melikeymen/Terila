@@ -160,3 +160,61 @@ TEST(ReadPlayerCommand, RejectsAPacketWithoutAnAction) {
 
     EXPECT_FALSE(terila::protocol::read_player_command(payload).has_value());
 }
+
+TEST(ReadCreativeSlot, RejectsACountWithoutAnItem) {
+    std::vector<std::uint8_t> payload;
+    put_short(payload, 36);
+    put_varint(payload, 1);
+
+    EXPECT_FALSE(terila::protocol::read_creative_slot(payload.data(), payload.size()).has_value());
+}
+
+TEST(ReadCreativeSlot, NegativeCountStillReadsAsEmpty) {
+    std::vector<std::uint8_t> payload;
+    put_short(payload, 10);
+    put_varint(payload, static_cast<std::uint32_t>(-1));
+
+    const auto update = terila::protocol::read_creative_slot(payload.data(), payload.size());
+    ASSERT_TRUE(update.has_value());
+    EXPECT_EQ(update->slot, 10);
+    EXPECT_EQ(update->count, 0);
+}
+
+TEST(ReadUseItemOn, ReadsTheCursorPosition) {
+    std::vector<std::uint8_t> payload;
+    put_varint(payload, 1);
+    put_int64(payload, terila::protocol::pack_block_pos(1, 64, -1));
+    put_varint(payload, 3);
+    put_float_be(payload, 0.25f);
+    put_float_be(payload, 0.5f);
+    put_float_be(payload, 0.75f);
+    payload.push_back(0x00);
+    put_varint(payload, 9);
+
+    const auto use = terila::protocol::read_use_item_on(payload.data(), payload.size());
+    ASSERT_TRUE(use.has_value());
+    EXPECT_EQ(use->pos.x, 1);
+    EXPECT_EQ(use->pos.y, 64);
+    EXPECT_EQ(use->pos.z, -1);
+    EXPECT_EQ(use->face, 3);
+    EXPECT_FLOAT_EQ(use->cursor_x, 0.25f);
+    EXPECT_FLOAT_EQ(use->cursor_y, 0.5f);
+    EXPECT_FLOAT_EQ(use->cursor_z, 0.75f);
+    EXPECT_EQ(use->sequence, 9);
+}
+
+TEST(ReadUseItemOn, RejectsATruncatedPacket) {
+    std::vector<std::uint8_t> payload;
+    put_varint(payload, 0);
+    put_int64(payload, terila::protocol::pack_block_pos(1, 2, 3));
+
+    EXPECT_FALSE(terila::protocol::read_use_item_on(payload.data(), payload.size()).has_value());
+    EXPECT_FALSE(terila::protocol::read_use_item_on(nullptr, 0).has_value());
+}
+
+TEST(ReadUseItem, RejectsAPacketWithoutASequence) {
+    std::vector<std::uint8_t> payload;
+    put_varint(payload, 0);
+
+    EXPECT_FALSE(terila::protocol::read_use_item(payload.data(), payload.size()).has_value());
+}

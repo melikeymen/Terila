@@ -44,6 +44,8 @@ jobs:
             extractor_ref: "1.0.0-beta.1+26.3"
           - version: "26.4"
             extractor_ref: "1.1.0-rc"
+          - version: "26.4.1"
+            extractor_ref: "1.2.0-rc"
 
     env:
       MINECRAFT_VERSION: ${{ matrix.version }}
