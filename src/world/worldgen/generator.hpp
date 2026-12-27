@@ -214,25 +214,28 @@ namespace terila::world::worldgen {
             if (!settings_.load_carvers()) {
                 LOG_WARN(Chunk, "terrain: the carvers of this build cannot be read");
             }
+            const auto structure_biome = [this](std::string_view name) -> int {
+                // The data names the full registry, not the smaller table this build folds the
+                // climate into: a cave, a grove or a deep dark biome has no entry there, and
+                // a structure whose biomes do not resolve would sit everywhere. The caller's
+                // registry answers those names.
+                if (biome_registry_) {
+                    if (const auto id = biome_registry_(name)) {
+                        return *id;
+                    }
+                }
+                const int index = biome_index_for(name);
+                return index < 0 ? -1 : biomes_[static_cast<std::size_t>(index)].id;
+            };
             if (kind_ == DimensionKind::Overworld) {
                 ores_.init(static_cast<std::uint64_t>(seed_), min_y_, world_top_ - 1, blocks_,
                     block, state);
-                structures_.init(static_cast<std::uint64_t>(seed_), block,
-                    [this](std::string_view name) -> int {
-                        // The data names the full registry, not the smaller table this build
-                        // folds the climate into: a cave, a grove or a deep dark biome has no
-                        // entry there, and a structure whose biomes do not resolve would sit
-                        // everywhere. The caller's registry answers those names.
-                        if (biome_registry_) {
-                            if (const auto id = biome_registry_(name)) {
-                                return *id;
-                            }
-                        }
-                        const int index = biome_index_for(name);
-                        return index < 0 ? -1
-                            : biomes_[static_cast<std::size_t>(index)].id;
-                    },
-                    built_structures(), state, rotate);
+                structures_.init(static_cast<std::uint64_t>(seed_), block, structure_biome,
+                    built_structures(), state, rotate, true, DimensionKind::Overworld);
+            }
+            else if (kind_ == DimensionKind::Nether) {
+                structures_.init(static_cast<std::uint64_t>(seed_), block, structure_biome, {},
+                    state, rotate, true, DimensionKind::Nether);
             }
             ready_ = true;
             return ready_;
@@ -500,7 +503,11 @@ namespace terila::world::worldgen {
             if (!structures_.empty()) {
                 collected = structures_.collect(cx, cz, sea_level_ + 1,
                     [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); },
-                    biome_lookup);
+                    biome_lookup,
+                    [this](std::int32_t x, int y, std::int32_t z) {
+                        return state_at(x, y, z);
+                    },
+                    min_y_, world_top_);
                 cache.clear();
                 GridCache& grids = thread_grids();
                 for (auto& slot : grids.slots) {

@@ -466,3 +466,32 @@ design and the gap analysis; this file is the "what exists" side.
   (5, 7) reach down through air and fluid to the ground.
 - Witch and cat spawns and loot tables stay out, as the other structure pieces in this
   checkout do not place entities or block entities.
+
+## 20. Nether fossils and buried treasure (26.3)
+
+- Structure runners now take the dimension they build for. The overworld keeps its portals,
+  wrecks, jigsaw structures and surface template types; the nether gets its own member list
+  with the bastion jigsaw, nether fossils and the nether structures whose biomes resolve,
+  and the end keeps no structures until its types are ported. The dimension filter shares the
+  same data-driven catalog: structure specs and template specs are chosen by their 26.3 type.
+- The structure query carries the terrain state of a block, the world minimum y and the world
+  top y. The generator hands it a callback over its own base terrain state, so a structure
+  can scan a column while planning without generating the chunk first.
+- A nether fossil site draws a column inside its chunk and a height from its height provider
+  on the same random stream. The provider reads absolute, above-bottom, below-top and
+  sea-level anchors: `below_top` resolves to `world_top - 1 - offset`, `above_bottom` to
+  `world_min - offset` from the bottom, and the uniform range draws an inclusive whole number.
+  The scan walks down from that height while the cell is above the dimension's sea level and
+  stops at the first air cell whose block below is sturdy (soul sand included); a fossil that
+  reaches the sea level is left out. The piece then draws its turn, picks one of the fourteen
+  `nether_fossils/fossil_*` templates and places it ignoring air and structure markers. Its
+  terrain adaptation is the data's `beard_thin`. The dried ghast decoration of the game is not
+  placed, like the other entity and block entity decorations.
+- Buried treasure starts at the chunk offset (9, 90, 9) and walks down from the first free
+  block over the ocean floor while the block under the current cell is sandstone, stone,
+  andesite, granite or diorite. At the first such cell it softens every loose (air, water,
+  lava) neighbour: a neighbour whose own block below is loose and is not the upper neighbour
+  takes the hard block below the chest, every other loose neighbour takes the cell's own
+  block or sand, and the chest goes into the scanned cell. The chest faces the opposite of
+  the single solid horizontal neighbour, or falls back to the game's default facing when
+  several sides are solid. Chest loot is not written.

@@ -264,6 +264,11 @@ namespace terila::world::worldgen {
         std::function<int(std::int32_t, std::int32_t)> world_surface_first_free;
         std::function<int(std::int32_t, std::int32_t)> ocean_floor_first_free;
         std::function<int(std::int32_t, std::int32_t)> terrain_top;
+        // The terrain state of one block, before structures and features, for the types that
+        // scan a column of the world while planning.
+        std::function<std::int32_t(std::int32_t, int, std::int32_t)> state_at;
+        std::int32_t world_min_y = -64;
+        std::int32_t world_top_y = 320;
         std::function<bool(std::int32_t, int, std::int32_t)> world_opaque_at;
         std::function<bool(std::int32_t, int, std::int32_t)> floor_opaque_at;
     };
