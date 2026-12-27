@@ -2,6 +2,7 @@
 
 #include "item/components.hpp"
 #include "protocol/block.hpp"
+#include "protocol/client_info.hpp"
 #include "protocol/entity.hpp"
 #include "protocol/packet.hpp"
 #include "protocol/packet_ids.hpp"
@@ -149,7 +150,8 @@ namespace terila::network {
         void join(std::int32_t entity_id, const std::array<std::uint8_t, 16>& uuid,
             std::string name, int gamemode,
             const std::vector<protocol::ProfileProperty>& properties,
-            const Position& position, Sender sender)
+            const Position& position, Sender sender,
+            std::uint8_t model_customisation = 0, std::int32_t main_hand = 1)
         {
             if (players_.find(entity_id) != players_.end()) {
                 return;
@@ -162,6 +164,8 @@ namespace terila::network {
             member.properties = properties;
             member.position = position;
             member.send = std::move(sender);
+            member.model_customisation = model_customisation;
+            member.main_hand = main_hand;
             players_.emplace(entity_id, std::move(member));
             ids_dirty_ = true;
 
@@ -171,7 +175,8 @@ namespace terila::network {
             for_newcomer.reserve(players_.size());
             for (const auto& [id, other] : players_) {
                 for_newcomer.push_back(protocol::PlayerListEntry{
-                    other.uuid, other.name, other.gamemode, 0, true, other.properties });
+                    other.uuid, other.name, other.gamemode, 0, true, other.properties,
+                    shows_hat(other.model_customisation) });
             }
 
             std::vector<std::uint8_t> packet;
@@ -186,7 +191,8 @@ namespace terila::network {
             for (const auto other_id : others) {
                 std::vector<std::uint8_t> info;
                 const std::vector<protocol::PlayerListEntry> entry{
-                    protocol::PlayerListEntry{ uuid, name, gamemode, 0, true, properties } };
+                    protocol::PlayerListEntry{ uuid, name, gamemode, 0, true, properties,
+                        shows_hat(model_customisation) } };
                 if (protocol::write_player_info_add(info, entry)) {
                     send_to(other_id, info);
                 }
@@ -300,6 +306,55 @@ namespace terila::network {
                 return false;
             }
             it->second.gamemode = mode;
+            return true;
+        }
+
+        // The client's skin customisation and main hand changed. Other clients show the cape
+        // and the outer skin layers from the customisation byte, so the new values go to
+        // every viewer as player entity data; a change of the hat part also goes out as the
+        // player list hat update the game broadcasts to everyone.
+        bool update_appearance(std::int32_t entity_id, std::uint8_t model_customisation,
+            std::int32_t main_hand)
+        {
+            const auto it = players_.find(entity_id);
+            if (it == players_.end()) {
+                return false;
+            }
+            if (it->second.model_customisation == model_customisation &&
+                it->second.main_hand == main_hand) {
+                return false;
+            }
+            const bool hat_changed =
+                shows_hat(it->second.model_customisation) != shows_hat(model_customisation);
+            const auto uuid = it->second.uuid;
+            it->second.model_customisation = model_customisation;
+            it->second.main_hand = main_hand;
+
+            thread_local std::vector<std::uint8_t> packet;
+            packet.clear();
+            if (protocol::write_player_entity_data(packet, entity_id, model_customisation,
+                    main_hand)) {
+                for (const auto other_id : member_ids(-1)) {
+                    if (other_id == entity_id) {
+                        send_to(other_id, packet);
+                        continue;
+                    }
+                    const auto viewer = known_.find(other_id);
+                    if (viewer != known_.end() &&
+                        viewer->second.find(entity_id) != viewer->second.end()) {
+                        send_to(other_id, packet);
+                    }
+                }
+            }
+
+            if (hat_changed) {
+                packet.clear();
+                if (protocol::write_player_info_hat(packet, uuid, shows_hat(model_customisation))) {
+                    for (const auto other_id : member_ids(-1)) {
+                        send_to(other_id, packet);
+                    }
+                }
+            }
             return true;
         }
 
@@ -851,6 +906,8 @@ namespace terila::network {
             std::string name;
             int gamemode = 0;
             std::vector<protocol::ProfileProperty> properties;
+            std::uint8_t model_customisation = 0;
+            std::int32_t main_hand = protocol::kMainHandRight;
             Position position;
             Sender send;
             Giver give;
@@ -909,6 +966,11 @@ namespace terila::network {
             if (it != players_.end() && it->second.send) {
                 it->second.send(packet);
             }
+        }
+
+        static bool shows_hat(std::uint8_t model_customisation)
+        {
+            return protocol::shows_model_part(model_customisation, protocol::kModelPartHatMask);
         }
 
         bool in_range(const Position& viewer, const Position& target) const
@@ -971,6 +1033,13 @@ namespace terila::network {
                 if (protocol::write_add_entity(packet, target_id, target->second.uuid, player_type_id_,
                         pos.x, pos.y, pos.z, pos.yaw, pos.pitch, pos.yaw)) {
                     viewer->second.send(packet);
+                    packet.clear();
+                    // The model parts and the main hand travel as entity data right after the
+                    // entity appears, as the game pairs them.
+                    if (protocol::write_player_entity_data(packet, target_id,
+                            target->second.model_customisation, target->second.main_hand)) {
+                        viewer->second.send(packet);
+                    }
                 }
                 seen.emplace(target_id, pos);
                 return;

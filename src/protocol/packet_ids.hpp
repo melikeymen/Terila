@@ -126,6 +126,8 @@ namespace terila::protocol {
         // Trading: the offer list on the way out, the picked offer on the way in.
         std::int32_t play_merchant_offers = -1;
         std::int32_t play_select_trade = -1;
+        // Client options sent again from play when the player changes a setting.
+        std::int32_t play_client_information_serverbound = -1;
     };
 
     // Filled once by load_packet_ids before any handler runs. The table is a plain global, so

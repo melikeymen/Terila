@@ -380,6 +380,7 @@ namespace terila::network {
         void handle_handshake(std::int32_t id, const std::vector<std::uint8_t>& payload);
         void handle_status(std::int32_t id, const std::vector<std::uint8_t>& payload);
         void handle_login(std::int32_t id, const std::vector<std::uint8_t>& payload);
+        void apply_client_information(const protocol::ClientInformation& information);
         void handle_configuration(std::int32_t id, const std::vector<std::uint8_t>& payload);
         void handle_play(std::int32_t id, const std::vector<std::uint8_t>& payload);
 
@@ -849,6 +850,9 @@ namespace terila::network {
         std::array<std::uint8_t, 16> uuid_{};
         // The signed skin properties of the account, sent with its player list entries.
         std::vector<protocol::ProfileProperty> profile_properties_;
+        // The client options, including the skin customisation mask that lets other clients
+        // show the cape and the outer skin layers.
+        protocol::ClientInformation client_information_;
         float yaw_ = 0.0f;
         float pitch_ = 0.0f;
         int gamemode_ = 1;

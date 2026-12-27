@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Client information is now read on entering configuration and again when the player changes
+  an option in play. The skin customisation mask (cape, jacket, left and right sleeves,
+  left and right pants and hat) and the main hand travel as player entity data for the owner
+  and every viewer who can see the player, and are paired with the entity as it appears.
+  The hat layer also rides in player list entries, and its toggle is broadcast as the player
+  list hat update to everyone, so capes and outer skin layers show on other players.
 - Igloos, ocean ruins and swamp huts now generate from the 26.3 structure data. Igloos
   stack the top, ladder pieces and hidden laboratory below the entrance surface; the
   laboratory roll, depth, pivots and per-piece entrance heights follow the game, and the

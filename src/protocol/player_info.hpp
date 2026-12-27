@@ -20,7 +20,8 @@ namespace terila::protocol {
     //   4 UPDATE_LATENCY, 5 UPDATE_DISPLAY_NAME, 6 UPDATE_LIST_ORDER, 7 UPDATE_HAT
     // Each entry then carries the selected actions in that same order, so the
     // reader walks the set, not the entry fields.
-    inline constexpr std::int32_t kPlayerInfoAddBits = 0x1D;   // 0,2,3,4
+    inline constexpr std::int32_t kPlayerInfoAddBits = 0x9D;   // 0,2,3,4,7
+    inline constexpr std::int32_t kPlayerInfoHatBits = 0x80;   // 7 (UPDATE_HAT)
 
     // One game profile property. The "textures" one carries the skin: its value is the
     // base64 texture blob and the signature is what makes the client trust it.
@@ -38,6 +39,7 @@ namespace terila::protocol {
         std::int32_t latency = 0;
         bool listed = true;
         std::vector<ProfileProperty> properties;
+        bool show_hat = false;
     };
 
     inline void write_player_info_entry(std::vector<std::uint8_t>& payload,
@@ -58,10 +60,11 @@ namespace terila::protocol {
             }
         }
 
-        // UPDATE_GAME_MODE, UPDATE_LISTED, UPDATE_LATENCY, in ordinal order.
+        // UPDATE_GAME_MODE, UPDATE_LISTED, UPDATE_LATENCY, UPDATE_HAT, in ordinal order.
         write_varint(payload, entry.gamemode);
         payload.push_back(entry.listed ? 1 : 0);
         write_varint(payload, entry.latency);
+        payload.push_back(entry.show_hat ? 1 : 0);
     }
 
     inline bool write_player_info_add(std::vector<std::uint8_t>& output,
@@ -80,6 +83,24 @@ namespace terila::protocol {
 
         if (!write_packet(output, packet_ids().play_player_info_update, payload)) {
             LOG_WARN(Protocol, "write_player_info_add: failed ({} entries)", entries.size());
+            return false;
+        }
+        return true;
+    }
+
+    // The hat layer of the player list icon. The game broadcasts this to every player when
+    // the player toggles the hat part in its skin customisation.
+    inline bool write_player_info_hat(std::vector<std::uint8_t>& output,
+        const std::array<std::uint8_t, 16>& uuid, bool show_hat)
+    {
+        std::vector<std::uint8_t> payload;
+        write_varint(payload, kPlayerInfoHatBits);
+        write_varint(payload, 1);
+        payload.insert(payload.end(), uuid.begin(), uuid.end());
+        payload.push_back(show_hat ? 1 : 0);
+
+        if (!write_packet(output, packet_ids().play_player_info_update, payload)) {
+            LOG_WARN(Protocol, "write_player_info_hat: failed");
             return false;
         }
         return true;

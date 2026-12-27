@@ -154,11 +154,34 @@ namespace terila::network {
         }
     }
 
+    void Connection::apply_client_information(
+        const terila::protocol::ClientInformation& information) {
+        const bool appearance_changed =
+            information.model_customisation != client_information_.model_customisation ||
+            information.main_hand != client_information_.main_hand;
+        client_information_ = information;
+        LOG_DEBUG(Network, "{} client options: language={}, view={}, layers=0x{:02X}, main hand={}",
+            username_, client_information_.language,
+            static_cast<int>(client_information_.view_distance),
+            static_cast<int>(client_information_.model_customisation),
+            client_information_.main_hand);
+        if (appearance_changed && hub_) {
+            hub_->update_appearance(entity_id_, client_information_.model_customisation,
+                client_information_.main_hand);
+        }
+    }
+
     void Connection::handle_configuration(std::int32_t id, const std::vector<std::uint8_t>& payload) {
         const auto& ids = terila::protocol::packet_ids();
 
         if (id == ids.config_client_information_serverbound) {
-            LOG_DEBUG(Network, "client information received ({} bytes)", payload.size());
+            if (const auto information =
+                    terila::protocol::read_client_information(payload.data(), payload.size())) {
+                apply_client_information(*information);
+            }
+            else {
+                LOG_WARN(Network, "invalid client information ({} bytes)", payload.size());
+            }
         }
         else if (id == ids.config_select_known_packs_serverbound) {
             LOG_DEBUG(Registry, "sending configuration data: {} registries", data_.datapack_registries.size());
@@ -351,7 +374,8 @@ namespace terila::network {
                         if (const auto connection = weak_self.lock()) {
                             connection->send(packet);
                         }
-                    });
+                    },
+                    client_information_.model_customisation, client_information_.main_hand);
                 hub_->set_giver(entity_id_,
                     [weak_self](std::int32_t item_id, std::int32_t count,
                         const terila::item::ComponentsPtr& components) {

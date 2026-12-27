@@ -204,6 +204,35 @@ namespace terila::protocol {
         return true;
     }
 
+    // The player entity data that shapes the model: the main hand at index 15 and the skin
+    // customisation byte at index 16. Entity's eight data fields and LivingEntity's seven
+    // come before these. The customisation mask decides which parts of the skin and cape
+    // are shown on other clients.
+    inline constexpr std::uint8_t kPlayerMainHandIndex = 15;
+    inline constexpr std::uint8_t kPlayerModelCustomisationIndex = 16;
+    inline constexpr std::int32_t kMetadataByte = 0;
+    inline constexpr std::int32_t kMetadataHumanoidArm = 42;
+
+    inline bool write_player_entity_data(std::vector<std::uint8_t>& output,
+        std::int32_t entity_id, std::uint8_t model_customisation, std::int32_t main_hand)
+    {
+        std::vector<std::uint8_t> payload;
+        write_varint(payload, entity_id);
+        payload.push_back(kPlayerMainHandIndex);
+        write_varint(payload, kMetadataHumanoidArm);
+        write_varint(payload, main_hand == 0 ? 0 : 1);
+        payload.push_back(kPlayerModelCustomisationIndex);
+        write_varint(payload, kMetadataByte);
+        payload.push_back(model_customisation);
+        payload.push_back(0xFF);    // end of metadata
+
+        if (!write_packet(output, packet_ids().play_set_entity_data, payload)) {
+            LOG_WARN(Protocol, "write_player_entity_data: failed (id={})", entity_id);
+            return false;
+        }
+        return true;
+    }
+
     // ClientboundMoveVehiclePacket: where the hull really is, sent when a reported step was
     // refused. It carries no entity id because it always means the vehicle being ridden.
     inline bool write_move_vehicle(std::vector<std::uint8_t>& output, double x, double y,

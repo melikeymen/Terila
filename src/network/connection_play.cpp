@@ -120,6 +120,16 @@ namespace terila::network {
             last_action_ = std::chrono::steady_clock::now();
         }
 
+        if (id == ids.play_client_information_serverbound) {
+            if (const auto information =
+                    terila::protocol::read_client_information(payload.data(), payload.size())) {
+                apply_client_information(*information);
+            }
+            else {
+                LOG_WARN(Network, "invalid client information ({} bytes)", payload.size());
+            }
+            return;
+        }
         if (id == ids.play_keep_alive_serverbound) {
             auto value = terila::protocol::read_int64(payload.data(), payload.size());
             if (!value.has_value()) {

@@ -86,6 +86,22 @@ TEST(EntityTest, AddEntityIsFiftyFiveBytesForHighEntityId) {
     EXPECT_EQ(out.size(), 51u);
 }
 
+TEST(EntityTest, PlayerEntityDataCarriesMainHandAndModelCustomisation) {
+    terila::protocol::packet_ids().play_set_entity_data = 101;
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_player_entity_data(out, 7, 0x7F, 0));
+
+    const std::vector<std::uint8_t> expected = {
+        9, 101,             // length, packet id
+        7,                  // entity id
+        15, 42, 0,          // main hand: HumanoidArm LEFT
+        16, 0, 0x7F,        // model customisation: every layer shown
+        0xFF                // end of metadata
+    };
+    EXPECT_EQ(out, expected);
+}
+
 // Vanilla capture: 0x36 0x31 0x01 0x00 0x00 0x00 0x00 0x00 0x00
 // properties 0x01 is onGround with step count 0, selecting the linear variant.
 TEST(EntityTest, MoveEntityPosMatchesVanillaCapture) {

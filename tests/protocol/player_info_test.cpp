@@ -23,15 +23,15 @@ TEST(PlayerInfoTest, AddEntryMatchesExpectedLayout) {
     terila::protocol::packet_ids().play_player_info_update = 71;
 
     const auto uuid = sample_uuid();
-    const terila::protocol::PlayerListEntry entry{ uuid, "Steve", 1, 0, true };
+    const terila::protocol::PlayerListEntry entry{ uuid, "Steve", 1, 0, true, {}, true };
 
     std::vector<std::uint8_t> out;
     ASSERT_TRUE(terila::protocol::write_player_info_add(out, { entry }));
 
     std::vector<std::uint8_t> expected = {
-        29,     // frame length: id + 28 payload bytes
+        31,     // frame length: id + 30 payload bytes
         71,     // player_info_update
-        0x1D,   // ADD_PLAYER | UPDATE_GAME_MODE | UPDATE_LISTED | UPDATE_LATENCY
+        0x9D, 0x01,   // ADD_PLAYER | GAME_MODE | LISTED | LATENCY | HAT (two-byte varint)
         1       // one entry
     };
     expected.insert(expected.end(), uuid.begin(), uuid.end());
@@ -41,6 +41,7 @@ TEST(PlayerInfoTest, AddEntryMatchesExpectedLayout) {
     expected.push_back(1);   // gamemode: creative
     expected.push_back(1);   // listed
     expected.push_back(0);   // latency
+    expected.push_back(1);   // hat layer shown
 
     EXPECT_EQ(out, expected);
 }
@@ -57,13 +58,15 @@ TEST(PlayerInfoTest, AddOfTwoEntriesUsesOneActionHeader) {
     std::vector<std::uint8_t> out;
     ASSERT_TRUE(terila::protocol::write_player_info_add(out, entries));
 
-    // 1 id + 1 actions + 1 count + 2 * (16 uuid + 1 length + 4 name + 1 props + 1 mode + 1 listed + 1 latency)
+    // 1 id + 1 actions + 1 count offset + entries with their names, properties,
+    // gamemode, listed, latency and hat flag.
     ASSERT_FALSE(out.empty());
-    EXPECT_EQ(out[0], 54);    // frame length
+    EXPECT_EQ(out[0], 57);    // frame length
     EXPECT_EQ(out[1], 71);    // packet id
-    EXPECT_EQ(out[2], 0x1D);  // actions once for the whole packet
-    EXPECT_EQ(out[3], 2);     // entry count
-    EXPECT_EQ(out[4 + 16], 4);   // "Alex"
+    EXPECT_EQ(out[2], 0x9D);  // actions once for the whole packet
+    EXPECT_EQ(out[3], 0x01);  // second varint byte of the action set
+    EXPECT_EQ(out[4], 2);     // entry count
+    EXPECT_EQ(out[5 + 16], 4);   // "Alex"
 }
 
 TEST(PlayerInfoTest, RemoveListsRawUuids) {
@@ -77,6 +80,28 @@ TEST(PlayerInfoTest, RemoveListsRawUuids) {
     expected.insert(expected.end(), uuid.begin(), uuid.end());
 
     EXPECT_EQ(out, expected);
+}
+
+TEST(PlayerInfoTest, HatUpdateCarriesTheActionAndTheFlag) {
+    terila::protocol::packet_ids().play_player_info_update = 71;
+
+    const auto uuid = sample_uuid();
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(terila::protocol::write_player_info_hat(out, uuid, true));
+
+    std::vector<std::uint8_t> expected = {
+        21,     // frame length: id + 20 payload bytes
+        71,     // player_info_update
+        0x80, 0x01,   // UPDATE_HAT only (two-byte varint)
+        1       // one entry
+    };
+    expected.insert(expected.end(), uuid.begin(), uuid.end());
+    expected.push_back(1);
+    EXPECT_EQ(out, expected);
+
+    out.clear();
+    ASSERT_TRUE(terila::protocol::write_player_info_hat(out, uuid, false));
+    EXPECT_EQ(out.back(), 0);
 }
 
 TEST(PlayerInfoTest, EmptyInputWritesNothing) {
