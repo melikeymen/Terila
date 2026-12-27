@@ -101,3 +101,37 @@ TEST(ClientInfoTest, RejectsEveryPrefixAndAnOverlongLanguage) {
         terila::protocol::read_client_information(long_language.data(), long_language.size())
             .has_value());
 }
+
+TEST(ClientInfoTest, ModelPartsUseOneDistinctBitEach) {
+    const std::uint8_t masks[] = {
+        terila::protocol::kModelPartCapeMask,
+        terila::protocol::kModelPartJacketMask,
+        terila::protocol::kModelPartLeftSleeveMask,
+        terila::protocol::kModelPartRightSleeveMask,
+        terila::protocol::kModelPartLeftPantsMask,
+        terila::protocol::kModelPartRightPantsMask,
+        terila::protocol::kModelPartHatMask,
+    };
+    for (std::size_t i = 0; i < 7; ++i) {
+        EXPECT_EQ(masks[i], 1u << i);
+        for (std::size_t j = i + 1; j < 7; ++j) {
+            EXPECT_EQ(masks[i] & masks[j], 0u);
+        }
+    }
+    EXPECT_EQ(terila::protocol::kModelPartHatMask, 0x40);
+    EXPECT_TRUE(terila::protocol::shows_model_part(0x7F, terila::protocol::kModelPartHatMask));
+    EXPECT_TRUE(terila::protocol::shows_model_part(0x40, terila::protocol::kModelPartHatMask));
+    EXPECT_FALSE(terila::protocol::shows_model_part(0x3F, terila::protocol::kModelPartHatMask));
+    EXPECT_TRUE(terila::protocol::shows_model_part(0x01, terila::protocol::kModelPartCapeMask));
+}
+
+TEST(ClientInfoTest, TrailingBytesDoNotBreakTheRead) {
+    auto payload = client_info_payload("en_us", 10, 1, true, 0x3F, 1, false, true, 2);
+    payload.insert(payload.end(), { 0xAA, 0xBB });
+
+    const auto info = terila::protocol::read_client_information(payload.data(), payload.size());
+    ASSERT_TRUE(info.has_value());
+    EXPECT_EQ(info->view_distance, 10);
+    EXPECT_EQ(info->model_customisation, 0x3F);
+    EXPECT_EQ(info->particle_status, 2);
+}

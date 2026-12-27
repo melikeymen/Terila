@@ -181,3 +181,185 @@ TEST(PlayerStateTest, PlayerAbilitiesCarryTheSpeedThePlayerScrolledTo) {
     std::memcpy(&speed, &bits, sizeof(speed));
     EXPECT_FLOAT_EQ(speed, 0.2f);
 }
+
+TEST(PlayerStateTest, VarLongEncodesSmallAndNegativeValues) {
+    std::vector<std::uint8_t> out;
+    protocol::write_var_long(out, 0);
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x00 }));
+    out.clear();
+    protocol::write_var_long(out, 127);
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x7F }));
+    out.clear();
+    protocol::write_var_long(out, 128);
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0x80, 0x01 }));
+    out.clear();
+    protocol::write_var_long(out, 300);
+    EXPECT_EQ(out, (std::vector<std::uint8_t>{ 0xAC, 0x02 }));
+}
+
+TEST(PlayerStateTest, ClientCommandRejectsEmptyAndReadsMultiByte) {
+    EXPECT_FALSE(protocol::read_client_command({}).has_value());
+    const auto read = protocol::read_client_command({ 0x80, 0x01 });
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ(*read, 128);
+}
+
+TEST(PlayerStateTest, InteractHandlesMissingTailAndRejectsBadShapes) {
+    EXPECT_FALSE(protocol::read_interact({}).has_value());
+    EXPECT_FALSE(protocol::read_interact({ 0x0A }).has_value());
+
+    const auto parsed = protocol::read_interact({ 0x0A, 0x01 });
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->entity_id, 10);
+    EXPECT_EQ(parsed->hand, 1);
+    EXPECT_FALSE(parsed->secondary);
+}
+
+TEST(PlayerStateTest, PlayerInputReadsEachFlagBit) {
+    const std::uint8_t bits[] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40 };
+    for (std::size_t i = 0; i < 7; ++i) {
+        const auto input = protocol::read_player_input({ bits[i] });
+        ASSERT_TRUE(input.has_value()) << "bit " << i;
+        EXPECT_EQ(input->forward, i == 0);
+        EXPECT_EQ(input->backward, i == 1);
+        EXPECT_EQ(input->left, i == 2);
+        EXPECT_EQ(input->right, i == 3);
+        EXPECT_EQ(input->jump, i == 4);
+        EXPECT_EQ(input->sneak, i == 5);
+        EXPECT_EQ(input->sprint, i == 6);
+    }
+
+    const auto none = protocol::read_player_input({ 0x80 });
+    ASSERT_TRUE(none.has_value());
+    EXPECT_FALSE(none->forward);
+    EXPECT_FALSE(none->backward);
+    EXPECT_FALSE(none->left);
+    EXPECT_FALSE(none->right);
+    EXPECT_FALSE(none->jump);
+    EXPECT_FALSE(none->sneak);
+    EXPECT_FALSE(none->sprint);
+    EXPECT_FALSE(protocol::read_player_input({}).has_value());
+}
+
+TEST(PlayerStateTest, PlayerCommandReadsAfterAMultiByteEntity) {
+    const auto action = protocol::read_player_command({ 0xAC, 0x02, 0x01 });
+    ASSERT_TRUE(action.has_value());
+    EXPECT_EQ(*action, 1);
+}
+
+TEST(PlayerStateTest, MoveVehicleReadsPositionAnglesAndGround) {
+    std::vector<std::uint8_t> payload;
+    protocol::write_double(payload, 1.5);
+    protocol::write_double(payload, 64.25);
+    protocol::write_double(payload, -3.75);
+    protocol::write_float(payload, 90.0f);
+    protocol::write_float(payload, -45.0f);
+    payload.push_back(0x01);
+
+    const auto vehicle = protocol::read_move_vehicle(payload);
+    ASSERT_TRUE(vehicle.has_value());
+    EXPECT_DOUBLE_EQ(vehicle->x, 1.5);
+    EXPECT_DOUBLE_EQ(vehicle->y, 64.25);
+    EXPECT_DOUBLE_EQ(vehicle->z, -3.75);
+    EXPECT_FLOAT_EQ(vehicle->yaw, 90.0f);
+    EXPECT_FLOAT_EQ(vehicle->pitch, -45.0f);
+    EXPECT_TRUE(vehicle->on_ground);
+
+    payload.pop_back();
+    EXPECT_FALSE(protocol::read_move_vehicle(payload).has_value());
+}
+
+TEST(PlayerStateTest, ChangeDifficultyWritesDifficultyAndLock) {
+    protocol::packet_ids().play_change_difficulty = 0x0D;
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_change_difficulty(frame, 2, true));
+    const auto start = header_size(frame);
+    ASSERT_GT(start, 0u);
+    EXPECT_EQ(frame[start], 0x0D);
+    EXPECT_EQ(frame[start + 1], 2);
+    EXPECT_EQ(frame[start + 2], 1);
+    EXPECT_EQ(frame.size(), start + 3);
+}
+
+TEST(PlayerStateTest, PlayerPositionCarriesTeleportAndCoordinates) {
+    protocol::packet_ids().play_player_position = 0x41;
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_player_position(frame, 7,
+        1.5, 64.0, -3.25, 0.0, 0.0, 0.0, 90.0f, 45.0f));
+
+    const auto packet = protocol::read_packet(frame.data(), frame.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->id, 0x41);
+    ASSERT_EQ(packet->payload.size(), 61u);
+    EXPECT_EQ(packet->payload[0], 7);
+    const auto x = protocol::read_double(packet->payload.data(), packet->payload.size(), 1);
+    const auto y = protocol::read_double(packet->payload.data(), packet->payload.size(), 9);
+    const auto z = protocol::read_double(packet->payload.data(), packet->payload.size(), 17);
+    ASSERT_TRUE(x && y && z);
+    EXPECT_DOUBLE_EQ(*x, 1.5);
+    EXPECT_DOUBLE_EQ(*y, 64.0);
+    EXPECT_DOUBLE_EQ(*z, -3.25);
+    EXPECT_EQ(packet->payload[57], 0);
+    EXPECT_EQ(packet->payload[58], 0);
+    EXPECT_EQ(packet->payload[59], 0);
+    EXPECT_EQ(packet->payload[60], 0);
+}
+
+TEST(PlayerStateTest, CenterChunkCarriesSignedCoordinates) {
+    protocol::packet_ids().play_set_center_chunk = 0x50;
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_set_center_chunk(frame, -3, 4));
+
+    const auto packet = protocol::read_packet(frame.data(), frame.size());
+    ASSERT_TRUE(packet.has_value());
+    EXPECT_EQ(packet->payload.size(), 6u);
+    const auto cx = protocol::read_varint(packet->payload.data(), packet->payload.size());
+    ASSERT_TRUE(cx.has_value());
+    EXPECT_EQ(cx->value, -3);
+    const auto cz = protocol::read_varint(packet->payload.data() + cx->consumed,
+        packet->payload.size() - cx->consumed);
+    ASSERT_TRUE(cz.has_value());
+    EXPECT_EQ(cz->value, 4);
+}
+
+TEST(PlayerStateTest, GameEventCarriesTheEventAndItsValue) {
+    protocol::packet_ids().play_game_event = 0x20;
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_game_event(frame, 2, 1.0f));
+    const auto start = header_size(frame);
+    ASSERT_GT(start, 0u);
+    EXPECT_EQ(frame[start], 0x20);
+    EXPECT_EQ(frame[start + 1], 2);
+    EXPECT_EQ(frame[start + 2], 0x3F);
+    EXPECT_EQ(frame[start + 3], 0x80);
+    EXPECT_EQ(frame[start + 5], 0x00);
+    EXPECT_EQ(frame.size(), start + 6);
+}
+
+TEST(PlayerStateTest, ChunkBatchAndKeepAliveCarryTheirPayloads) {
+    protocol::packet_ids().play_chunk_batch_start = 0x0C;
+    protocol::packet_ids().play_chunk_batch_finished = 0x0B;
+    protocol::packet_ids().play_keep_alive = 0x26;
+    protocol::packet_ids().play_level_chunk = 0x27;
+
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_chunk_batch_start(frame));
+    EXPECT_EQ(frame, (std::vector<std::uint8_t>{ 0x01, 0x0C }));
+
+    frame.clear();
+    ASSERT_TRUE(protocol::write_chunk_batch_finished(frame, 3));
+    EXPECT_EQ(frame, (std::vector<std::uint8_t>{ 0x02, 0x0B, 0x03 }));
+
+    frame.clear();
+    ASSERT_TRUE(protocol::write_keep_alive(frame, -1));
+    ASSERT_EQ(frame.size(), 10u);
+    EXPECT_EQ(frame[0], 0x09);
+    EXPECT_EQ(frame[1], 0x26);
+    for (std::size_t i = 2; i < frame.size(); ++i) {
+        EXPECT_EQ(frame[i], 0xFF);
+    }
+
+    frame.clear();
+    ASSERT_TRUE(protocol::write_chunk_data(frame, { 0xAA, 0xBB }));
+    EXPECT_EQ(frame, (std::vector<std::uint8_t>{ 0x03, 0x27, 0xAA, 0xBB }));
+}

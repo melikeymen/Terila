@@ -84,3 +84,40 @@ TEST(StringTest, RejectsEmbeddedNul) {
 
     EXPECT_FALSE(terila::protocol::read_string(buffer.data(), buffer.size()).has_value());
 }
+
+TEST(StringTest, AcceptsTheMaximumLength) {
+    std::vector<std::uint8_t> buffer;
+    const std::string longest(32767, 'a');
+    ASSERT_TRUE(terila::protocol::write_string(buffer, longest));
+
+    const auto result = terila::protocol::read_string(buffer.data(), buffer.size());
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->value.size(), 32767u);
+    EXPECT_EQ(result->consumed, buffer.size());
+
+    // One byte more than the limit is refused before anything is written.
+    std::vector<std::uint8_t> rejected;
+    EXPECT_FALSE(terila::protocol::write_string(rejected, std::string(32768, 'a')));
+    EXPECT_TRUE(rejected.empty());
+}
+
+TEST(StringTest, ReadStringConsumesOnlyItsOwnBytes) {
+    const std::uint8_t data[] = { 0x02, 'h', 'i', 0xFF, 0xFF };
+    const auto result = terila::protocol::read_string(data, sizeof(data));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->value, "hi");
+    EXPECT_EQ(result->consumed, 3u);
+}
+
+TEST(StringTest, ReadStringAcceptsEmpty) {
+    const std::uint8_t data[] = { 0x00 };
+    const auto result = terila::protocol::read_string(data, sizeof(data));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->value, "");
+    EXPECT_EQ(result->consumed, 1u);
+}
+
+TEST(StringTest, ReadStringRejectsNegativeLength) {
+    std::uint8_t data[] = { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F };
+    EXPECT_FALSE(terila::protocol::read_string(data, sizeof(data)).has_value());
+}

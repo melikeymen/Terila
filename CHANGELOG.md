@@ -13,6 +13,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- The protocol test suite covers more of the wire layer: primitive and varint boundaries,
+  string length limits and NUL rejection, UUID hex parsing and formatting, packet framing
+  errors, status response escaping and malformed JSON, handshake port and payload edges,
+  login name rules and disconnect escaping, entity and vehicle packet layouts, block
+  position packing and section updates, chat command reading, player state readers and
+  writers, player list properties and timing fields, command suggestions and advancement
+  wire packets. `protocol_tests` grows from 271 to 354 cases.
 - Minecraft 26.4.1 is a target next to 26.3 and 26.4. The version table carries protocol
   779, world data version 5141 and core pack 26.4.1, and `TERILA_MC_TARGET=26.4.1` is
   accepted alongside two-part targets. Version codes now carry a two-digit patch field

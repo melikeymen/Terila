@@ -29,3 +29,26 @@ TEST(ChatTest, SystemChatEncodesTextComponent) {
     EXPECT_EQ(out[17], 0x00);
     EXPECT_EQ(out[18], 0x00);
 }
+
+TEST(ChatTest, ReadChatCommandReturnsTheLine) {
+    std::vector<std::uint8_t> payload;
+    terila::protocol::write_string(payload, "say hi");
+
+    const auto command = terila::protocol::read_chat_command(payload);
+    ASSERT_TRUE(command.has_value());
+    EXPECT_EQ(*command, "say hi");
+}
+
+TEST(ChatTest, ReadChatCommandRejectsMalformedPackets) {
+    EXPECT_FALSE(terila::protocol::read_chat_command({}).has_value());
+    EXPECT_FALSE(terila::protocol::read_chat_command({ 0x05, 'a', 'b' }).has_value());
+    EXPECT_FALSE(terila::protocol::read_chat_command({ 0xFF, 0xFF, 0xFF, 0xFF, 0x0F }).has_value());
+}
+
+TEST(ChatTest, SystemChatRejectsAMessageOverTheLimit) {
+    terila::protocol::packet_ids().play_system_chat = 0x7C;
+    std::vector<std::uint8_t> out;
+    const std::string too_long(32768, 'a');
+    EXPECT_FALSE(terila::protocol::write_system_chat(out, too_long));
+    EXPECT_TRUE(out.empty());
+}

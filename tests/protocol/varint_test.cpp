@@ -77,3 +77,60 @@ TEST(VarIntTest, SizeMatchesWriteVarint) {
         EXPECT_EQ(terila::protocol::varint_size(value), buffer.size()) << "value: " << value;
     }
 }
+
+TEST(VarIntTest, EncodesBoundariesAtEachByteCount) {
+    struct Case {
+        std::int32_t value;
+        std::size_t size;
+    };
+    const Case cases[] = {
+        { 127, 1 }, { 128, 2 },
+        { 16383, 2 }, { 16384, 3 },
+        { 2097151, 3 }, { 2097152, 4 },
+        { 268435455, 4 }, { 268435456, 5 },
+    };
+
+    for (const auto& item : cases) {
+        std::vector<std::uint8_t> buffer;
+        terila::protocol::write_varint(buffer, item.value);
+        EXPECT_EQ(buffer.size(), item.size) << "value: " << item.value;
+        EXPECT_EQ(terila::protocol::varint_size(item.value), item.size) << "value: " << item.value;
+
+        const auto read = terila::protocol::read_varint(buffer.data(), buffer.size());
+        ASSERT_TRUE(read.has_value()) << "value: " << item.value;
+        EXPECT_EQ(read->value, item.value);
+        EXPECT_EQ(read->consumed, buffer.size());
+    }
+}
+
+TEST(VarIntTest, Encodes128AsTwoBytes) {
+    std::vector<std::uint8_t> buffer;
+    terila::protocol::write_varint(buffer, 128);
+    EXPECT_EQ(buffer, (std::vector<std::uint8_t>{ 0x80, 0x01 }));
+
+    buffer.clear();
+    terila::protocol::write_varint(buffer, 127);
+    EXPECT_EQ(buffer, (std::vector<std::uint8_t>{ 0x7F }));
+}
+
+TEST(VarIntTest, Int32MinUsesFiveBytes) {
+    std::vector<std::uint8_t> buffer;
+    terila::protocol::write_varint(buffer, INT32_MIN);
+    ASSERT_EQ(buffer.size(), 5u);
+    EXPECT_EQ(buffer, (std::vector<std::uint8_t>{ 0x80, 0x80, 0x80, 0x80, 0x08 }));
+
+    const auto read = terila::protocol::read_varint(buffer.data(), buffer.size());
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ(read->value, INT32_MIN);
+}
+
+TEST(VarIntTest, RejectsFiveContinuationBytes) {
+    const std::uint8_t data[] = { 0x80, 0x80, 0x80, 0x80, 0x80 };
+    EXPECT_FALSE(terila::protocol::read_varint(data, sizeof(data)).has_value());
+}
+
+TEST(VarIntTest, AppendsToExistingBuffer) {
+    std::vector<std::uint8_t> buffer = { 0xAA };
+    terila::protocol::write_varint(buffer, 300);
+    EXPECT_EQ(buffer, (std::vector<std::uint8_t>{ 0xAA, 0xAC, 0x02 }));
+}
