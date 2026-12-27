@@ -1358,6 +1358,522 @@ namespace {
         EXPECT_EQ(spread_of_set(cold.set_id).spacing, 20);
         EXPECT_EQ(hut.set_id, "minecraft:swamp_huts");
         EXPECT_EQ(spread_of_set(hut.set_id).spacing, 32);
+
+        TemplateStructureSpec buried;
+        TemplateStructureSpec fossil;
+        for (const TemplateStructureSpec& spec : template_structure_specs()) {
+            if (spec.id == "minecraft:buried_treasure") buried = spec;
+            if (spec.id == "minecraft:nether_fossil") fossil = spec;
+        }
+        EXPECT_EQ(buried.set_id, "minecraft:buried_treasures");
+        EXPECT_FALSE(buried.biome_names.empty());
+        const auto buried_spread = spread_of_set(buried.set_id);
+        EXPECT_EQ(buried_spread.spacing, 1);
+        EXPECT_FLOAT_EQ(buried_spread.frequency, 0.01f);
+        EXPECT_EQ(buried_spread.frequency_method,
+            terila::world::worldgen::FrequencyMethod::LegacyType2);
+        EXPECT_EQ(fossil.set_id, "minecraft:nether_fossils");
+        EXPECT_EQ(fossil.terrain_adaptation, "beard_thin");
+        ASSERT_TRUE(fossil.has_height);
+        EXPECT_EQ(fossil.height_min_kind, "absolute");
+        EXPECT_EQ(fossil.height_min_value, 32);
+        EXPECT_EQ(fossil.height_max_kind, "below_top");
+        EXPECT_EQ(fossil.height_max_value, 2);
+    }
+
+    TEST(TemplateStructureTest, BuriedTreasureFindsHardGroundAndSoftensAroundIt) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::BuriedTreasureType;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        const std::int32_t stone = resolve("minecraft:stone");
+        const std::int32_t air = resolve("minecraft:air");
+        StructureSpread spread;
+        spread.spacing = 1;
+        spread.separation = 0;
+        BuriedTreasureType type(spread, {}, resolve);
+
+        SiteQuery site;
+        site.chunk_x = 0;
+        site.chunk_z = 0;
+        site.origin_x = 0;
+        site.origin_z = 0;
+        site.ground = 70;
+        site.sea_level = 63;
+        site.terrain_top = [](std::int32_t, std::int32_t) { return 70; };
+        site.state_at = [stone, air](std::int32_t, int y, std::int32_t) {
+            return y <= 70 ? stone : air;
+        };
+        const auto plan = type.plan(site);
+        ASSERT_EQ(plan.pieces.size(), 1u);
+        const auto& piece = plan.pieces.front();
+        const auto& tmpl = terila::world::worldgen::template_of(piece);
+        EXPECT_EQ(tmpl.size_x, 3);
+        EXPECT_EQ(tmpl.size_y, 2);
+        EXPECT_EQ(tmpl.size_z, 3);
+        const auto state_at = [&piece](std::int32_t wx, int wy, std::int32_t wz) {
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                std::int32_t x = 0, y = 0, z = 0;
+                terila::world::worldgen::cell_world_position(piece, cell, x, y, z);
+                if (x == wx && y == wy && z == wz) {
+                    return cell.state;
+                }
+            }
+            return std::int32_t{ -1 };
+        };
+        // The chest sits in the first air cell over stone; the loose cells around it turn to
+        // sand, while the solid ground under it stays untouched.
+        EXPECT_EQ(state_at(9, 71, 9),
+            resolve("minecraft:chest[facing=north,type=single,waterlogged=false]"));
+        const std::int32_t sand = resolve("minecraft:sand");
+        EXPECT_EQ(state_at(9, 72, 9), sand);
+        EXPECT_EQ(state_at(9, 71, 8), sand);
+        EXPECT_EQ(state_at(9, 71, 10), sand);
+        EXPECT_EQ(state_at(8, 71, 9), sand);
+        EXPECT_EQ(state_at(10, 71, 9), sand);
+        EXPECT_EQ(state_at(9, 70, 9), std::int32_t{ -1 });
+    }
+
+    TEST(TemplateStructureTest, NetherFossilDropsOntoSturdyFloorAndSkipsTheLavaSea) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::LegacyRandom;
+        using terila::world::worldgen::NetherFossilType;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        const std::int32_t air = resolve("minecraft:air");
+        const std::int32_t netherrack = resolve("minecraft:netherrack");
+        StructureSpread spread;
+        spread.spacing = 2;
+        spread.separation = 1;
+        NetherFossilType type(spread, {}, resolve, "absolute", 32, "below_top", 2,
+            TerrainAdaptation::BeardThin);
+        EXPECT_EQ(type.adaptation(), TerrainAdaptation::BeardThin);
+
+        const std::uint64_t seed = 0x9E3779B97F4A7C15ull * 7;
+        SiteQuery site;
+        site.seed = seed;
+        site.chunk_x = 0;
+        site.chunk_z = 0;
+        site.origin_x = 0;
+        site.origin_z = 0;
+        site.sea_level = 32;
+        site.ground = 64;
+        site.world_min_y = 0;
+        site.world_top_y = 256;
+        site.terrain_top = [](std::int32_t, std::int32_t) { return 64; };
+        site.state_at = [air, netherrack](std::int32_t, int y, std::int32_t) {
+            return y <= 64 ? netherrack : air;
+        };
+        LegacyRandom random;
+        random.set_large_feature_seed(static_cast<std::int64_t>(seed), 0, 0);
+        const std::int32_t block_x = random.next_int(16);
+        const std::int32_t block_z = random.next_int(16);
+        const int sampled = 32 + random.next_int(253 - 32 + 1);
+        ASSERT_GT(sampled, 64);
+        const int rotation = random.next_int(4);
+        const int index = random.next_int(14) + 1;
+
+        const auto plan = type.plan(site);
+        ASSERT_EQ(plan.pieces.size(), 1u);
+        const auto& piece = plan.pieces.front();
+        EXPECT_EQ(piece.origin_x, block_x);
+        EXPECT_EQ(piece.origin_z, block_z);
+        EXPECT_EQ(piece.origin_y, 64);
+        EXPECT_EQ(piece.rotation, rotation);
+        EXPECT_TRUE(piece.ignore_air);
+        EXPECT_FALSE(terila::world::worldgen::template_of(piece).empty());
+
+        // A fossil whose column falls to the lava sea is left out.
+        SiteQuery low = site;
+        low.state_at = [air, netherrack](std::int32_t, int y, std::int32_t) {
+            return y <= 30 ? netherrack : air;
+        };
+        EXPECT_TRUE(type.plan(low).pieces.empty());
+        (void)index;
+    }
+
+    TEST(TemplateStructureTest, StructuresPickTheirDimensionTypesFromTheData) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::DimensionKind;
+        using terila::world::worldgen::StateRotator;
+        using terila::world::worldgen::StateTextResolver;
+        using terila::world::worldgen::Structures;
+        const auto any_block = [](std::string_view) -> std::optional<std::int32_t> {
+            return 5;
+        };
+        const auto every_biome = [](std::string_view) { return 100; };
+        Structures overworld;
+        ASSERT_TRUE(overworld.init(1337, any_block, every_biome,
+            terila::world::worldgen::built_structures(), StateTextResolver{}, StateRotator{},
+            true, DimensionKind::Overworld));
+        EXPECT_FALSE(overworld.igloos().empty());
+        EXPECT_EQ(overworld.buried_treasures().size(), 1u);
+        EXPECT_TRUE(overworld.nether_fossils().empty());
+        Structures nether;
+        ASSERT_TRUE(nether.init(1337, any_block, every_biome, {}, StateTextResolver{},
+            StateRotator{}, true, DimensionKind::Nether));
+        EXPECT_EQ(nether.nether_fossils().size(), 1u);
+        EXPECT_TRUE(nether.igloos().empty());
+        EXPECT_TRUE(nether.buried_treasures().empty());
+        EXPECT_EQ(nether.jigsaws().size(), 1u) << "only the bastion belongs in the nether";
+        EXPECT_TRUE(nether.portals().empty());
+    }
+
+    TEST(TemplateStructureTest, BuriedTreasureFollowsTheDataSpreadAndWorksUnderWater) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::DimensionKind;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StateRotator;
+        using terila::world::worldgen::StateTextResolver;
+        using terila::world::worldgen::Structures;
+        using terila::world::worldgen::StructureSite;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::built_structures;
+        using terila::world::worldgen::spread_frequency_allows;
+        using terila::world::worldgen::spread_site;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        const auto any_block = [](std::string_view) -> std::optional<std::int32_t> {
+            return 5;
+        };
+        const auto every_biome = [](std::string_view) { return 100; };
+        Structures world;
+        ASSERT_TRUE(world.init(7, any_block, every_biome, built_structures(), resolve,
+            StateRotator{}, true, DimensionKind::Overworld));
+        ASSERT_EQ(world.buried_treasures().size(), 1u);
+        const auto& type = world.buried_treasures().front();
+        EXPECT_EQ(type.reach_chunks(), 1);
+        EXPECT_EQ(type.adaptation(), TerrainAdaptation::None);
+
+        // The site comes from the data's own spread set: spacing one and the legacy
+        // frequency roll of the buried treasures.
+        const auto& spread = type.spread();
+        StructureSite found;
+        for (std::int32_t gx = 0; gx < 2000 && !found.valid; ++gx) {
+            const StructureSite site = spread_site(7, spread, gx, 0);
+            if (site.valid && spread_frequency_allows(spread, 7, site.chunk_x, site.chunk_z)) {
+                found = site;
+            }
+        }
+        ASSERT_TRUE(found.valid);
+
+        const std::int32_t stone = resolve("minecraft:stone");
+        const std::int32_t water = resolve("minecraft:water");
+        const std::int32_t air = resolve("minecraft:air");
+        const std::int32_t sand = resolve("minecraft:sand");
+        SiteQuery site;
+        site.seed = 7;
+        site.chunk_x = found.chunk_x;
+        site.chunk_z = found.chunk_z;
+        site.origin_x = found.chunk_x * 16;
+        site.origin_z = found.chunk_z * 16;
+        site.biome = 100;
+        site.sea_level = 63;
+        site.ground = 60;
+        site.world_min_y = -64;
+        site.world_top_y = 320;
+        site.terrain_top = [](std::int32_t, std::int32_t) { return 60; };
+        site.ocean_floor_first_free = [](std::int32_t, std::int32_t) { return 61; };
+        site.state_at = [stone, water, air](std::int32_t, int y, std::int32_t) {
+            if (y <= 60) return stone;
+            return y <= 63 ? water : air;
+        };
+        const auto plan = type.plan(site);
+        ASSERT_EQ(plan.pieces.size(), 1u);
+        const auto& piece = plan.pieces.front();
+        const auto state_at = [&piece](std::int32_t wx, int wy, std::int32_t wz) {
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                std::int32_t x = 0, y = 0, z = 0;
+                terila::world::worldgen::cell_world_position(piece, cell, x, y, z);
+                if (x == wx && y == wy && z == wz) {
+                    return cell.state;
+                }
+            }
+            return std::int32_t{ -1 };
+        };
+        // The column starts under the sea: the water cell over the stone floor holds the
+        // chest, the water above and beside it turns to sand.
+        EXPECT_EQ(state_at(site.origin_x + 9, 61, site.origin_z + 9),
+            resolve("minecraft:chest[facing=north,type=single,waterlogged=false]"));
+        EXPECT_EQ(state_at(site.origin_x + 9, 62, site.origin_z + 9), sand);
+        EXPECT_EQ(state_at(site.origin_x + 10, 61, site.origin_z + 9), sand);
+        EXPECT_EQ(state_at(site.origin_x + 9, 60, site.origin_z + 9), std::int32_t{ -1 });
+
+        // A column without hard ground ends at the world floor and leaves no piece.
+        SiteQuery empty = site;
+        empty.state_at = [air](std::int32_t, int, std::int32_t) { return air; };
+        EXPECT_TRUE(type.plan(empty).pieces.empty());
+        EXPECT_TRUE(type.wants(site));
+    }
+
+    TEST(TemplateStructureTest, NetherFossilAnchorsAndEveryTemplateMatchTheDraw) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::LegacyRandom;
+        using terila::world::worldgen::NetherFossilType;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::TerrainAdaptation;
+        using terila::world::worldgen::load_template;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        const std::int32_t air = resolve("minecraft:air");
+        const std::int32_t netherrack = resolve("minecraft:netherrack");
+        struct AnchorCase {
+            const char* min_kind;
+            int min_value;
+            const char* max_kind;
+            int max_value;
+        };
+        const AnchorCase cases[] = {
+            { "absolute", 70, "below_top", 3 },
+            { "above_bottom", 70, "relative_to_sea_level", 100 },
+        };
+        const int world_min = 0;
+        const int world_top = 256;
+        const int sea = 32;
+        const auto anchor = [&](const char* kind, int value) {
+            const std::string_view text(kind);
+            if (text == "below_top") return world_top - 1 - value;
+            if (text == "above_bottom") return world_min + value;
+            if (text == "relative_to_sea_level") return sea + value;
+            return value;
+        };
+        for (const AnchorCase& c : cases) {
+            StructureSpread spread;
+            spread.spacing = 2;
+            spread.separation = 1;
+            NetherFossilType type(spread, {}, resolve, c.min_kind, c.min_value, c.max_kind,
+                c.max_value, TerrainAdaptation::BeardThin);
+            bool seen_index[15] = {};
+            bool seen_rotation[4] = {};
+            for (int step = 1; step <= 200; ++step) {
+                const std::uint64_t seed = 0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(step);
+                SiteQuery site;
+                site.seed = seed;
+                site.chunk_x = 0;
+                site.chunk_z = 0;
+                site.origin_x = 0;
+                site.origin_z = 0;
+                site.sea_level = sea;
+                site.ground = 64;
+                site.world_min_y = world_min;
+                site.world_top_y = world_top;
+                site.terrain_top = [](std::int32_t, std::int32_t) { return 64; };
+                site.state_at = [air, netherrack](std::int32_t, int y, std::int32_t) {
+                    return y <= 64 ? netherrack : air;
+                };
+                const int low = anchor(c.min_kind, c.min_value);
+                const int high = anchor(c.max_kind, c.max_value);
+                LegacyRandom random;
+                random.set_large_feature_seed(static_cast<std::int64_t>(seed), 0, 0);
+                const std::int32_t block_x = random.next_int(16);
+                const std::int32_t block_z = random.next_int(16);
+                const int sampled = low + random.next_int(high - low + 1);
+                const int rotation = random.next_int(4);
+                const int index = random.next_int(14) + 1;
+                ASSERT_GT(sampled, 64);
+                const auto plan = type.plan(site);
+                ASSERT_EQ(plan.pieces.size(), 1u) << "step " << step;
+                const auto& piece = plan.pieces.front();
+                EXPECT_EQ(piece.origin_x, block_x);
+                EXPECT_EQ(piece.origin_z, block_z);
+                EXPECT_EQ(piece.origin_y, 64);
+                EXPECT_EQ(piece.rotation, rotation);
+                terila::world::worldgen::StructureTemplate expected;
+                ASSERT_TRUE(load_template(
+                    "minecraft:nether_fossils/fossil_" + std::to_string(index), resolve,
+                    expected));
+                ASSERT_FALSE(expected.empty());
+                const auto& tmpl = terila::world::worldgen::template_of(piece);
+                EXPECT_EQ(tmpl.size_x, expected.size_x);
+                EXPECT_EQ(tmpl.size_y, expected.size_y);
+                EXPECT_EQ(tmpl.size_z, expected.size_z);
+                seen_index[index] = true;
+                seen_rotation[rotation] = true;
+            }
+            for (int index = 1; index <= 14; ++index) {
+                EXPECT_TRUE(seen_index[index]) << c.min_kind << " index " << index;
+            }
+            for (int rotation = 0; rotation < 4; ++rotation) {
+                EXPECT_TRUE(seen_rotation[rotation]) << c.min_kind << " rotation " << rotation;
+            }
+        }
+
+        // Without a state callback the column cannot be scanned, so nothing is planned.
+        StructureSpread spread;
+        NetherFossilType type(spread, {}, resolve, "absolute", 70, "below_top", 3,
+            TerrainAdaptation::BeardThin);
+        SiteQuery blind;
+        blind.seed = 99;
+        blind.origin_x = 0;
+        blind.origin_z = 0;
+        blind.sea_level = sea;
+        blind.ground = 64;
+        blind.terrain_top = [](std::int32_t, std::int32_t) { return 64; };
+        EXPECT_TRUE(type.plan(blind).pieces.empty());
+    }
+
+    TEST(TemplateStructureTest, NetherFossilIsCollectedAndWrittenInTheNether) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::DimensionKind;
+        using terila::world::worldgen::CollectedStructures;
+        using terila::world::worldgen::Structures;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        const std::int32_t air = resolve("minecraft:air");
+        const std::int32_t netherrack = resolve("minecraft:netherrack");
+        const auto any_block = [](std::string_view) -> std::optional<std::int32_t> {
+            return 5;
+        };
+        const auto every_biome = [](std::string_view) { return 100; };
+        const auto surface = [](std::int32_t, std::int32_t) { return 64; };
+        const auto state_at = [air, netherrack](std::int32_t, int y, std::int32_t) {
+            return y <= 64 ? netherrack : air;
+        };
+        const auto biome_of = [](std::int32_t, std::int32_t) { return 100; };
+        const auto spread =
+            terila::world::worldgen::spread_of_set("minecraft:nether_fossils");
+        ASSERT_GT(spread.spacing, 0);
+        std::uint64_t placed_seed = 0;
+        std::int32_t placed_chunk_x = 0;
+        std::int32_t placed_chunk_z = 0;
+        int written = 0;
+        for (int step = 1; step <= 24 && placed_seed == 0; ++step) {
+            const std::uint64_t seed = 0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(
+                step * 3 + 1);
+            const auto site = terila::world::worldgen::spread_site(seed, spread, 0, 0);
+            if (!site.valid ||
+                !terila::world::worldgen::spread_frequency_allows(
+                    spread, seed, site.chunk_x, site.chunk_z)) {
+                continue;
+            }
+            Structures nether;
+            ASSERT_TRUE(nether.init(seed, any_block, every_biome, {}, resolve, {}, true,
+                DimensionKind::Nether));
+            const CollectedStructures collected = nether.collect(site.chunk_x, site.chunk_z,
+                33, surface, biome_of, state_at, 0, 256);
+            if (collected.pieces.empty()) {
+                continue;
+            }
+            int writes = 0;
+            nether.write(collected, site.chunk_x, site.chunk_z, surface,
+                [&writes](std::int32_t, int, std::int32_t, std::int32_t state) {
+                    if (state != 0) {
+                        ++writes;
+                    }
+                });
+            if (writes > 0) {
+                placed_seed = seed;
+                placed_chunk_x = site.chunk_x;
+                placed_chunk_z = site.chunk_z;
+                written = writes;
+            }
+        }
+        EXPECT_GT(placed_seed, 0u) << "no fossil site placed across the sampled seeds";
+        EXPECT_GT(written, 0);
+        (void)placed_chunk_x;
+        (void)placed_chunk_z;
+    }
+
+    TEST(TemplateStructureTest, BuriedTreasureIsCollectedAndWrittenInTheOverworld) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::DimensionKind;
+        using terila::world::worldgen::CollectedStructures;
+        using terila::world::worldgen::Structures;
+        using terila::world::worldgen::built_structures;
+        using terila::world::worldgen::spread_frequency_allows;
+        using terila::world::worldgen::spread_of_set;
+        using terila::world::worldgen::spread_site;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        const std::int32_t stone = resolve("minecraft:stone");
+        const std::int32_t water = resolve("minecraft:water");
+        const std::int32_t air = resolve("minecraft:air");
+        const auto any_block = [](std::string_view) -> std::optional<std::int32_t> {
+            return 5;
+        };
+        // Only the beaches of the buried treasure tag resolve, so the other sets stay out of
+        // this chunk and the collected piece is the chest.
+        const auto beach_biome = [](std::string_view name) -> int {
+            return name.find("beach") != std::string_view::npos ? 100 : -1;
+        };
+        const auto surface = [](std::int32_t, std::int32_t) { return 60; };
+        const auto state_at = [stone, water, air](std::int32_t, int y, std::int32_t) {
+            if (y <= 60) return stone;
+            return y <= 63 ? water : air;
+        };
+        const auto biome_of = [](std::int32_t, std::int32_t) { return 100; };
+        const auto spread = spread_of_set("minecraft:buried_treasures");
+        ASSERT_GT(spread.spacing, 0);
+        terila::world::worldgen::StructureSite found;
+        for (std::int32_t gx = 0; gx < 2000 && !found.valid; ++gx) {
+            const auto site = spread_site(7, spread, gx, 0);
+            if (site.valid && spread_frequency_allows(spread, 7, site.chunk_x, site.chunk_z)) {
+                found = site;
+            }
+        }
+        ASSERT_TRUE(found.valid);
+        Structures world;
+        ASSERT_TRUE(world.init(7, any_block, beach_biome, built_structures(), resolve, {}, true,
+            DimensionKind::Overworld));
+        ASSERT_EQ(world.buried_treasures().size(), 1u);
+        const CollectedStructures collected = world.collect(found.chunk_x, found.chunk_z, 63,
+            surface, biome_of, state_at, -64, 320);
+        ASSERT_FALSE(collected.pieces.empty());
+        const std::int32_t chest_x = found.chunk_x * 16 + 9;
+        const std::int32_t chest_z = found.chunk_z * 16 + 9;
+        std::int32_t chest_state = -1;
+        world.write(collected, found.chunk_x, found.chunk_z, surface,
+            [&](std::int32_t wx, int wy, std::int32_t wz, std::int32_t state) {
+                if (wx == chest_x && wy == 61 && wz == chest_z) {
+                    chest_state = state;
+                }
+            });
+        EXPECT_EQ(chest_state,
+            resolve("minecraft:chest[facing=north,type=single,waterlogged=false]"));
     }
 
     TEST(TemplateStructureTest, IglooPiecesSitOnEntranceGroundAndSealTrapdoor) {

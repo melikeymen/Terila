@@ -395,9 +395,9 @@ namespace terila::world::worldgen {
         return specs;
     }
 
-    // The whole-template structures that are not jigsaw assemblies: igloos, ocean ruins and
-    // swamp huts. Their data names the same fields the game's codecs read: the placement
-    // set and biomes, and for ocean ruins the warmth, size chance and cluster chance.
+    // The whole-template structures that are not jigsaw assemblies: igloos, ocean ruins,
+    // swamp huts, buried treasure and nether fossils. Their data names the same fields the
+    // game's codecs read: the placement set and biomes, and the type's own settings.
     struct TemplateStructureSpec {
         std::string id;
         std::string type;
@@ -406,6 +406,12 @@ namespace terila::world::worldgen {
         bool cold = false;
         float large_probability = 0.0f;
         float cluster_probability = 0.0f;
+        std::string terrain_adaptation = "minecraft:none";
+        bool has_height = false;
+        std::string height_min_kind = "absolute";
+        int height_min_value = 0;
+        std::string height_max_kind = "absolute";
+        int height_max_value = 0;
     };
 
     inline std::vector<TemplateStructureSpec> template_structure_specs() {
@@ -419,7 +425,8 @@ namespace terila::world::worldgen {
             const json::Value data = entry.at("data");
             const std::string type = data.value("type", std::string());
             if (type != "minecraft:igloo" && type != "minecraft:ocean_ruin" &&
-                type != "minecraft:swamp_hut") {
+                type != "minecraft:swamp_hut" && type != "minecraft:buried_treasure" &&
+                type != "minecraft:nether_fossil") {
                 continue;
             }
             TemplateStructureSpec spec;
@@ -431,6 +438,57 @@ namespace terila::world::worldgen {
             spec.cold = data.value("biome_temp", std::string("warm")) == "cold";
             spec.large_probability = data.value("large_probability", 0.0);
             spec.cluster_probability = data.value("cluster_probability", 0.0);
+            spec.terrain_adaptation =
+                data.value("terrain_adaptation", std::string("minecraft:none"));
+            if (data.contains("height") && data.at("height").is_object()) {
+                const json::Value height = data.at("height");
+                const auto anchor = [](const json::Value& value, std::string& kind, int& out) {
+                    if (!value.is_object()) {
+                        if (value.is_number()) {
+                            kind = "absolute";
+                            out = static_cast<int>(value.integer());
+                        }
+                        return;
+                    }
+                    if (value.contains("absolute")) {
+                        kind = "absolute";
+                        out = static_cast<int>(value.at("absolute").integer());
+                    }
+                    else if (value.contains("below_top")) {
+                        kind = "below_top";
+                        out = static_cast<int>(value.at("below_top").integer());
+                    }
+                    else if (value.contains("above_bottom")) {
+                        kind = "above_bottom";
+                        out = static_cast<int>(value.at("above_bottom").integer());
+                    }
+                    else if (value.contains("relative_to_sea_level")) {
+                        kind = "relative_to_sea_level";
+                        out = static_cast<int>(value.at("relative_to_sea_level").integer());
+                    }
+                };
+                if (height.contains("min_inclusive") || height.contains("max_inclusive")) {
+                    const json::Value low = height.contains("min_inclusive")
+                        ? height.at("min_inclusive") : height.at("max_inclusive");
+                    const json::Value high = height.contains("max_inclusive")
+                        ? height.at("max_inclusive") : height.at("min_inclusive");
+                    anchor(low, spec.height_min_kind, spec.height_min_value);
+                    anchor(high, spec.height_max_kind, spec.height_max_value);
+                    spec.has_height = true;
+                }
+                else if (height.contains("value")) {
+                    anchor(height.at("value"), spec.height_min_kind, spec.height_min_value);
+                    spec.height_max_kind = spec.height_min_kind;
+                    spec.height_max_value = spec.height_min_value;
+                    spec.has_height = true;
+                }
+                else if (height.contains("absolute") || height.is_number()) {
+                    anchor(height, spec.height_min_kind, spec.height_min_value);
+                    spec.height_max_kind = spec.height_min_kind;
+                    spec.height_max_value = spec.height_min_value;
+                    spec.has_height = true;
+                }
+            }
             specs.push_back(std::move(spec));
         }
         return specs;

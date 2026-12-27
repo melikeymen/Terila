@@ -15,8 +15,11 @@
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/site.hpp"
 #include "world/worldgen/structures/template.hpp"
+#include "world/dimension_kind.hpp"
+#include "world/worldgen/structures/types/buried_treasure.hpp"
 #include "world/worldgen/structures/types/igloo.hpp"
 #include "world/worldgen/structures/types/jigsaw_structure.hpp"
+#include "world/worldgen/structures/types/nether_fossil.hpp"
 #include "world/worldgen/structures/types/ocean_ruin.hpp"
 #include "world/worldgen/structures/types/ruined_portal.hpp"
 #include "world/worldgen/structures/types/shipwreck.hpp"
@@ -109,7 +112,7 @@ namespace terila::world::worldgen {
         bool init(std::uint64_t seed, const terrain::IdResolver& block,
             const std::function<int(std::string_view)>& biome_id, std::vector<StructureKind> kinds,
             const StateTextResolver& state = {}, const StateRotator& rotate = {},
-            bool include_jigsaw = true) {
+            bool include_jigsaw = true, DimensionKind dimension = DimensionKind::Overworld) {
             seed_ = seed;
             // A cached plan belongs to one runner only: a later runner can get the same
             // address on the stack and in the heap, and must not read an old plan.
@@ -121,6 +124,8 @@ namespace terila::world::worldgen {
             igloos_.clear();
             ocean_ruins_.clear();
             swamp_huts_.clear();
+            buried_treasures_.clear();
+            nether_fossils_.clear();
             members_.clear();
             rotate_ = rotate;
 
@@ -190,6 +195,14 @@ namespace terila::world::worldgen {
 
             for (const JigsawSpec& spec : include_jigsaw ? jigsaw_specs()
                                                          : std::vector<JigsawSpec>{}) {
+                // The bastion is the one jigsaw structure of the nether; the overworld
+                // keeps every other jigsaw structure and the end keeps none.
+                const bool bastion = spec.id == "minecraft:bastion_remnant";
+                if ((dimension == DimensionKind::Overworld && bastion) ||
+                    (dimension == DimensionKind::Nether && !bastion) ||
+                    dimension == DimensionKind::End) {
+                    continue;
+                }
                 const StructureSpread spread = spread_of_set(spec.set_id);
                 if (spread.spacing <= 0) {
                     continue;
@@ -215,6 +228,11 @@ namespace terila::world::worldgen {
             for (const TemplateStructureSpec& spec :
                 include_jigsaw ? template_structure_specs()
                                : std::vector<TemplateStructureSpec>{}) {
+                const bool nether_type = spec.type == "minecraft:nether_fossil";
+                if ((dimension == DimensionKind::Nether) != nether_type ||
+                    dimension == DimensionKind::End) {
+                    continue;
+                }
                 const StructureSpread spread = spread_of_set(spec.set_id);
                 if (spread.spacing <= 0) {
                     continue;
@@ -253,14 +271,31 @@ namespace terila::world::worldgen {
                     members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
                         MemberRef::Kind::SwampHut, swamp_huts_.size() - 1 });
                 }
+                else if (spec.type == "minecraft:buried_treasure") {
+                    buried_treasures_.emplace_back(spread, std::move(biomes), resolve);
+                    members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
+                        MemberRef::Kind::BuriedTreasure, buried_treasures_.size() - 1 });
+                }
+                else if (spec.type == "minecraft:nether_fossil") {
+                    nether_fossils_.emplace_back(spread, std::move(biomes), resolve,
+                        spec.has_height ? spec.height_min_kind : std::string("above_bottom"),
+                        spec.height_min_value,
+                        spec.has_height ? spec.height_max_kind : std::string("above_bottom"),
+                        spec.height_max_value,
+                        terrain_adaptation_from(spec.terrain_adaptation));
+                    members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
+                        MemberRef::Kind::NetherFossil, nether_fossils_.size() - 1 });
+                }
             }
             return !portals_.empty() || !wrecks_.empty() || !jigsaws_.empty() ||
-                !igloos_.empty() || !ocean_ruins_.empty() || !swamp_huts_.empty();
+                !igloos_.empty() || !ocean_ruins_.empty() || !swamp_huts_.empty() ||
+                !buried_treasures_.empty() || !nether_fossils_.empty();
         }
 
         bool empty() const {
             return portals_.empty() && wrecks_.empty() && jigsaws_.empty() &&
-                igloos_.empty() && ocean_ruins_.empty() && swamp_huts_.empty();
+                igloos_.empty() && ocean_ruins_.empty() && swamp_huts_.empty() &&
+                buried_treasures_.empty() && nether_fossils_.empty();
         }
 
         // Collects every structure of this chunk and builds the beardifier of the terrain
@@ -268,7 +303,9 @@ namespace terila::world::worldgen {
         // the chunk grid, then writes the collected pieces after the terrain is filled.
         template<class SurfaceFn, class BiomeFn>
         CollectedStructures collect(std::int32_t chunk_x, std::int32_t chunk_z,
-            std::int32_t sea_level, SurfaceFn&& surface, BiomeFn&& biome_of) const {
+            std::int32_t sea_level, SurfaceFn&& surface, BiomeFn&& biome_of,
+            std::function<std::int32_t(std::int32_t, int, std::int32_t)> state_at = {},
+            std::int32_t world_min_y = -64, std::int32_t world_top_y = 320) const {
             CollectedStructures collected;
             if (members_.empty()) {
                 return collected;
@@ -351,6 +388,9 @@ namespace terila::world::worldgen {
                             [&query](std::int32_t x, std::int32_t z) {
                                 return query.world_surface_first_free(x, z) - 1;
                             };
+                        query.state_at = state_at;
+                        query.world_min_y = world_min_y;
+                        query.world_top_y = world_top_y;
 
                         // The set draws one member, weighted, from its own random stream;
                         // a member whose biomes reject the site hands the draw back.
@@ -446,10 +486,25 @@ namespace terila::world::worldgen {
         const std::vector<IglooType>& igloos() const { return igloos_; }
         const std::vector<OceanRuinType>& ocean_ruins() const { return ocean_ruins_; }
         const std::vector<SwampHutType>& swamp_huts() const { return swamp_huts_; }
+        const std::vector<BuriedTreasureType>& buried_treasures() const {
+            return buried_treasures_;
+        }
+        const std::vector<NetherFossilType>& nether_fossils() const {
+            return nether_fossils_;
+        }
 
     private:
         struct MemberRef {
-            enum class Kind { Portal, Wreck, Jigsaw, Igloo, OceanRuin, SwampHut };
+            enum class Kind {
+                Portal,
+                Wreck,
+                Jigsaw,
+                Igloo,
+                OceanRuin,
+                SwampHut,
+                BuriedTreasure,
+                NetherFossil
+            };
             std::string id;
             std::string set_id;
             int weight = 1;
@@ -465,6 +520,10 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Igloo: return igloos_[member.index].reach_chunks();
                 case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].reach_chunks();
                 case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].reach_chunks();
+                case MemberRef::Kind::BuriedTreasure:
+                    return buried_treasures_[member.index].reach_chunks();
+                case MemberRef::Kind::NetherFossil:
+                    return nether_fossils_[member.index].reach_chunks();
             }
             return 0;
         }
@@ -477,6 +536,10 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Igloo: return igloos_[member.index].adaptation();
                 case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].adaptation();
                 case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].adaptation();
+                case MemberRef::Kind::BuriedTreasure:
+                    return buried_treasures_[member.index].adaptation();
+                case MemberRef::Kind::NetherFossil:
+                    return nether_fossils_[member.index].adaptation();
             }
             return TerrainAdaptation::None;
         }
@@ -489,6 +552,10 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Igloo: return igloos_[member.index].wants(site);
                 case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].wants(site);
                 case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].wants(site);
+                case MemberRef::Kind::BuriedTreasure:
+                    return buried_treasures_[member.index].wants(site);
+                case MemberRef::Kind::NetherFossil:
+                    return nether_fossils_[member.index].wants(site);
             }
             return false;
         }
@@ -531,6 +598,10 @@ namespace terila::world::worldgen {
                 case MemberRef::Kind::Igloo: return igloos_[member.index].plan(site);
                 case MemberRef::Kind::OceanRuin: return ocean_ruins_[member.index].plan(site);
                 case MemberRef::Kind::SwampHut: return swamp_huts_[member.index].plan(site);
+                case MemberRef::Kind::BuriedTreasure:
+                    return buried_treasures_[member.index].plan(site);
+                case MemberRef::Kind::NetherFossil:
+                    return nether_fossils_[member.index].plan(site);
             }
             return StructurePlan{};
         }
@@ -591,6 +662,8 @@ namespace terila::world::worldgen {
         std::vector<IglooType> igloos_;
         std::vector<OceanRuinType> ocean_ruins_;
         std::vector<SwampHutType> swamp_huts_;
+        std::vector<BuriedTreasureType> buried_treasures_;
+        std::vector<NetherFossilType> nether_fossils_;
         std::vector<MemberRef> members_;
         StateRotator rotate_;
     };

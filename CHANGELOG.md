@@ -19,6 +19,15 @@ All notable changes to Terila, newest first. Format follows
   templates are now treated as markers and never written as blocks. The new structure types
   are read from `structures.json` and `structure_sets.json`, so a data change adds or
   retunes them without new code.
+- Nether fossils and buried treasure now generate from the 26.3 data. Nether fossils use the
+  data's height provider (absolute, above-bottom and below-top anchors), scan down to the
+  first air cell over soul sand or sturdy floor, skip sites that reach the lava sea and pick
+  one of the fourteen fossil templates; buried treasure scans down for hard ground under the
+  ocean floor, softens the loose cells around the chest and places it facing the single
+  solid side. Structure runners now filter their members by dimension: the nether gets the
+  bastion jigsaw and its nether structure types, while the overworld keeps its own list.
+  The structure query also carries the terrain block state and world height bounds so
+  column-scanning types plan before the chunk is generated.
 
 ### Fixed
 
