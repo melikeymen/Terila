@@ -118,7 +118,8 @@ jobs:
       # failure shows exactly what the server offers.
       - name: Check the GLX visuals
         run: |
-          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render" \n            glxinfo -B | grep -A30 "Visuals" || true
+          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render" \
+            glxinfo -B | grep -A30 "Visuals" || true
 
       - name: Join with the vanilla client
         shell: bash
