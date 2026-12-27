@@ -132,14 +132,17 @@ jobs:
       - name: Install the headless GL stack
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1 libgl1-mesa-dri libglib2.0-0 libx11-6 libxrandr2 libxrender1 libxtst6 libxi6 libxcursor1 libxinerama1 libxfixes3 mesa-utils
+          sudo apt-get install -y -qq xvfb libgl1 libgl1-mesa-dri libegl-mesa0 libglx-mesa0 libglib2.0-0 libx11-6 libxrandr2 libxrender1 libxtst6 libxi6 libxcursor1 libxinerama1 libxfixes3 mesa-utils mesa-vulkan-drivers libvulkan1 vulkan-tools
 
-      # Diagnostic: dump the GLX visuals SDL will match against, so a repeat
-      # failure shows exactly what the server offers.
-      - name: Check the GLX visuals
+      # Diagnostic: glxinfo -B proves llvmpipe direct rendering works and the full
+      # dump shows the FBConfigs SDL matches against; vulkaninfo shows whether
+      # lavapipe offers a usable WSI surface for the Vulkan backend.
+      - name: Check the GL and Vulkan stacks
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render" \
-            glxinfo -B | grep -A30 "Visuals" || true
+          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             bash -c 'glxinfo -B; echo "=== visuals ==="; glxinfo | grep -A40 -i "visual" | head -60'
+          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             vulkaninfo --summary | head -40 || true
 
       - name: Join with the vanilla client
         shell: bash
