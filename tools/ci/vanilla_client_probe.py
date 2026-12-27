@@ -211,7 +211,8 @@ def launch_client(info: dict, host: str, port: int, work: Path,
                   java: str, xvfb: bool) -> subprocess.Popen:
     cp = os.pathsep.join(str(p) for p in info["classpath"])
     uuid_str = str(uuid.uuid4())
-    cmd = (["xvfb-run", "-a"] if xvfb else []) + [
+    cmd = (["xvfb-run", "-a", "-s", "-screen 0 1280x720x24"]
+           if xvfb else []) + [
         java,
         "-Xmx4G",
         f"-Djava.library.path={info['natives']}",
