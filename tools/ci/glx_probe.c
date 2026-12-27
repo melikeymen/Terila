@@ -12,7 +12,8 @@
 #endif
 
 typedef GLXFBConfig *(*ChooseFBConfig)(Display *, int, const int *, int *);
-typedef XVisualInfo *(*GetVisualFromFBConfig)(Display, GLXFBConfig);
+typedef XVisualInfo *(*GetVisualFromFBConfig)(Display *, GLXFBConfig);
+typedef int (*GetFBConfigAttrib)(Display *, GLXFBConfig, int, int *);
 typedef Bool (*QueryExtension)(Display *, int *, int *);
 
 int main(void) {
@@ -23,6 +24,7 @@ int main(void) {
     if (!gl) { puts("cannot load libGL"); return 1; }
     ChooseFBConfig choose = (ChooseFBConfig)dlsym(gl, "glXChooseFBConfig");
     GetVisualFromFBConfig gvfc = (GetVisualFromFBConfig)dlsym(gl, "glXGetVisualFromFBConfig");
+    GetFBConfigAttrib gfbca = (GetFBConfigAttrib)dlsym(gl, "glXGetFBConfigAttrib");
     QueryExtension qe = (QueryExtension)dlsym(gl, "glXQueryExtension");
     if (!choose || !gvfc || !qe) { puts("missing GLX entry points"); return 1; }
     int base, ev;
@@ -58,8 +60,14 @@ int main(void) {
         if (cfgs && n > 0) {
             XVisualInfo *v = gvfc(dpy, cfgs[0]);
             if (v) {
-                printf("    first visual: depth=%d red=0x%lx green=0x%lx blue=0x%lx alpha=0x%lx\n",
-                       v->depth, v->red_mask, v->green_mask, v->blue_mask, v->alpha_mask);
+                int alpha = -1, fdepth = -1, dbuf = -1;
+                if (gfbca) {
+                    gfbca(dpy, cfgs[0], GLX_ALPHA_SIZE, &alpha);
+                    gfbca(dpy, cfgs[0], GLX_DEPTH_SIZE, &fdepth);
+                    gfbca(dpy, cfgs[0], GLX_DOUBLEBUFFER, &dbuf);
+                }
+                printf("    first fbconfig: alpha=%d depth=%d doublebuffer=%d visual_depth=%d\n",
+                       alpha, fdepth, dbuf, v->depth);
                 XFree(v);
             } else {
                 puts("    first fbconfig has NO x visual");
