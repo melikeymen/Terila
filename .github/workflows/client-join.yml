@@ -112,7 +112,13 @@ jobs:
       - name: Install the headless GL stack
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1 libglib2.0-0 libx11-6 libxrandr2 libxrender1 libxtst6 libxi6 libxcursor1 libxinerama1 libxfixes3
+          sudo apt-get install -y -qq xvfb libgl1 libgl1-mesa-dri libglib2.0-0 libx11-6 libxrandr2 libxrender1 libxtst6 libxi6 libxcursor1 libxinerama1 libxfixes3 mesa-utils
+
+      # Diagnostic: dump the GLX visuals SDL will match against, so a repeat
+      # failure shows exactly what the server offers.
+      - name: Check the GLX visuals
+        run: |
+          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render" \n            glxinfo -B | grep -A30 "Visuals" || true
 
       - name: Join with the vanilla client
         shell: bash
