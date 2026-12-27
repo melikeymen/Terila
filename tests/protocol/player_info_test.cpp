@@ -29,9 +29,9 @@ TEST(PlayerInfoTest, AddEntryMatchesExpectedLayout) {
     ASSERT_TRUE(terila::protocol::write_player_info_add(out, { entry }));
 
     std::vector<std::uint8_t> expected = {
-        31,     // frame length: id + 30 payload bytes
+        30,     // frame length: id + 29 payload bytes
         71,     // player_info_update
-        0x9D, 0x01,   // ADD_PLAYER | GAME_MODE | LISTED | LATENCY | HAT (two-byte varint)
+        0x9D,   // ADD_PLAYER | GAME_MODE | LISTED | LATENCY | HAT (one fixed byte)
         1       // one entry
     };
     expected.insert(expected.end(), uuid.begin(), uuid.end());
@@ -61,12 +61,11 @@ TEST(PlayerInfoTest, AddOfTwoEntriesUsesOneActionHeader) {
     // 1 id + 1 actions + 1 count offset + entries with their names, properties,
     // gamemode, listed, latency and hat flag.
     ASSERT_FALSE(out.empty());
-    EXPECT_EQ(out[0], 57);    // frame length
+    EXPECT_EQ(out[0], 56);    // frame length
     EXPECT_EQ(out[1], 71);    // packet id
     EXPECT_EQ(out[2], 0x9D);  // actions once for the whole packet
-    EXPECT_EQ(out[3], 0x01);  // second varint byte of the action set
-    EXPECT_EQ(out[4], 2);     // entry count
-    EXPECT_EQ(out[5 + 16], 4);   // "Alex"
+    EXPECT_EQ(out[3], 2);     // entry count
+    EXPECT_EQ(out[4 + 16], 4);   // "Alex"
 }
 
 TEST(PlayerInfoTest, RemoveListsRawUuids) {
@@ -90,9 +89,9 @@ TEST(PlayerInfoTest, HatUpdateCarriesTheActionAndTheFlag) {
     ASSERT_TRUE(terila::protocol::write_player_info_hat(out, uuid, true));
 
     std::vector<std::uint8_t> expected = {
-        21,     // frame length: id + 20 payload bytes
+        20,     // frame length: id + 19 payload bytes
         71,     // player_info_update
-        0x80, 0x01,   // UPDATE_HAT only (two-byte varint)
+        0x80,   // UPDATE_HAT only (one fixed byte)
         1       // one entry
     };
     expected.insert(expected.end(), uuid.begin(), uuid.end());

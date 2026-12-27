@@ -14,14 +14,15 @@
 
 namespace terila::protocol {
 
-    // ClientboundPlayerInfoUpdatePacket carries an EnumSet<Action> as a varint bit
-    // field over the enum ordinals:
+    // ClientboundPlayerInfoUpdatePacket carries an EnumSet<Action> as a fixed
+    // bit set over the enum ordinals, padded to ceil(8 / 8) = 1 byte. It is not
+    // a varint: a second byte would shift every field that follows it.
     //   0 ADD_PLAYER, 1 INITIALIZE_CHAT, 2 UPDATE_GAME_MODE, 3 UPDATE_LISTED,
     //   4 UPDATE_LATENCY, 5 UPDATE_DISPLAY_NAME, 6 UPDATE_LIST_ORDER, 7 UPDATE_HAT
     // Each entry then carries the selected actions in that same order, so the
     // reader walks the set, not the entry fields.
-    inline constexpr std::int32_t kPlayerInfoAddBits = 0x9D;   // 0,2,3,4,7
-    inline constexpr std::int32_t kPlayerInfoHatBits = 0x80;   // 7 (UPDATE_HAT)
+    inline constexpr std::uint8_t kPlayerInfoAddBits = 0x9D;   // 0,2,3,4,7
+    inline constexpr std::uint8_t kPlayerInfoHatBits = 0x80;   // 7 (UPDATE_HAT)
 
     // One game profile property. The "textures" one carries the skin: its value is the
     // base64 texture blob and the signature is what makes the client trust it.
@@ -75,7 +76,7 @@ namespace terila::protocol {
         }
 
         std::vector<std::uint8_t> payload;
-        write_varint(payload, kPlayerInfoAddBits);
+        payload.push_back(kPlayerInfoAddBits);
         write_varint(payload, static_cast<std::int32_t>(entries.size()));
         for (const auto& entry : entries) {
             write_player_info_entry(payload, entry);
@@ -94,7 +95,7 @@ namespace terila::protocol {
         const std::array<std::uint8_t, 16>& uuid, bool show_hat)
     {
         std::vector<std::uint8_t> payload;
-        write_varint(payload, kPlayerInfoHatBits);
+        payload.push_back(kPlayerInfoHatBits);
         write_varint(payload, 1);
         payload.insert(payload.end(), uuid.begin(), uuid.end());
         payload.push_back(show_hat ? 1 : 0);

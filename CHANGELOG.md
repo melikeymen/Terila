@@ -5,6 +5,12 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The player list update packet now writes its action set as the fixed one-byte bit set the
+  client reads, not as a varint. The extra varint byte shifted every entry field, so the
+  client failed to decode the packet with a player name length error when joining.
+
 ### Added
 
 - Minecraft 26.4.1 is a target next to 26.3 and 26.4. The version table carries protocol
