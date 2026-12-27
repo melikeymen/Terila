@@ -7,6 +7,16 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Minecraft 26.4.1 is a target next to 26.3 and 26.4. The version table carries protocol
+  779, world data version 5141 and core pack 26.4.1, and `TERILA_MC_TARGET=26.4.1` is
+  accepted alongside two-part targets. Version codes now carry a two-digit patch field
+  (`26.4` is `260400`, `26.4.1` is `260401`), and the version macros take a patch component,
+  with zero for releases that have none. 26.4.1 inherits every 26.4 feature flag; the
+  release changes the game rule setter and bounds identifiers in the mod list custom payload,
+  neither of which this tree
+  handles yet. The build, fuzz and Update Status workflows include 26.4.1 with extractor tag
+  `1.2.0-rc`, and the status index sorts releases numerically so a patch report follows its
+  base release.
 - Client information is now read on entering configuration and again when the player changes
   an option in play. The skin customisation mask (cape, jacket, left and right sleeves,
   left and right pants and hat) and the main hand travel as player entity data for the owner

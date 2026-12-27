@@ -83,8 +83,8 @@ namespace terila::world::encode {
             // to three bits); 26.4 stores one per block like the block states.
             detail::encode_palette_container(data_buf, sec.biome_bits,
                 sec.biome_palette, sec.biome_states,
-                TERILA_MC_AT_LEAST(26, 4) ? 4096 : 64,
-                TERILA_MC_AT_LEAST(26, 4) ? 9 : 4, 7);
+                TERILA_MC_AT_LEAST(26, 4, 0) ? 4096 : 64,
+                TERILA_MC_AT_LEAST(26, 4, 0) ? 9 : 4, 7);
         }
         terila::protocol::write_varint(out, static_cast<std::int32_t>(data_buf.size()));
         out.insert(out.end(), data_buf.begin(), data_buf.end());

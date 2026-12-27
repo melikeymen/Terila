@@ -20,7 +20,7 @@ cmake --build build --config Release
 The server listens on `0.0.0.0:25565` by default and needs an `input/`
 directory next to the executable (or in a parent directory) — see
 [Input data](#input-data).
-Point a 26.3 or 26.4 client at it and join.
+Point a 26.3, 26.4 or 26.4.1 client at it and join.
 
 To ship a single binary with the data compiled in:
 
@@ -50,7 +50,7 @@ folder is needed. Off by default; `TERILA_INPUT_DIR` selects the directory.
   desyncing clients.
 - **Plugins** — game-server extensions as WebAssembly guests (wasmtime)
   behind a zero-trust capability system.
-- **Protocol** — 26.3 and 26.4, selected at compile time.
+- **Protocol** — 26.3, 26.4 and 26.4.1, selected at compile time.
 
 This is a map, not a manual — each area has open edges. The changelog
 ([CHANGELOG.md](CHANGELOG.md)) records what landed recently.
@@ -87,7 +87,7 @@ knows about biomes.
 The tree carries the supported releases side by side and compiles exactly one:
 
 ```bash
-cmake -B build -DTERILA_MC_TARGET=26.3   # protocol 777 (default: 26.4, 778)
+cmake -B build -DTERILA_MC_TARGET=26.3   # protocol 777 (default: 26.4.1, 779)
 ```
 
 26.3 is the floor; older releases are refused at compile time. Differences
@@ -107,6 +107,7 @@ side:
 ```text
 input/26.3/   # extractor 1.0.0-beta.1+26.3
 input/26.4/   # extractor 1.1.0-rc
+input/26.4.1/ # extractor 1.2.0-rc
 ```
 
 The input store reads the directory of the compiled target and falls back to a

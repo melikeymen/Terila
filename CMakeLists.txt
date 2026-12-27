@@ -9,18 +9,23 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Minecraft protocol this build speaks. The buildable targets are listed in
 # src/version/mc_version.hpp; this picks one of them and refuses anything older than 26.3
 # there, at compile time.
-set(TERILA_MC_TARGET "26.4" CACHE STRING "Minecraft protocol target, for example 26.4")
+set(TERILA_MC_TARGET "26.4.1" CACHE STRING "Minecraft protocol target, for example 26.4 or 26.4.1")
 
-# "26.3" -> 2603, the same value TERILA_MC_CODE produces in src/version/mc_version.hpp.
+# "26.4.1" -> 260401, the same value TERILA_MC_CODE produces in src/version/mc_version.hpp.
 string(REPLACE "." ";" TERILA_MC_TARGET_PARTS "${TERILA_MC_TARGET}")
 list(LENGTH TERILA_MC_TARGET_PARTS TERILA_MC_TARGET_PART_COUNT)
-if(NOT TERILA_MC_TARGET_PART_COUNT EQUAL 2)
-    message(FATAL_ERROR "TERILA_MC_TARGET must look like 26.3, got '${TERILA_MC_TARGET}'")
+if(NOT TERILA_MC_TARGET_PART_COUNT EQUAL 2 AND NOT TERILA_MC_TARGET_PART_COUNT EQUAL 3)
+    message(FATAL_ERROR "TERILA_MC_TARGET must look like 26.4 or 26.4.1, got '${TERILA_MC_TARGET}'")
 endif()
 list(GET TERILA_MC_TARGET_PARTS 0 TERILA_MC_TARGET_MAJOR)
 list(GET TERILA_MC_TARGET_PARTS 1 TERILA_MC_TARGET_MINOR)
+if(TERILA_MC_TARGET_PART_COUNT EQUAL 3)
+    list(GET TERILA_MC_TARGET_PARTS 2 TERILA_MC_TARGET_PATCH)
+else()
+    set(TERILA_MC_TARGET_PATCH 0)
+endif()
 math(EXPR TERILA_MC_TARGET_CODE
-    "${TERILA_MC_TARGET_MAJOR} * 100 + ${TERILA_MC_TARGET_MINOR}")
+    "${TERILA_MC_TARGET_MAJOR} * 10000 + ${TERILA_MC_TARGET_MINOR} * 100 + ${TERILA_MC_TARGET_PATCH}")
 
 # Directory scope, so the server, the tests and the fuzzers all see the same target.
 add_compile_definitions(TERILA_MC_TARGET=${TERILA_MC_TARGET_CODE})
@@ -285,7 +290,7 @@ target_sources(terila PRIVATE
 # src/data/input_store.cpp, so with this on it starts without an input/ directory at all;
 # with it off (the default) the same code reads the directory at run time.
 option(TERILA_EMBED_INPUT "Compile the data files the server reads into the binary" OFF)
-# A checkout may hold one directory per release, input/26.4 next to input/26.3. The compiled
+    # A checkout may hold one directory per release, input/26.4.1 next to input/26.3. The compiled
 # target picks its own, and a flat input/ stays the fallback for a single release checkout.
 set(TERILA_INPUT_DEFAULT "${CMAKE_CURRENT_SOURCE_DIR}/input")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/input/${TERILA_MC_TARGET}/_meta.json")
@@ -657,7 +662,7 @@ target_include_directories(chunk_tests PRIVATE
 target_link_libraries(chunk_tests PRIVATE GTest::gtest_main simdjson::simdjson
     terila_asio OpenSSL::Crypto)
 
-# The worldgen feature suite decorates a synthetic chunk with the real 26.4 feature data:
+# The worldgen feature suite decorates a synthetic chunk with the real target feature data:
 # patch vegetation, ceiling columns, pale moss walls and waterlogged clay pools.
 add_executable(worldgen_tests
     "tests/world/worldgen_feature_test.cpp"

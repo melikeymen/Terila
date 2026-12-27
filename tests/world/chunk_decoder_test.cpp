@@ -118,7 +118,7 @@ TEST(ChunkDecoderTest, ValidatesTheWireLayout) {
 TEST(ChunkDecoderTest, MultiBiomeSectionRoundTrips) {
     // The biome container is 16x16x16 on 26.4 and 4x4x4 on 26.3; the wire has to
     // carry whichever cell count the target packs.
-    constexpr int cells = TERILA_MC_AT_LEAST(26, 4) ? 4096 : 64;
+    constexpr int cells = TERILA_MC_AT_LEAST(26, 4, 0) ? 4096 : 64;
     Chunk c;
     c.x = 0;
     c.z = 0;

@@ -764,7 +764,7 @@ namespace terila::world::worldgen {
             const std::int32_t base_qx = wx0 >> 2;
             const std::int32_t base_qy = min_y_ >> 2;
             const std::int32_t base_qz = wz0 >> 2;
-            if (kind_ == DimensionKind::Overworld && TERILA_MC_AT_LEAST(26, 4)) {
+            if (kind_ == DimensionKind::Overworld && TERILA_MC_AT_LEAST(26, 4, 0)) {
                 corners.resize(static_cast<std::size_t>(corner_y_count) * 36);
                 for (int cy = 0; cy < corner_y_count; ++cy) {
                     const std::int32_t qy = base_qy - 1 + cy;
@@ -787,7 +787,7 @@ namespace terila::world::worldgen {
                 const std::size_t column = static_cast<std::size_t>(
                     ((bz - wz0) / 4) * 4 + ((bx - wx0) / 4));
                 const ClimateSample& climate = climate_columns[column];
-                if (kind_ != DimensionKind::Overworld || !TERILA_MC_AT_LEAST(26, 4)) {
+                if (kind_ != DimensionKind::Overworld || !TERILA_MC_AT_LEAST(26, 4, 0)) {
                     return biomes_[static_cast<std::size_t>(biome_at(bx, by, bz,
                         climate))].id;
                 }

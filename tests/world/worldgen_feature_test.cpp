@@ -4,6 +4,7 @@
 #include "data/registry_loader.hpp"
 #include "world/worldgen/feature/ore_decoration.hpp"
 #include "world/worldgen/structures/template.hpp"
+#include "version/mc_version.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,8 +31,9 @@ namespace {
             std::error_code ec;
             std::filesystem::path here = std::filesystem::current_path(ec);
             if (!ec) {
+                const std::string release = "input/" + std::string(terila::version::name());
                 for (int depth = 0; depth < 8; ++depth) {
-                    for (const char* suffix : { "input/26.4", "input" }) {
+                    for (const std::string& suffix : { release, std::string("input") }) {
                         const auto root = here / suffix;
                         if (std::filesystem::is_regular_file(
                                 root / "worldgen" / "features.json", ec) && !ec) {
@@ -46,9 +48,10 @@ namespace {
                     here = here.parent_path();
                 }
             }
-            for (const char* prefix : { "input/26.4/", "../input/26.4/", "../../input/26.4/",
-                     "../../../input/26.4/", "../../../../input/26.4/", "input/",
-                     "../input/", "../../input/" }) {
+            const std::string release = "input/" + std::string(terila::version::name()) + "/";
+            for (const std::string& prefix : { release, "../" + release, "../../" + release,
+                     "../../../" + release, "../../../../" + release, std::string("input/"),
+                     std::string("../input/"), std::string("../../input/") }) {
                 const std::filesystem::path root(prefix);
                 if (std::filesystem::is_regular_file(root / "worldgen" / "features.json",
                         ec) && !ec) {

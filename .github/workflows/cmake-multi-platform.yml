@@ -12,7 +12,7 @@ jobs:
 
     concurrency:
       # The two Ubuntu legs of one release share a single runner slot, so the gcc
-      # and clang builds of 26.3 (and likewise of 26.4) never compile at the same
+              # and clang builds of 26.3 (and likewise of 26.4 or 26.4.1) never compile at the same
       # time — at most one Ubuntu runner per release is busy. The Windows legs
       # get a per-leg group instead: they are the long pole and must stay parallel.
       # The run id is part of the group on purpose: concurrency groups keep only
@@ -32,7 +32,7 @@ jobs:
         # Every supported release is built and tested on its own, on all three toolchains.
         # The version reaches the build as TERILA_MC_TARGET, so a job only ever compiles the
         # protocol it names and a break in one release cannot hide behind the other.
-        minecraft_version: [ "26.3", "26.4" ]
+        minecraft_version: [ "26.3", "26.4", "26.4.1" ]
         os: [ubuntu-latest, windows-latest]
         build_type: [Debug]
         c_compiler: [gcc, clang, cl]

@@ -40,7 +40,7 @@
 // Each later release appends a guarded block, for example:
 //
 //   // ---- 26.4 ----
-//   #if TERILA_MC_AT_LEAST(26, 4)
+//   #if TERILA_MC_AT_LEAST(26, 4, 0)
 //   #  define TERILA_HAS_GAME_RULE_SYNC 1
 //   #  undef  TERILA_HAS_CHUNK_CACHE_CENTER
 //   #endif
@@ -49,7 +49,7 @@
 // one already exists.
 
 // ---- 26.4 ---------------------------------------------------------------------------------
-#if TERILA_MC_AT_LEAST(26, 4)
+#if TERILA_MC_AT_LEAST(26, 4, 0)
 // Login finished carries option flags after the session id: bit 0 means encryption, bit 1
 // compression. A plain offline login applies neither, so the byte is zero.
 #  define TERILA_HAS_CONNECTION_OPTIONS 1
@@ -62,4 +62,11 @@
 // A command argument is now one entry of minecraft:command_argument_type and carries that
 // entry's own stream codec. The old parser id and its property bytes do not line up with it.
 #  define TERILA_HAS_SERIALIZABLE_ARGUMENTS 1
+#endif
+
+// ---- 26.4.1 -------------------------------------------------------------------------------
+#if TERILA_MC_AT_LEAST(26, 4, 1)
+// A patch release: the game rule setter now carries registry holder ids and the mod list
+// custom payload bounds its identifiers. This tree handles neither payload, so every 26.4
+// flag stays in force and no new flag is needed.
 #endif

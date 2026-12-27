@@ -44,7 +44,7 @@ on:
         required: false
         default: "45"
       versions:
-        description: "Minecraft targets: 'all' or comma list, e.g. 26.3,26.4"
+        description: "Minecraft targets: 'all' or comma list, e.g. 26.3,26.4,26.4.1"
         required: false
         default: "all"
       sanitizers:
@@ -92,7 +92,7 @@ jobs:
 
           MAX_ROUNDS = 5
           ALL_SAN = ["none", "address", "undefined", "thread"]
-          ALL_VER = ["26.3", "26.4"]
+          ALL_VER = ["26.3", "26.4", "26.4.1"]
           ALL_TGT = ["fuzz_nbt", "fuzz_trf_decode", "fuzz_protocol", "fuzz_chunk",
                      "fuzz_plugin", "fuzz_threads", "all_fuzz"]
 

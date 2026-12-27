@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Write the per-release status report and the index that links them.
 
-    update_status.py --measure <vanilla-dump> <terila-dump> --version 26.4
-                     [--input input/26.4] [--output status/26.4.md]
+    update_status.py --measure <vanilla-dump> <terila-dump> --version 26.4.1
+                     [--input input/26.4.1] [--output status/26.4.1.md]
                      [--seed 12345] [--chunk 0 0]
     update_status.py --index [--output status.md]
 
@@ -137,10 +137,23 @@ def render(measurement, generated):
     return "\n".join(lines)
 
 
+def version_key(name):
+    """Sort release names numerically, so 26.4.1 follows 26.4 instead of sorting before it."""
+    parts = []
+    for part in name.split("."):
+        try:
+            parts.append(int(part))
+        except ValueError:
+            parts.append(-1)
+    return tuple(parts)
+
+
 def report_files():
     """Every per-release report, oldest release first."""
     reports = []
-    for path in sorted(glob.glob(os.path.join(STATUS_DIR, "*.md"))):
+    paths = sorted(glob.glob(os.path.join(STATUS_DIR, "*.md")),
+                   key=lambda path: version_key(os.path.splitext(os.path.basename(path))[0]))
+    for path in paths:
         name = os.path.splitext(os.path.basename(path))[0]
         if name == "status":
             continue
@@ -213,7 +226,7 @@ def main():
     parser.add_argument("--input", help="game data of the measured release")
     parser.add_argument("--seed", type=int, default=12345)
     parser.add_argument("--chunk", type=int, nargs=2, default=[0, 0])
-    parser.add_argument("--version", default="26.4", help="release the measurement names")
+    parser.add_argument("--version", default="26.4.1", help="release the measurement names")
     parser.add_argument("--extract-seconds", help="time the data extraction took")
     parser.add_argument("--server-seconds", help="time the real server took")
     parser.add_argument("--terila-seconds", help="time this generator took")
