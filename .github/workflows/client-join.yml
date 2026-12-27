@@ -13,6 +13,10 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+# Read-only token: the job checks out the repo and never writes back.
+permissions:
+  contents: read
+
 env:
   EXTRACTOR_REPOSITORY: "https://github.com/melikeymen/terila-data-extractor.git"
 
