@@ -141,8 +141,8 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             bash -c 'glxinfo -B; echo "=== visuals ==="; glxinfo | grep -A40 -i "visual" | head -60'
-          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             vulkaninfo --summary | head -40 || true
+          xvfb-run -a -s "-screen 0 1280x720x32 +extension GLX +render"             bash -c 'glxinfo -B; echo "=== visuals ==="; glxinfo | grep -A40 -i "visual" | head -60'
+          xvfb-run -a -s "-screen 0 1280x720x32 +extension GLX +render"             vulkaninfo --summary | head -40 || true
 
       - name: Join with the vanilla client
         shell: bash
