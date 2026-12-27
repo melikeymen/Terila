@@ -51,9 +51,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The extracted data only depends on the extractor release, so it is cached per
+      # (minecraft version, extractor ref). The key is exact on purpose: no
+      # restore-keys fallback, so a stale extractor output is never reused and each
+      # version keeps a single entry for its newest extractor tag.
+      - name: Restore the extracted game data
+        id: game-input
+        uses: actions/cache/restore@v4
+        with:
+          path: input/${{ matrix.version }}
+          key: game-input-${{ matrix.version }}-${{ matrix.extractor_ref }}
+
       # Same data production as update-status: the extractor tag decides which release
       # is extracted and the output lands in that release's own input directory.
       - name: Extract the game data into input/${{ matrix.version }}
+        if: steps.game-input.outputs.cache-hit != 'true'
         shell: bash
         run: |
           git clone --depth 1 --branch "${{ matrix.extractor_ref }}" \
@@ -63,10 +75,18 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/input"
           mv build/extractor_output "$GITHUB_WORKSPACE/input/${{ matrix.version }}"
 
+      - name: Save the extracted game data
+        if: steps.game-input.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: input/${{ matrix.version }}
+          key: game-input-${{ matrix.version }}-${{ matrix.extractor_ref }}
+
       - name: Configure and build terila
         shell: bash
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release             -DTERILA_MC_TARGET=${{ matrix.version }} -S .
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug \
+            -DTERILA_MC_TARGET=${{ matrix.version }} -S .
           cmake --build build --parallel 4 --target terila
 
       - name: Write the server configuration
