@@ -493,14 +493,6 @@ namespace terila::world::worldgen {
             return nether_fossils_;
         }
 
-        // The jigsaw and whole-template types, exposed for tests that pin one type.
-        const std::vector<RuinedPortalType>& portals() const { return portals_; }
-        const std::vector<ShipwreckType>& wrecks() const { return wrecks_; }
-        const std::vector<JigsawStructureType>& jigsaws() const { return jigsaws_; }
-        const std::vector<IglooType>& igloos() const { return igloos_; }
-        const std::vector<OceanRuinType>& ocean_ruins() const { return ocean_ruins_; }
-        const std::vector<SwampHutType>& swamp_huts() const { return swamp_huts_; }
-
     private:
         struct MemberRef {
             enum class Kind {
