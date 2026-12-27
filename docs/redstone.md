@@ -6,6 +6,23 @@ Vanilla reference: the redstone behaviour of Minecraft 26.4
 (`net.minecraft.world.level.redstone.*`, `block.RedStoneWireBlock`,
 `block.piston.*`, `block.ObserverBlock`, `level.block.Blocks`).
 
+## Module layout
+
+`src/world/redstone.hpp` is the single entry point and includes the engine from
+`src/world/redstone/`:
+
+- `types.hpp` — directions, entity positions, variants and the state pairing tables.
+- `tables.hpp` — builders that turn registry variants into `RedstoneStates`.
+- `state_index.hpp` — the flattened state lookup tables (`StateIndex`), built once per
+  `set_states` and shared by the engine and the piston resolver.
+- `scheduler.hpp` — the due-tick ring queue (`RedstoneScheduler`), with far-job draining.
+- `piston.hpp` — the push and pull group resolver (`PistonResolver`).
+- `engine.hpp` — the `Redstone` simulation that ties the modules together.
+
+The engine also exposes a comparator analog source hook (`set_analog_source`) for
+containers whose storage lives outside the simulation, and tick counters through
+`stats()` and `reset_stats()`.
+
 The current design is sound: an overlay simulation like the fluid one, fed by
 `block_changed` notifications, with all delayed behaviour expressed as
 scheduled jobs. What follows is (A) where it diverges from vanilla, (B) where

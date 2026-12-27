@@ -13,6 +13,14 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Redstone is split into modules under `src/world/redstone/`: shared types, the registry
+  table builders, the flattened `StateIndex` lookups, the `RedstoneScheduler` due-tick
+  queue, the `PistonResolver` move resolver and the `Redstone` engine, with
+  `src/world/redstone.hpp` kept as the single include. A comparator now reads an analog
+  container signal through `set_analog_source`, so chests and furnaces can feed compare
+  and subtract circuits, and `stats()` / `reset_stats()` expose tick, evaluation, schedule
+  and write counters. The redstone suite grows from 53 to 65 cases with analog comparator,
+  scheduler, state index, piston resolver and stats coverage.
 - Version-specific tests now cover what changes between 26.3, 26.4 and 26.4.1. A new
   `release_test.cpp` checks the version table rows, protocol and data version values, the
   26.4 feature flags, the login connection options byte, the spawn info with or without a
