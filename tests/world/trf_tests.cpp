@@ -7,6 +7,7 @@
 #include "world/trf/trf_region.hpp"
 #include "world/trf/trf_slot.hpp"
 #include "world/trf/trf_store.hpp"
+#include "version/mc_version.hpp"
 
 #include <array>
 #include <atomic>
@@ -1312,4 +1313,130 @@ TEST(TrfStoreTest, PeekReportsTheSlotsFlagsWithoutReadingIt) {
     const auto absent = store.peek_chunk(400, 400);
     ASSERT_TRUE(absent.has_value());
     EXPECT_FALSE(absent->present);
+}
+
+TEST(TrfProtocolTest, HeaderNamesTheCompiledProtocol) {
+    EXPECT_EQ(trf::protocol_version,
+        static_cast<std::uint16_t>(terila::version::protocol()));
+    trf::Header header;
+    EXPECT_EQ(header.protocol_version, trf::protocol_version);
+}
+
+TEST(TrfProtocolTest, ProtocolVersionIsExactPerRelease) {
+#if TERILA_MC_IS(26, 3, 0)
+    EXPECT_EQ(trf::protocol_version, 777);
+#elif TERILA_MC_IS(26, 4, 0)
+    EXPECT_EQ(trf::protocol_version, 778);
+#elif TERILA_MC_IS(26, 4, 1)
+    EXPECT_EQ(trf::protocol_version, 779);
+#endif
+}
+
+TEST(TrfProtocolTest, HeaderRoundTripsTheProtocolField) {
+    trf::Header header;
+    std::array<std::byte, trf::header_size> bytes{};
+    header.encode(bytes);
+
+    const auto low = static_cast<std::uint16_t>(bytes[0x060]);
+    const auto high = static_cast<std::uint16_t>(bytes[0x061]);
+    EXPECT_EQ(static_cast<std::uint16_t>(low | (high << 8)), trf::protocol_version);
+
+    const auto decoded = trf::Header::decode(bytes);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->protocol_version, trf::protocol_version);
+}
+
+TEST(TrfProtocolTest, RejectsAHeaderFromANewerProtocol) {
+    trf::Header header;
+    header.protocol_version = static_cast<std::uint16_t>(trf::protocol_version + 1);
+    std::array<std::byte, trf::header_size> bytes{};
+    header.encode(bytes);
+
+    const auto decoded = trf::Header::decode(bytes);
+    ASSERT_FALSE(decoded.has_value());
+    EXPECT_EQ(decoded.error().code, trf::TrfErrorCode::UnsupportedFormat);
+}
+
+TEST(TrfProtocolTest, RejectsAHeaderFromAnOlderProtocol) {
+    trf::Header header;
+    header.protocol_version = static_cast<std::uint16_t>(trf::protocol_version - 1);
+    std::array<std::byte, trf::header_size> bytes{};
+    header.encode(bytes);
+
+    const auto decoded = trf::Header::decode(bytes);
+    ASSERT_FALSE(decoded.has_value());
+    EXPECT_EQ(decoded.error().code, trf::TrfErrorCode::UnsupportedFormat);
+}
+
+TEST(TrfProtocolTest, RejectsThe26_3ProtocolOnALaterTarget) {
+    if (TERILA_MC_IS(26, 3, 0)) {
+        GTEST_SKIP() << "this build speaks 26.3";
+    }
+    trf::Header header;
+    header.protocol_version = 777;
+    std::array<std::byte, trf::header_size> bytes{};
+    header.encode(bytes);
+
+    const auto decoded = trf::Header::decode(bytes);
+    ASSERT_FALSE(decoded.has_value());
+    EXPECT_EQ(decoded.error().code, trf::TrfErrorCode::UnsupportedFormat);
+}
+
+TEST(TrfProtocolTest, RejectsThe26_4ProtocolOn26_4_1) {
+    if (!TERILA_MC_IS(26, 4, 1)) {
+        GTEST_SKIP() << "this build is not 26.4.1";
+    }
+    trf::Header header;
+    header.protocol_version = 778;
+    std::array<std::byte, trf::header_size> bytes{};
+    header.encode(bytes);
+
+    const auto decoded = trf::Header::decode(bytes);
+    ASSERT_FALSE(decoded.has_value());
+    EXPECT_EQ(decoded.error().code, trf::TrfErrorCode::UnsupportedFormat);
+}
+
+TEST(TrfProtocolTest, AcceptedHeaderLeavesEveryOtherFieldIntact) {
+    trf::Header header;
+    header.generator_version = 5;
+    header.generator_id = 77;
+    header.region_x = -4;
+    header.region_z = 9;
+    std::array<std::byte, trf::header_size> bytes{};
+    header.encode(bytes);
+
+    const auto decoded = trf::Header::decode(bytes);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->protocol_version, trf::protocol_version);
+    EXPECT_EQ(decoded->generator_version, 5);
+    EXPECT_EQ(decoded->generator_id, 77u);
+    EXPECT_EQ(decoded->region_x, -4);
+    EXPECT_EQ(decoded->region_z, 9);
+}
+
+TEST(TrfProtocolTest, RegionHeaderCarriesTheCompiledProtocol) {
+    TempDir dir;
+    auto opened = trf::TrfRegion::open(dir.path() / "r.0.0.trf", region_options());
+    ASSERT_TRUE(opened.has_value()) << trf::to_string(opened.error().code);
+    auto& region = **opened;
+    EXPECT_EQ(region.header().protocol_version, trf::protocol_version);
+
+    ASSERT_TRUE(region.save_chunk(0, 0, as_span(payload_bytes(128, 1)),
+        trf::chunk_flags(false, true, false)).has_value());
+    EXPECT_EQ(region.header().protocol_version, trf::protocol_version);
+}
+
+TEST(TrfProtocolTest, ReopenedRegionKeepsItsProtocolCheck) {
+    TempDir dir;
+    const auto path = dir.path() / "r.0.0.trf";
+    {
+        auto opened = trf::TrfRegion::open(path, region_options());
+        ASSERT_TRUE(opened.has_value());
+        ASSERT_TRUE((*opened)->save_chunk(0, 0, as_span(payload_bytes(64, 2)),
+            trf::chunk_flags(false, true, false)).has_value());
+        (*opened)->close();
+    }
+    auto reopened = trf::TrfRegion::open(path, region_options());
+    ASSERT_TRUE(reopened.has_value()) << trf::to_string(reopened.error().code);
+    EXPECT_EQ((*reopened)->header().protocol_version, trf::protocol_version);
 }

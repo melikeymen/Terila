@@ -506,6 +506,7 @@ endif()
 
 add_executable(protocol_tests
     "tests/protocol/inbound_play_test.cpp"
+    "tests/protocol/release_test.cpp"
     "tests/protocol/version_test.cpp"
     "tests/protocol/varint_test.cpp"
     "tests/protocol/string_test.cpp"
@@ -980,6 +981,7 @@ endif()
 # by accident. The per-suite targets stay, because a focused run still rebuilds far less.
 add_executable(all_tests
     "tests/protocol/inbound_play_test.cpp"
+    "tests/protocol/release_test.cpp"
     "tests/protocol/version_test.cpp"
     "tests/protocol/varint_test.cpp"
     "tests/protocol/string_test.cpp"

@@ -93,3 +93,46 @@ TEST(Version, the_floor_keeps_its_features) {
 TEST(Version, connection_options_follow_the_target) {
     EXPECT_EQ(has_connection_options, TERILA_MC_AT_LEAST(26, 4, 0));
 }
+
+TEST(Version, every_row_has_a_unique_code) {
+    for (std::size_t i = 0; i < terila::version::row_count; ++i) {
+        for (std::size_t j = i + 1; j < terila::version::row_count; ++j) {
+            EXPECT_NE(terila::version::table[i].code, terila::version::table[j].code);
+        }
+    }
+}
+
+TEST(Version, rows_name_themselves_and_their_known_packs) {
+    for (std::size_t i = 0; i < terila::version::row_count; ++i) {
+        const auto& row = terila::version::table[i];
+        EXPECT_FALSE(row.name.empty());
+        EXPECT_EQ(row.name, row.known_packs);
+        EXPECT_GT(row.number, 0);
+        EXPECT_GT(row.data_version, 0);
+    }
+}
+
+TEST(Version, protocol_numbers_are_ordered_like_the_codes) {
+    for (std::size_t i = 1; i < terila::version::row_count; ++i) {
+        EXPECT_LT(terila::version::table[i - 1].number, terila::version::table[i].number);
+        EXPECT_LT(terila::version::table[i - 1].data_version, terila::version::table[i].data_version);
+    }
+}
+
+TEST(Version, target_matches_its_own_protocol_only) {
+    EXPECT_TRUE(terila::version::matches_source(terila::version::protocol()));
+    EXPECT_FALSE(terila::version::matches_source(terila::version::protocol() + 1));
+    EXPECT_FALSE(terila::version::matches_source(terila::version::protocol() - 1));
+}
+
+TEST(Version, target_index_stays_inside_the_table) {
+    EXPECT_LT(terila::version::target_index, terila::version::row_count);
+    EXPECT_EQ(terila::version::table[terila::version::target_index].code, TERILA_MC_TARGET);
+}
+
+TEST(Version, at_least_and_is_agree_on_the_target) {
+    EXPECT_TRUE(TERILA_MC_AT_LEAST(26, 3, 0));
+    EXPECT_EQ(TERILA_MC_IS(26, 4, 1), TERILA_MC_TARGET == TERILA_MC_CODE(26, 4, 1));
+    EXPECT_EQ(TERILA_MC_IS(26, 4, 0), TERILA_MC_TARGET == TERILA_MC_CODE(26, 4, 0));
+    EXPECT_EQ(TERILA_MC_IS(26, 3, 0), TERILA_MC_TARGET == TERILA_MC_CODE(26, 3, 0));
+}

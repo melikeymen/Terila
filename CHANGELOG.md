@@ -13,6 +13,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Version-specific tests now cover what changes between 26.3, 26.4 and 26.4.1. A new
+  `release_test.cpp` checks the version table rows, protocol and data version values, the
+  26.4 feature flags, the login connection options byte, the spawn info with or without a
+  seed in login and respawn, and the 26.4 command argument and suggestion entries. The chunk
+  tests check the per-block biome container on 26.4 against the four-block cells on 26.3,
+  the direct palette markers and malformed containers; the TRF tests check that the stored
+  protocol version follows the target and rejects other releases. Further cases cover login,
+  respawn and status field edges for the compiled release. `protocol_tests` grows from 354
+  to 447 cases, `chunk_tests` from 365 to 394 and `trf_tests` from 52 to 62.
 - The protocol test suite covers more of the wire layer: primitive and varint boundaries,
   string length limits and NUL rejection, UUID hex parsing and formatting, packet framing
   errors, status response escaping and malformed JSON, handshake port and payload edges,
