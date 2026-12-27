@@ -19,7 +19,7 @@ env:
 jobs:
   join:
     name: ${{ matrix.version }} vanilla client
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -62,8 +62,8 @@ jobs:
       - name: Configure and build terila
         shell: bash
         run: |
-          cmake -B build -DTERILA_MC_TARGET=${{ matrix.version }} -S .
-          cmake --build build --parallel 4 --config Release --target terila
+          cmake -B build -DCMAKE_BUILD_TYPE=Release             -DTERILA_MC_TARGET=${{ matrix.version }} -S .
+          cmake --build build --parallel 4 --target terila
 
       - name: Write the server configuration
         shell: bash
@@ -85,15 +85,14 @@ jobs:
       - name: Start the server
         shell: bash
         run: |
-          ./build/Release/terila.exe > server.log 2>&1 &
+          ./build/terila > server.log 2>&1 &
           echo $! > server.pid
           for i in $(seq 1 120); do
             if grep -q "listening on" server.log; then
               echo "server is up"
               exit 0
             fi
-            # terila.exe is a native process: tasklist is the reliable liveness check.
-            if ! tasklist //FI "IMAGENAME eq terila.exe" //NH 2>/dev/null | grep -q terila.exe; then
+            if ! kill -0 "$(cat server.pid)" 2>/dev/null; then
               echo "server exited during startup" >&2
               cat server.log >&2
               exit 1
@@ -104,22 +103,31 @@ jobs:
           cat server.log >&2
           exit 1
 
+      # The runner has no GPU: Xvfb gives the client a display and Mesa's llvmpipe
+      # provides the OpenGL 3.2+ context LWJGL needs.
+      - name: Install the headless GL stack
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libglib2.0-0 libx11-6 libxrandr2 libxrender1 libxtst6 libxi6 libxcursor1 libxinerama1 libxfixes3
+
       - name: Join with the vanilla client
         shell: bash
         id: probe
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           python tools/ci/vanilla_client_probe.py \
             --version "${{ matrix.version }}" \
             --host 127.0.0.1 --port 25565 \
             --server-log server.log \
             --workdir "$RUNNER_TEMP/probe" \
-            --timeout 600
+            --timeout 900 --xvfb
 
       - name: Stop the server
         if: always()
         shell: bash
         run: |
-          taskkill //F //IM terila.exe 2>/dev/null || kill "$(cat server.pid)" 2>/dev/null || true
+          kill "$(cat server.pid)" 2>/dev/null || pkill -f "build/terila" 2>/dev/null || true
 
       - name: Upload the join report and crash artifacts
         if: failure()

@@ -208,10 +208,10 @@ def prepare_client(vjson: dict, work: Path) -> dict:
 
 
 def launch_client(info: dict, host: str, port: int, work: Path,
-                  java: str) -> subprocess.Popen:
+                  java: str, xvfb: bool) -> subprocess.Popen:
     cp = os.pathsep.join(str(p) for p in info["classpath"])
     uuid_str = str(uuid.uuid4())
-    cmd = [
+    cmd = (["xvfb-run", "-a"] if xvfb else []) + [
         java,
         "-Xmx4G",
         f"-Djava.library.path={info['natives']}",
@@ -226,7 +226,6 @@ def launch_client(info: dict, host: str, port: int, work: Path,
         "--gameDir", str(info["game_dir"]),
         "--assetsDir", str(info["assets"]),
         "--assetIndex", info["asset_index"],
-        "--userType", "legacy",
         "--versionType", "release",
         "--quickPlayMultiplayer", f"{host}:{port}",
         "--width", "854",
@@ -272,6 +271,8 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=420,
                     help="seconds to wait for the join")
     ap.add_argument("--java", default=shutil.which("java") or "java")
+    ap.add_argument("--xvfb", action="store_true",
+                    help="wrap the client in xvfb-run for headless Linux runners")
     args = ap.parse_args()
 
     work = args.workdir
@@ -279,7 +280,7 @@ def main() -> int:
     cache = work / "cache"
     info = prepare_client(load_version(args.version, cache), work)
 
-    proc = launch_client(info, args.host, args.port, work, args.java)
+    proc = launch_client(info, args.host, args.port, work, args.java, args.xvfb)
     report = {"version": info["version"], "host": args.host, "port": args.port,
               "joined": False, "reason": "", "seconds": 0.0}
     start = time.time()
