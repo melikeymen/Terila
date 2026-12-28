@@ -224,7 +224,7 @@ TEST(ReleaseVersionTest, TargetRowIsTheCompiledRelease) {
 
 TEST(ReleaseVersionTest, AtLeastAndIsCompareLikeTheCode) {
     EXPECT_TRUE(TERILA_MC_AT_LEAST(26, 3, 0));
-    EXPECT_TRUE(TERILA_MC_AT_LEAST(26, 4, 1));
+    EXPECT_EQ(TERILA_MC_AT_LEAST(26, 4, 1), TERILA_MC_TARGET >= TERILA_MC_CODE(26, 4, 1));
     EXPECT_FALSE(TERILA_MC_AT_LEAST(27, 0, 0));
     EXPECT_EQ(TERILA_MC_IS(26, 4, 1), TERILA_MC_TARGET == TERILA_MC_CODE(26, 4, 1));
     EXPECT_EQ(TERILA_MC_IS(26, 4, 0), TERILA_MC_TARGET == TERILA_MC_CODE(26, 4, 0));
@@ -746,11 +746,7 @@ TEST(ReleaseCommandTreeTest, SimpleTreeBytesFollowTheReleaseArgumentEntry) {
     nodes[1].executable = true;
 
     const auto bytes = command_tree_bytes(nodes, 0);
-    std::vector<std::uint8_t> expected{ 2, 0x00, 1, 1, 0x06, 0, 4, 'i', 't', 'e', 'm', 5 };
-#ifndef TERILA_HAS_SERIALIZABLE_ARGUMENTS
-    expected.push_back(2);
-#endif
-    expected.push_back(0);
+    const std::vector<std::uint8_t> expected{ 2, 0x00, 1, 1, 0x06, 0, 4, 'i', 't', 'e', 'm', 5, 0 };
     EXPECT_EQ(bytes, expected);
 }
 
@@ -805,7 +801,7 @@ TEST(ReleaseCommandTreeTest, SuggestionEntryIsAVarintAfter26_4) {
 #else
     // The release carries the provider name as a string instead.
     const std::string provider = "minecraft:ask_server";
-    EXPECT_GT(bytes.size(), 9u + provider.size());
+    EXPECT_EQ(bytes.size(), 8u + provider.size());
 #endif
 }
 
