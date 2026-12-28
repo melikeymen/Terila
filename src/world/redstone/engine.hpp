@@ -151,11 +151,17 @@ namespace terila::world {
 
         // A block changed: the cell, its six neighbours and the cells around whatever this
         // block strongly powers all get a fresh look.
-        void block_changed(const BlockPos& pos) {
+        // external=true means the change came from outside the engine (a world edit the
+        // redstone layer did not write itself), so every cached read may be stale. Engine
+        // writes go through write_raw, which refreshes the one cell it touched, and call
+        // this with external=false to keep the cache alive for the rest of the tick.
+        void block_changed(const BlockPos& pos, bool external = true) {
             if (!inside(pos)) {
                 return;
             }
-            invalidate_cells();
+            if (external) {
+                invalidate_cells();
+            }
             const std::int32_t state = state_at(pos);
             const auto key = key_of(pos);
             if (kind_of(state) == Kind::Observer) {
@@ -806,7 +812,15 @@ namespace terila::world {
             }
             world_->set(pos, state);
             ++stats_.writes;
-            invalidate_cells();
+            // Refresh just this cell's cached read instead of bumping the epoch: every
+            // other cached cell still describes the world correctly.
+            const std::uint64_t key = key_of(pos);
+            const std::size_t slot = static_cast<std::size_t>(
+                (key * 0x9E3779B97F4A7C15ull) >> (64 - kCellCacheBits));
+            cache_keys_[slot] = key;
+            cache_states_[slot] = state;
+            cache_epochs_[slot] = cell_epoch_;
+            note_sky_write(pos, state);
             if (sink_) {
                 sink_(pos, state);
             }
@@ -817,7 +831,7 @@ namespace terila::world {
             if (!write_raw(pos, state)) {
                 return false;
             }
-            block_changed(pos);
+            block_changed(pos, false);
             return true;
         }
 
@@ -871,7 +885,7 @@ namespace terila::world {
             move_group(move, dir);
             write_raw(neighbour(pos, dir), head->second);
             write_raw(pos, extended);
-            block_changed(pos);
+            block_changed(pos, false);
             for (const auto& cell : move.destroyed) {
                 block_changed(cell);
             }
@@ -1336,13 +1350,66 @@ namespace terila::world {
 
         // A daylight detector reads the sky directly above it: a solid block anywhere on
         // that column hides the sun, otherwise the day cycle decides the level.
-        bool sky_visible(const BlockPos& pos) const {
-            for (std::int32_t y = pos.y + 1; y <= max_y_; ++y) {
+        // A daylight detector only cares whether any solid cell sits above it in the
+        // column, so the highest solid Y is cached per column for the current epoch.
+        // Entries carry the epoch: external changes bump it and stale tops recompute
+        // lazily, while engine writes keep it correct through note_sky_write.
+        struct SkyColumn {
+            // Highest solid Y in the column, or min_y_ - 1 when the sky is open.
+            std::int32_t top = -1;
+            std::uint32_t epoch = 0;
+        };
+
+        static std::uint64_t column_key(const BlockPos& pos) noexcept {
+            const auto x = static_cast<std::uint64_t>(
+                static_cast<std::uint32_t>(pos.x) & 0x3FFFFFFu);
+            const auto z = static_cast<std::uint64_t>(
+                static_cast<std::uint32_t>(pos.z) & 0x3FFFFFFu);
+            return (x << 26) | z;
+        }
+
+        std::int32_t sky_top_y(const BlockPos& pos) const {
+            const std::uint64_t col = column_key(pos);
+            const auto it = sky_top_.find(col);
+            if (it != sky_top_.end() && it->second.epoch == cell_epoch_) {
+                return it->second.top;
+            }
+            std::int32_t top = min_y_ - 1;
+            for (std::int32_t y = max_y_; y >= min_y_; --y) {
                 if (has_flag(state_at(BlockPos{ pos.x, y, pos.z }), kFlagSolid)) {
-                    return false;
+                    top = y;
+                    break;
                 }
             }
-            return true;
+            if (sky_top_.size() >= 8192) {
+                // Stale entries accumulate across epochs; drop them rather than grow
+                // the map without bound in long-running worlds.
+                sky_top_.clear();
+            }
+            sky_top_[col] = SkyColumn{ top, cell_epoch_ };
+            return top;
+        }
+
+        void note_sky_write(const BlockPos& pos, std::int32_t state) const {
+            const std::uint64_t col = column_key(pos);
+            const auto it = sky_top_.find(col);
+            if (it == sky_top_.end() || it->second.epoch != cell_epoch_) {
+                return;
+            }
+            if (has_flag(state, kFlagSolid)) {
+                if (pos.y > it->second.top) {
+                    it->second.top = pos.y;
+                }
+            }
+            else if (it->second.top == pos.y) {
+                // The column's highest solid cell is gone; drop the entry so the next
+                // query rescans and finds the new top.
+                sky_top_.erase(it);
+            }
+        }
+
+        bool sky_visible(const BlockPos& pos) const {
+            return pos.y >= sky_top_y(pos);
         }
 
         // Fifteen at noon, zero at midnight, following the sun's height through the day.
@@ -1969,6 +2036,7 @@ namespace terila::world {
         std::int64_t time_of_day_ = 6000;
         bool ticking_ = false;
         mutable int probe_depth_ = 0;
+        mutable std::unordered_map<std::uint64_t, SkyColumn> sky_top_;
         mutable std::array<std::uint64_t, kCellCacheSize> cache_keys_{};
         mutable std::array<std::int32_t, kCellCacheSize> cache_states_{};
         mutable std::array<std::uint32_t, kCellCacheSize> cache_epochs_{};
