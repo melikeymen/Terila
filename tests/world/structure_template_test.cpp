@@ -2195,4 +2195,309 @@ namespace {
         }
     }
 
+    TEST(TemplateStructureTest, DesertPyramidBuildsSteppedPlanWithTrapAndArchaeology) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::DesertPyramidType;
+        using terila::world::worldgen::LegacyRandom;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        StructureSpread spread;
+        spread.spacing = 32;
+        spread.separation = 8;
+        DesertPyramidType type(spread, {}, resolve);
+
+        const auto orientation_of = [](std::uint64_t seed) {
+            LegacyRandom random;
+            random.set_large_feature_seed(static_cast<std::int64_t>(seed), 0, 0);
+            return random.next_int(4);
+        };
+        std::uint64_t north_seed = 0;
+        std::uint64_t east_seed = 0;
+        for (std::uint64_t index = 1; index < 200 && (north_seed == 0 || east_seed == 0);
+             ++index) {
+            const std::uint64_t seed = 0x9E3779B97F4A7C15ull * index;
+            const int orientation = orientation_of(seed);
+            if (orientation == 0 && north_seed == 0) north_seed = seed;
+            if (orientation == 1 && east_seed == 0) east_seed = seed;
+        }
+        ASSERT_NE(north_seed, 0u);
+        ASSERT_NE(east_seed, 0u);
+
+        const auto site_for = [](std::uint64_t seed) {
+            SiteQuery site;
+            site.seed = seed;
+            site.chunk_x = 0;
+            site.chunk_z = 0;
+            site.origin_x = 0;
+            site.origin_z = 0;
+            site.centre_x = 8;
+            site.centre_z = 8;
+            site.sea_level = 63;
+            site.ground = 70;
+            site.world_min_y = -64;
+            site.world_top_y = 320;
+            site.terrain_top = [](std::int32_t, std::int32_t) { return 70; };
+            site.world_surface_top = [](std::int32_t, std::int32_t) { return 70; };
+            return site;
+        };
+        const auto cell_at = [](const terila::world::worldgen::PieceView& piece,
+                                 std::int32_t wx, std::int32_t wy, std::int32_t wz) {
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                std::int32_t x = 0, y = 0, z = 0;
+                terila::world::worldgen::cell_world_position(piece, cell, x, y, z);
+                if (x == wx && y == wy && z == wz) {
+                    return cell.state;
+                }
+            }
+            return std::int32_t{ -1 };
+        };
+        const auto sink_of = [](std::uint64_t seed) {
+            LegacyRandom random;
+            random.set_large_feature_seed(static_cast<std::int64_t>(seed), 0, 0);
+            random.next_int(4);
+            return random.next_int(3);
+        };
+
+        const auto& sandstone = resolve("minecraft:sandstone");
+        const auto& cut = resolve("minecraft:cut_sandstone");
+        const auto& orange = resolve("minecraft:orange_terracotta");
+        const auto& blue = resolve("minecraft:blue_terracotta");
+        const auto& tnt = resolve("minecraft:tnt[unstable=false]");
+        const auto& plate = resolve("minecraft:stone_pressure_plate[powered=false]");
+        const auto& sand = resolve("minecraft:sand");
+        const auto& suspicious = resolve("minecraft:suspicious_sand");
+
+        // Facing north fills x 0..20 and z 0..20 with z turned around.
+        {
+            const int base_y = 71 - sink_of(north_seed);
+            const auto plan = type.plan(site_for(north_seed));
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            EXPECT_EQ(cell_at(piece, 0, base_y - 4, 20), sandstone);
+            EXPECT_EQ(cell_at(piece, 9, base_y + 9, 11), sandstone);
+            EXPECT_EQ(cell_at(piece, 10, base_y - 11, 10), plate);
+            EXPECT_EQ(cell_at(piece, 9, base_y - 13, 11), tnt);
+            EXPECT_EQ(cell_at(piece, 10, base_y - 13, 10), tnt);
+            EXPECT_EQ(cell_at(piece, 10, base_y, 10), blue);
+            EXPECT_EQ(cell_at(piece, 10, base_y, 13), orange);
+            EXPECT_EQ(cell_at(piece, 2, base_y + 10, 20),
+                resolve("minecraft:sandstone_stairs[facing=north,half=bottom,shape=straight,"
+                        "waterlogged=false]"));
+            EXPECT_EQ(cell_at(piece, 8, base_y + 5, 20), cut);
+
+            std::size_t sand_count = 0;
+            std::size_t suspicious_count = 0;
+            std::size_t chest_count = 0;
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                if (cell.state == sand) ++sand_count;
+                if (cell.state == suspicious) ++suspicious_count;
+            }
+            for (const std::string facing : { "north", "east", "south", "west" }) {
+                const std::int32_t chest_state = resolve(
+                    "minecraft:chest[facing=" + facing + ",type=single,waterlogged=false]");
+                for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                    if (cell.state == chest_state) ++chest_count;
+                }
+            }
+            EXPECT_EQ(chest_count, 4u);
+            EXPECT_GE(suspicious_count, 6u);
+            EXPECT_LE(suspicious_count, 8u);
+            EXPECT_GT(sand_count, 20u);
+        }
+
+        // Facing east swaps the footprint axes and turns the stairs a quarter turn.
+        {
+            const int base_y = 71 - sink_of(east_seed);
+            const auto plan = type.plan(site_for(east_seed));
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            EXPECT_EQ(cell_at(piece, 0, base_y + 10, 2),
+                resolve("minecraft:sandstone_stairs[facing=east,half=bottom,shape=straight,"
+                        "waterlogged=false]"));
+            EXPECT_EQ(cell_at(piece, 9, base_y + 9, 9), sandstone);
+        }
+
+        // A footprint whose lowest corner sits below sea level is left out.
+        {
+            SiteQuery flooded = site_for(north_seed);
+            flooded.sea_level = 71;
+            EXPECT_TRUE(type.plan(flooded).pieces.empty());
+        }
+    }
+
+    TEST(TemplateStructureTest, JungleTempleLaysMossyStoneWithTrapsAndChests) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::worldgen::JungleTempleType;
+        using terila::world::worldgen::LegacyRandom;
+        using terila::world::worldgen::SiteQuery;
+        using terila::world::worldgen::StructureSpread;
+        using terila::world::worldgen::template_state_id;
+        terila::data::RegistryData registry;
+        ASSERT_TRUE(vanilla_registry(registry));
+        const auto resolve = [&registry](std::string_view text) {
+            return template_state_id(text, registry.block_states, registry.block_state_ids);
+        };
+        StructureSpread spread;
+        spread.spacing = 32;
+        spread.separation = 8;
+        JungleTempleType type(spread, {}, resolve);
+
+        const auto orientation_of = [](std::uint64_t seed) {
+            LegacyRandom random;
+            random.set_large_feature_seed(static_cast<std::int64_t>(seed), 0, 0);
+            return random.next_int(4);
+        };
+        std::uint64_t north_seed = 0;
+        std::uint64_t east_seed = 0;
+        for (std::uint64_t index = 1; index < 200 && (north_seed == 0 || east_seed == 0);
+             ++index) {
+            const std::uint64_t seed = 0x9E3779B97F4A7C15ull * index;
+            const int orientation = orientation_of(seed);
+            if (orientation == 0 && north_seed == 0) north_seed = seed;
+            if (orientation == 1 && east_seed == 0) east_seed = seed;
+        }
+        ASSERT_NE(north_seed, 0u);
+        ASSERT_NE(east_seed, 0u);
+
+        const auto site_for = [](std::uint64_t seed) {
+            SiteQuery site;
+            site.seed = seed;
+            site.chunk_x = 0;
+            site.chunk_z = 0;
+            site.origin_x = 0;
+            site.origin_z = 0;
+            site.centre_x = 8;
+            site.centre_z = 8;
+            site.sea_level = 63;
+            site.ground = 70;
+            site.world_min_y = -64;
+            site.world_top_y = 320;
+            site.terrain_top = [](std::int32_t, std::int32_t) { return 70; };
+            site.world_surface_top = [](std::int32_t, std::int32_t) { return 70; };
+            return site;
+        };
+        const auto cell_at = [](const terila::world::worldgen::PieceView& piece,
+                                 std::int32_t wx, std::int32_t wy, std::int32_t wz) {
+            for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                std::int32_t x = 0, y = 0, z = 0;
+                terila::world::worldgen::cell_world_position(piece, cell, x, y, z);
+                if (x == wx && y == wy && z == wz) {
+                    return cell.state;
+                }
+            }
+            return std::int32_t{ -1 };
+        };
+
+        const auto& cobble = resolve("minecraft:cobblestone");
+        const auto& mossy = resolve("minecraft:mossy_cobblestone");
+        const auto& air = resolve("minecraft:air");
+        const auto count_in_plan = [](const terila::world::worldgen::StructurePlan& plan,
+                                      std::int32_t state) {
+            std::size_t total = 0;
+            for (const auto& piece : plan.pieces) {
+                for (const auto& cell : terila::world::worldgen::template_of(piece).cells) {
+                    if (cell.state == state) {
+                        ++total;
+                    }
+                }
+            }
+            return total;
+        };
+
+        // Facing north fills x 0..11 and z 0..14 with z turned around; the floor sits at
+        // the averaged first free height 71.
+        {
+            const auto plan = type.plan(site_for(north_seed));
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            const std::int32_t floor = cell_at(piece, 0, 67, 14);
+            EXPECT_TRUE(floor == cobble || floor == mossy);
+            EXPECT_EQ(cell_at(piece, 1, 68, 6),
+                resolve("minecraft:tripwire_hook[attached=true,facing=east,powered=false]"));
+            EXPECT_EQ(cell_at(piece, 7, 68, 13),
+                resolve("minecraft:tripwire_hook[attached=true,facing=north,powered=false]"));
+            EXPECT_EQ(cell_at(piece, 2, 68, 6),
+                resolve("minecraft:tripwire[attached=true,disarmed=false,east=true,"
+                        "north=false,powered=false,south=false,west=true]"));
+            EXPECT_EQ(cell_at(piece, 9, 69, 6),
+                resolve("minecraft:sticky_piston[extended=false,facing=up]"));
+            EXPECT_EQ(cell_at(piece, 10, 69, 4),
+                resolve("minecraft:repeater[delay=1,facing=north,locked=false,"
+                        "powered=false]"));
+            EXPECT_EQ(cell_at(piece, 3, 69, 13),
+                resolve("minecraft:dispenser[facing=north,triggered=false]"));
+            EXPECT_EQ(cell_at(piece, 8, 69, 12), air);
+            EXPECT_EQ(cell_at(piece, 8, 69, 2),
+                resolve("minecraft:lever[face=wall,facing=north,powered=false]"));
+            std::size_t chests = 0;
+            for (const std::string facing : { "north", "east", "south", "west" }) {
+                const std::int32_t chest_state = resolve(
+                    "minecraft:chest[facing=" + facing + ",type=single,waterlogged=false]");
+                if (cell_at(piece, 8, 68, 11) == chest_state) ++chests;
+                if (cell_at(piece, 9, 68, 4) == chest_state) ++chests;
+            }
+            EXPECT_EQ(chests, 2u);
+            EXPECT_GE(count_in_plan(plan, cobble), 1u);
+            EXPECT_GE(count_in_plan(plan, mossy), 1u);
+        }
+
+        // Facing east swaps the footprint axes and turns every directional state.
+        {
+            const auto plan = type.plan(site_for(east_seed));
+            ASSERT_EQ(plan.pieces.size(), 1u);
+            const auto& piece = plan.pieces.front();
+            EXPECT_EQ(cell_at(piece, 6, 80, 5),
+                resolve("minecraft:cobblestone_stairs[facing=east,half=bottom,shape=straight,"
+                        "waterlogged=false]"));
+            EXPECT_EQ(cell_at(piece, 8, 69, 10),
+                resolve("minecraft:sticky_piston[extended=false,facing=north]"));
+            EXPECT_EQ(cell_at(piece, 8, 68, 1),
+                resolve("minecraft:tripwire_hook[attached=true,facing=south,powered=false]"));
+        }
+
+        // A footprint below sea level is rejected.
+        {
+            SiteQuery flooded = site_for(north_seed);
+            flooded.sea_level = 71;
+            EXPECT_TRUE(type.plan(flooded).pieces.empty());
+        }
+    }
+
+    TEST(TemplateStructureTest, StructuresReadDesertPyramidsAndJungleTemplesFromTheData) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::DimensionKind;
+        using terila::world::worldgen::StateRotator;
+        using terila::world::worldgen::StateTextResolver;
+        using terila::world::worldgen::Structures;
+        using terila::world::worldgen::built_structures;
+        const auto any_block = [](std::string_view) -> std::optional<std::int32_t> {
+            return 5;
+        };
+        const auto every_biome = [](std::string_view) { return 100; };
+        Structures overworld;
+        ASSERT_TRUE(overworld.init(1337, any_block, every_biome, built_structures(),
+            StateTextResolver{}, StateRotator{}, true, DimensionKind::Overworld));
+        EXPECT_EQ(overworld.desert_pyramids().size(), 1u);
+        EXPECT_EQ(overworld.jungle_temples().size(), 1u);
+        EXPECT_EQ(overworld.desert_pyramids().front().spread().spacing, 32);
+        EXPECT_EQ(overworld.jungle_temples().front().spread().separation, 8);
+        Structures nether;
+        ASSERT_TRUE(nether.init(1337, any_block, every_biome, {}, StateTextResolver{},
+            StateRotator{}, true, DimensionKind::Nether));
+        EXPECT_TRUE(nether.desert_pyramids().empty());
+        EXPECT_TRUE(nether.jungle_temples().empty());
+    }
+
 } // namespace

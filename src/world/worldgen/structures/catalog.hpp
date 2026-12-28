@@ -395,9 +395,10 @@ namespace terila::world::worldgen {
         return specs;
     }
 
-    // The whole-template structures that are not jigsaw assemblies: igloos, ocean ruins,
-    // swamp huts, buried treasure and nether fossils. Their data names the same fields the
-    // game's codecs read: the placement set and biomes, and the type's own settings.
+    // The structures that are not jigsaw assemblies: igloos, ocean ruins, swamp huts, buried
+    // treasure, nether fossils and the single-piece desert pyramid and jungle temple. Their
+    // data names the same fields the game's codecs read: the placement set and biomes, and
+    // the type's own settings.
     struct TemplateStructureSpec {
         std::string id;
         std::string type;
@@ -426,7 +427,8 @@ namespace terila::world::worldgen {
             const std::string type = data.value("type", std::string());
             if (type != "minecraft:igloo" && type != "minecraft:ocean_ruin" &&
                 type != "minecraft:swamp_hut" && type != "minecraft:buried_treasure" &&
-                type != "minecraft:nether_fossil") {
+                type != "minecraft:nether_fossil" && type != "minecraft:desert_pyramid" &&
+                type != "minecraft:jungle_temple") {
                 continue;
             }
             TemplateStructureSpec spec;

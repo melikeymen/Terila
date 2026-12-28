@@ -495,3 +495,28 @@ design and the gap analysis; this file is the "what exists" side.
   block or sand, and the chest goes into the scanned cell. The chest faces the opposite of
   the single solid horizontal neighbour, or falls back to the game's default facing when
   several sides are solid. Chest loot is not written.
+
+## 21. Desert pyramids and jungle temples (26.4.1)
+
+- Both types are single-piece structures read from `structures.json`: `minecraft:desert_pyramid`
+  with the `desert_pyramids` set (salt 14357617, spacing 32, separation 8) and
+  `minecraft:jungle_temple` with `jungle_temples` (salt 14357619); neither adapts terrain.
+  A site rejects the structure when the lowest of the four footprint corner surface
+  heights is below sea level.
+- The piece draws one of four horizontal orientations on the large feature random stream.
+  The desert pyramid sinks by the random 0..2 blocks the data names below the lowest ground
+  of its 21 by 21 footprint, keeps a sandstone foundation down to the first solid block, and
+  lays the stepped pyramid, entrances, orange and blue terracotta bands, the treasure
+  chamber with its four chests around the pressure plate over the TNT ring (the game's
+  one-layer cut box fills the whole ring) and the cellar with its collapsed roof wall.
+  The jungle temple sits on the averaged first free height of its 12 by 15 footprint columns
+  inside the start chunk and rolls cobblestone or mossy cobblestone per stone box cell.
+- Block states pass through the same mirror and quarter-turn table as template pieces, so
+  stairs, tripwire hooks, wires, levers, pistons, repeaters, dispensers, vines and chests
+  turn with the piece. Chest and dispenser facing is chosen from the solid horizontal
+  neighbours when exactly one side is solid, with the game's fallback chain otherwise.
+- Desert archaeology uses the positional seed at the local (14, 0, 11) corner: the collapsed
+  roof cell is suspicious sand, five to seven more come from the shuffled list of 83 buried
+  sand cells (the 75-cell box plus the eight side pillars), and the rest stays sand. The
+  jungle temple's random chest loot rolls consume one long each before the next switch,
+  keeping the random stream aligned with the game.

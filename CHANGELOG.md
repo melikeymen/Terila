@@ -13,6 +13,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Desert pyramids and jungle temples now generate in the overworld. Both are read from
+  `structures.json` and `structure_sets.json` and build their single piece from a code plan:
+  sandstone stepped pyramids with four chests, a TNT ring under the pressure plate and a
+  cellar whose sand hides suspicious sand (the collapsed roof cell plus five to seven
+  shuffled cells of the potential list), and mossy cobblestone jungle temples with a stair
+  shaft, two tripwire traps with dispensers, three levers, sticky pistons, a repeater and two
+  chests. Piece states follow the horizontal turn and mirror transform, chests and
+  dispensers face their neighbours like the game, and sites reject footprints below sea
+  level. `TemplateStructureTest` gains desert pyramid, jungle temple and catalog cases.
 - Redstone now understands tripwire strings, tripwire hooks and target blocks. Strings draw
   their sides from their neighbours, attach to hooks up to forty two cells apart, lower to
   their attached shape and turn on when a body stands on them, with disarmed strings shown

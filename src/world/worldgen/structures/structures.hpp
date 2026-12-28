@@ -17,7 +17,9 @@
 #include "world/worldgen/structures/template.hpp"
 #include "world/dimension_kind.hpp"
 #include "world/worldgen/structures/types/buried_treasure.hpp"
+#include "world/worldgen/structures/types/desert_pyramid.hpp"
 #include "world/worldgen/structures/types/igloo.hpp"
+#include "world/worldgen/structures/types/jungle_temple.hpp"
 #include "world/worldgen/structures/types/jigsaw_structure.hpp"
 #include "world/worldgen/structures/types/nether_fossil.hpp"
 #include "world/worldgen/structures/types/ocean_ruin.hpp"
@@ -126,6 +128,8 @@ namespace terila::world::worldgen {
             swamp_huts_.clear();
             buried_treasures_.clear();
             nether_fossils_.clear();
+            desert_pyramids_.clear();
+            jungle_temples_.clear();
             members_.clear();
             rotate_ = rotate;
 
@@ -286,16 +290,28 @@ namespace terila::world::worldgen {
                     members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
                         MemberRef::Kind::NetherFossil, nether_fossils_.size() - 1 });
                 }
+                else if (spec.type == "minecraft:desert_pyramid") {
+                    desert_pyramids_.emplace_back(spread, std::move(biomes), resolve);
+                    members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
+                        MemberRef::Kind::DesertPyramid, desert_pyramids_.size() - 1 });
+                }
+                else if (spec.type == "minecraft:jungle_temple") {
+                    jungle_temples_.emplace_back(spread, std::move(biomes), resolve);
+                    members_.push_back(MemberRef{ spec.id, spec.set_id, weight,
+                        MemberRef::Kind::JungleTemple, jungle_temples_.size() - 1 });
+                }
             }
             return !portals_.empty() || !wrecks_.empty() || !jigsaws_.empty() ||
                 !igloos_.empty() || !ocean_ruins_.empty() || !swamp_huts_.empty() ||
-                !buried_treasures_.empty() || !nether_fossils_.empty();
+                !buried_treasures_.empty() || !nether_fossils_.empty() ||
+                !desert_pyramids_.empty() || !jungle_temples_.empty();
         }
 
         bool empty() const {
             return portals_.empty() && wrecks_.empty() && jigsaws_.empty() &&
                 igloos_.empty() && ocean_ruins_.empty() && swamp_huts_.empty() &&
-                buried_treasures_.empty() && nether_fossils_.empty();
+                buried_treasures_.empty() && nether_fossils_.empty() &&
+                desert_pyramids_.empty() && jungle_temples_.empty();
         }
 
         // Collects every structure of this chunk and builds the beardifier of the terrain
@@ -492,6 +508,12 @@ namespace terila::world::worldgen {
         const std::vector<NetherFossilType>& nether_fossils() const {
             return nether_fossils_;
         }
+        const std::vector<DesertPyramidType>& desert_pyramids() const {
+            return desert_pyramids_;
+        }
+        const std::vector<JungleTempleType>& jungle_temples() const {
+            return jungle_temples_;
+        }
 
     private:
         struct MemberRef {
@@ -503,7 +525,9 @@ namespace terila::world::worldgen {
                 OceanRuin,
                 SwampHut,
                 BuriedTreasure,
-                NetherFossil
+                NetherFossil,
+                DesertPyramid,
+                JungleTemple
             };
             std::string id;
             std::string set_id;
@@ -524,6 +548,10 @@ namespace terila::world::worldgen {
                     return buried_treasures_[member.index].reach_chunks();
                 case MemberRef::Kind::NetherFossil:
                     return nether_fossils_[member.index].reach_chunks();
+                case MemberRef::Kind::DesertPyramid:
+                    return desert_pyramids_[member.index].reach_chunks();
+                case MemberRef::Kind::JungleTemple:
+                    return jungle_temples_[member.index].reach_chunks();
             }
             return 0;
         }
@@ -540,6 +568,10 @@ namespace terila::world::worldgen {
                     return buried_treasures_[member.index].adaptation();
                 case MemberRef::Kind::NetherFossil:
                     return nether_fossils_[member.index].adaptation();
+                case MemberRef::Kind::DesertPyramid:
+                    return desert_pyramids_[member.index].adaptation();
+                case MemberRef::Kind::JungleTemple:
+                    return jungle_temples_[member.index].adaptation();
             }
             return TerrainAdaptation::None;
         }
@@ -556,6 +588,10 @@ namespace terila::world::worldgen {
                     return buried_treasures_[member.index].wants(site);
                 case MemberRef::Kind::NetherFossil:
                     return nether_fossils_[member.index].wants(site);
+                case MemberRef::Kind::DesertPyramid:
+                    return desert_pyramids_[member.index].wants(site);
+                case MemberRef::Kind::JungleTemple:
+                    return jungle_temples_[member.index].wants(site);
             }
             return false;
         }
@@ -602,6 +638,10 @@ namespace terila::world::worldgen {
                     return buried_treasures_[member.index].plan(site);
                 case MemberRef::Kind::NetherFossil:
                     return nether_fossils_[member.index].plan(site);
+                case MemberRef::Kind::DesertPyramid:
+                    return desert_pyramids_[member.index].plan(site);
+                case MemberRef::Kind::JungleTemple:
+                    return jungle_temples_[member.index].plan(site);
             }
             return StructurePlan{};
         }
@@ -664,6 +704,8 @@ namespace terila::world::worldgen {
         std::vector<SwampHutType> swamp_huts_;
         std::vector<BuriedTreasureType> buried_treasures_;
         std::vector<NetherFossilType> nether_fossils_;
+        std::vector<DesertPyramidType> desert_pyramids_;
+        std::vector<JungleTempleType> jungle_temples_;
         std::vector<MemberRef> members_;
         StateRotator rotate_;
     };
