@@ -1,7 +1,8 @@
 #pragma once
 
 // Piston move resolution: collects the run of blocks in front of a piston, follows the
-// slime and honey attachments on its sides, and checks that the whole group fits.
+// slime and honey attachments on its sides, breaks popped blocks in the way and checks
+// that the whole group fits.
 
 #include "world/block_world.hpp"
 #include "world/redstone/state_index.hpp"
@@ -16,13 +17,24 @@ namespace terila::world {
 
     inline constexpr int kPistonMoveLimit = 12;
 
-    // The cells that leave as one piece, and the block each of them carries.
+    // The cells that leave as one piece, the block each of them carries, and the fragile
+    // cells the piston breaks instead of moving.
     struct PistonMove {
         std::vector<BlockPos> cells;
         std::vector<std::int32_t> blocks;
+        std::vector<BlockPos> destroyed;
 
         bool holds(const BlockPos& pos) const {
             for (const auto& cell : cells) {
+                if (cell.x == pos.x && cell.y == pos.y && cell.z == pos.z) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool destroys(const BlockPos& pos) const {
+            for (const auto& cell : destroyed) {
                 if (cell.x == pos.x && cell.y == pos.y && cell.z == pos.z) {
                     return true;
                 }
@@ -44,7 +56,12 @@ namespace terila::world {
         bool resolve_push(const BlockPos& body, int dir, PistonMove& move) const {
             move.cells.clear();
             move.blocks.clear();
-            if (!collect_run(move, neighbour(body, dir), dir, false)) {
+            move.destroyed.clear();
+            const BlockPos start = neighbour(body, dir);
+            if (!inside(start)) {
+                return false;
+            }
+            if (!collect_line(move, start, dir, false, false)) {
                 return false;
             }
             return group_fits(move, dir);
@@ -55,11 +72,12 @@ namespace terila::world {
         bool resolve_pull(const BlockPos& head_cell, int dir, PistonMove& move) const {
             move.cells.clear();
             move.blocks.clear();
+            move.destroyed.clear();
             const BlockPos front = neighbour(head_cell, dir);
             if (!inside(front)) {
                 return false;
             }
-            if (!collect_run(move, front, dir, true)) {
+            if (!collect_line(move, front, dir, true, false)) {
                 return false;
             }
             return group_fits(move, opposite_direction(dir));
@@ -78,25 +96,45 @@ namespace terila::world {
             return state == air_state_ || index_.has_flag(state, kFlagReplaceable);
         }
 
-        // Collects a run that starts at a cell and goes on along dir. Every sticky block on
-        // the run calls back for the runs that hold on to its sides, which is how one slime
-        // block takes a whole machine with it. A chain walks back from the head while each
-        // block before it is sticky.
-        bool collect_run(PistonMove& move, const BlockPos& start, int dir, bool chain) const {
+        // Collects a line of blocks that starts at a cell and goes on along dir. The caller
+        // asks in pull mode to walk back along a sticky chain, or in branch mode for the
+        // side runs a slime or honey block holds. A fragile cell on the line breaks; one at
+        // the start of a side run is simply left alone, like the game does.
+        bool collect_line(PistonMove& move, const BlockPos& start, int dir, bool pull,
+            bool branch) const {
             BlockPos cursor = start;
             std::int32_t previous = air_state_;
             bool first = true;
             while (inside(cursor)) {
                 const std::int32_t state = state_at_(cursor);
-                if (!first && chain && (!index_.sticky_block(previous) ||
+                if (pull && !first && (!index_.sticky_block(previous) ||
                         !index_.sticks(previous, state))) {
                     break;
                 }
-                if (is_replaceable(state) || move.holds(cursor)) {
+                if (is_replaceable(state)) {
                     break;
                 }
+                if (index_.has_flag(state, kFlagPopped)) {
+                    if (first && pull) {
+                        return false;
+                    }
+                    if (first && branch) {
+                        return true;
+                    }
+                    if (pull) {
+                        break;
+                    }
+                    move.destroyed.push_back(cursor);
+                    return true;
+                }
                 if (index_.blocked_push(state)) {
+                    if (first && branch) {
+                        return true;
+                    }
                     return false;
+                }
+                if (move.holds(cursor)) {
+                    break;
                 }
                 if (static_cast<int>(move.cells.size()) >= kPistonMoveLimit) {
                     return false;
@@ -116,7 +154,7 @@ namespace terila::world {
                         if (is_replaceable(held) || !index_.sticks(state, held)) {
                             continue;
                         }
-                        if (!collect_run(move, next, side, false)) {
+                        if (!collect_line(move, next, side, false, true)) {
                             return false;
                         }
                     }
@@ -129,14 +167,15 @@ namespace terila::world {
         }
 
         // Every cell of the group must be able to take the next cell's place. The cells the
-        // group leaves behind are free for it to move into.
+        // group leaves behind and the fragile cells it breaks are free to move into.
         bool group_fits(const PistonMove& move, int dir) const {
             for (const auto& cell : move.cells) {
                 const BlockPos next = neighbour(cell, dir);
                 if (!inside(next)) {
                     return false;
                 }
-                if (move.holds(next) || is_replaceable(state_at_(next))) {
+                if (move.holds(next) || move.destroys(next) ||
+                    is_replaceable(state_at_(next))) {
                     continue;
                 }
                 return false;

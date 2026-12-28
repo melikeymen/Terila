@@ -610,8 +610,15 @@ namespace terila::world {
         RedstoneDaylight daylight;
         RedstoneTripwire tripwire;
         RedstoneTripwireHook tripwire_hook;
+        // Copper bulbs flip their light on a rising signal and keep it after the signal
+        // falls, so the lit flag and the powered flag live in their own switches.
+        RedstoneSwitch bulb_lit;
+        RedstoneSwitch bulb_powered;
         // A target block reads a hit location as a power level 0..15.
         RedstonePlateLevels target;
+        // Analog readings a comparator takes from a block state alone: composter and
+        // cauldron levels, cake bites and a lit copper bulb.
+        std::unordered_map<std::int32_t, int> analog;
         RedstoneModes comparator_mode;
         RedstoneDelays repeater_delays;
         std::unordered_map<std::int32_t, int> repeater_facing;
@@ -631,6 +638,10 @@ namespace terila::world {
         std::unordered_set<std::int32_t> replaceable;
         // What a piston may never move: the game's own list, plus pistons and their heads.
         std::unordered_set<std::int32_t> immovable;
+        // Blocks a piston breaks when it pushes into them, such as torches and dust.
+        std::unordered_set<std::int32_t> popped;
+        // Blocks with a block entity, which a piston may never move.
+        std::unordered_set<std::int32_t> block_entity;
         // The two sticky blocks. Slime and honey hold the blocks next to them, but never
         // each other, so the engine keeps the two kinds apart.
         std::unordered_set<std::int32_t> slime;

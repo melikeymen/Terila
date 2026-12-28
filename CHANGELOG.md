@@ -13,6 +13,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Redstone now knows copper bulbs and takes more of its rules from the block data. Every
+  `*copper_bulb` flips its lit state when its signal rises, keeps its light when the signal
+  falls and plays the vanilla turn-on and turn-off sounds. A comparator reads state-driven
+  analog values from a new table (composter and cauldron levels, cake bites and a lit copper
+  bulb), and a comparator whose nonzero output level changes wakes its neighbours so dust
+  downstream follows the new level. Pistons now break loose redstone parts when they push
+  into them, never move blocks with a block entity, push retracted pistons while extended
+  ones hold, and ignore an immovable cell beside a slime block. The block data loader marks
+  entries with `has_block_entity`. The redstone suite grows from 93 to 103 cases.
 - Desert pyramids and jungle temples now generate in the overworld. Both are read from
   `structures.json` and `structure_sets.json` and build their single piece from a code plan:
   sandstone stepped pyramids with four chests, a TNT ring under the pressure plate and a
