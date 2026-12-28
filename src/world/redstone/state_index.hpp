@@ -39,7 +39,8 @@ namespace terila::world {
         TripwireHook,
         Target,
         NoteBlock,
-        DaylightDetector
+        DaylightDetector,
+        CopperBulb
     };
 
     inline constexpr std::uint8_t kFlagSolid = 1u;
@@ -47,6 +48,8 @@ namespace terila::world {
     inline constexpr std::uint8_t kFlagImmovable = 4u;
     inline constexpr std::uint8_t kFlagSlime = 8u;
     inline constexpr std::uint8_t kFlagHoney = 16u;
+    inline constexpr std::uint8_t kFlagBlockEntity = 32u;
+    inline constexpr std::uint8_t kFlagPopped = 64u;
 
     enum StateBit : std::uint32_t {
         kBitTorchOn = 1u << 0,
@@ -75,6 +78,8 @@ namespace terila::world {
         kBitTripwireDisarmed = 1u << 23,
         kBitHookPowered = 1u << 24,
         kBitHookAttached = 1u << 25,
+        kBitBulbLit = 1u << 26,
+        kBitBulbPowered = 1u << 27,
     };
 
     class StateIndex {
@@ -140,6 +145,8 @@ namespace terila::world {
             }
             absorb(states.tripwire.powered, Kind::Tripwire);
             absorb(states.tripwire_hook.powered, Kind::TripwireHook);
+            absorb(states.bulb_lit, Kind::CopperBulb);
+            absorb(states.bulb_powered, Kind::CopperBulb);
             for (const auto& [state, level] : states.target.power) {
                 mark(state, Kind::Target);
             }
@@ -148,6 +155,13 @@ namespace terila::world {
             touch_set(states.immovable);
             touch_set(states.slime);
             touch_set(states.honey);
+            touch_set(states.popped);
+            touch_set(states.block_entity);
+            for (const auto& [state, signal] : states.analog) {
+                if (state > max_id) {
+                    max_id = state;
+                }
+            }
 
             const std::size_t size = static_cast<std::size_t>(max_id) + 1;
             kind_lut_.assign(size, 0);
@@ -180,6 +194,8 @@ namespace terila::world {
             flag_set(states.immovable, kFlagImmovable);
             flag_set(states.slime, kFlagSlime);
             flag_set(states.honey, kFlagHoney);
+            flag_set(states.block_entity, kFlagBlockEntity);
+            flag_set(states.popped, kFlagPopped);
 
             piston_head_lut_.assign(size, 0);
             for (const auto id : states.pistons.heads) {
@@ -256,6 +272,8 @@ namespace terila::world {
             mark_switch(states.tripwire.disarmed, kBitTripwireDisarmed);
             mark_switch(states.tripwire_hook.powered, kBitHookPowered);
             mark_switch(states.tripwire_hook.attached, kBitHookAttached);
+            mark_switch(states.bulb_lit, kBitBulbLit);
+            mark_switch(states.bulb_powered, kBitBulbPowered);
             for (const auto& [subtract, compare] : states.comparator_mode.to_compare) {
                 if (subtract >= 0 && subtract <= max_id) {
                     state_bits_[static_cast<std::size_t>(subtract)] |= kBitComparatorSubtract;
@@ -296,6 +314,23 @@ namespace terila::world {
                 }
             }
             fill_dirs(hook_facing_lut_, states.tripwire_hook.facing);
+            analog_lut_.assign(size, -1);
+            for (const auto& [state, signal] : states.analog) {
+                if (state >= 0 && static_cast<std::size_t>(state) <= max_id) {
+                    const int clamped = signal < 0 ? 0 : (signal > 15 ? 15 : signal);
+                    analog_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(clamped);
+                }
+            }
+        }
+
+        int analog_signal_of(std::int32_t state) const {
+            if (state < 0 ||
+                static_cast<std::size_t>(state) >= analog_lut_.size()) {
+                return 0;
+            }
+            const int level = analog_lut_[static_cast<std::size_t>(state)];
+            return level < 0 ? 0 : level;
         }
 
         int weighted_power_of(std::int32_t state) const {
@@ -423,8 +458,12 @@ namespace terila::world {
         }
 
         bool blocked_push(std::int32_t state) const {
-            return kind_of(state) == Kind::Piston || is_piston_head(state) ||
-                has_flag(state, kFlagImmovable);
+            if (is_piston_head(state) || has_flag(state, kFlagImmovable) ||
+                has_flag(state, kFlagBlockEntity)) {
+                return true;
+            }
+            // A retracted piston can be moved; one that is out holds its ground.
+            return kind_of(state) == Kind::Piston && state_bit(state, kBitPistonExtended);
         }
 
         bool sticky_block(std::int32_t state) const {
@@ -478,6 +517,7 @@ namespace terila::world {
         std::vector<std::int8_t> target_power_lut_;
         std::vector<std::int8_t> tripwire_sides_lut_;
         std::vector<std::int8_t> hook_facing_lut_;
+        std::vector<std::int8_t> analog_lut_;
         std::vector<std::uint32_t> state_bits_;
     };
 

@@ -55,6 +55,8 @@ namespace {
     constexpr std::int32_t kTripwireBase = 4000;  // attached, disarmed, powered and sides
     constexpr std::int32_t kTripwireHookBase = 4200; // facing, attached and powered
     constexpr std::int32_t kTargetBase = 4300;     // power 0..15
+    constexpr std::int32_t kBulbBase = 4400;       // powered and lit
+    constexpr std::int32_t kComposterBase = 4500;  // level 0..8, analog only
 
     constexpr std::int32_t wire_id(int code, int power) {
         return code == 0 ? kWireBase + power : kWireShapeBase + code * 16 + power;
@@ -414,6 +416,22 @@ namespace {
         return out;
     }
 
+    constexpr std::int32_t bulb_id(bool powered, bool lit) {
+        return kBulbBase + (powered ? 2 : 0) + (lit ? 1 : 0);
+    }
+
+    std::vector<world::RedstoneVariant> bulb_variants() {
+        std::vector<world::RedstoneVariant> out;
+        for (int powered = 0; powered < 2; ++powered) {
+            for (int lit = 0; lit < 2; ++lit) {
+                out.push_back(variant(bulb_id(powered != 0, lit != 0),
+                    { { "lit", lit != 0 ? "true" : "false" },
+                        { "powered", powered != 0 ? "true" : "false" } }));
+            }
+        }
+        return out;
+    }
+
     world::RedstoneStates build_states() {
         world::RedstoneStates states;
         states.wire = world::build_wire_states(wire_variants());
@@ -481,6 +499,17 @@ namespace {
         states.tripwire = world::build_tripwire(tripwire_variants());
         states.tripwire_hook = world::build_tripwire_hook(hook_variants());
         states.target = world::build_plate_levels(target_variants());
+        const auto bulbs = bulb_variants();
+        states.bulb_lit = world::build_switch(bulbs, "lit");
+        states.bulb_powered = world::build_switch(bulbs, "powered");
+        for (const auto& bulb : bulbs) {
+            if (bulb.properties.at("lit") == "true") {
+                states.analog[bulb.id] = 15;
+            }
+        }
+        for (int level = 1; level <= 8; ++level) {
+            states.analog[kComposterBase + level] = level;
+        }
 
         states.plate = world::build_switch(plate_variants(), "powered");
         std::vector<world::RedstoneVariant> light_plate;
@@ -499,6 +528,9 @@ namespace {
         const auto sticky_pistons = piston_variants(true);
         states.pistons = world::build_pistons(pistons, sticky_pistons, head_variants());
         states.immovable.insert(kObsidian);
+        states.popped.insert(kTorchOn);
+        states.popped.insert(kTorchOff);
+        states.block_entity.insert(kChest);
         states.solid.insert(kStone);
         states.replaceable.insert(kAir);
         states.replaceable.insert(kWater);
@@ -2307,4 +2339,215 @@ TEST(RedstonePistonResolverTest, PushStopsAtAReplaceableCell) {
     EXPECT_TRUE(resolver.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
     ASSERT_EQ(move.cells.size(), 1u);
     EXPECT_EQ(move.blocks[0], kStone);
+}
+
+TEST(RedstoneTest, ACopperBulbTogglesOnRisingPowerAndStaysLit) {
+    Sim sim;
+    sim.set(1, 0, 0, bulb_id(false, false));
+    // The lever sits beside the bulb, so it powers the bulb without strongly powering
+    // the bulb's own block and spoiling the comparator reading.
+    sim.set(1, 0, 1, kLeverOff);
+    sim.set(2, 0, 0, comparator_id(false, false));
+    sim.set(3, 0, 0, Sim::wire(0));
+    sim.changed(1, 0, 0);
+    sim.changed(1, 0, 1);
+    sim.changed(2, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), bulb_id(false, false));
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, false));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 0));
+
+    EXPECT_TRUE(sim.use(1, 0, 1));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), bulb_id(true, true));
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, true));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 15));
+
+    // Removing the signal leaves the bulb lit; the next rise turns it off.
+    EXPECT_TRUE(sim.use(1, 0, 1));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), bulb_id(false, true));
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, true));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 15));
+
+    EXPECT_TRUE(sim.use(1, 0, 1));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), bulb_id(true, false));
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, false));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 0));
+
+    int turn_on = 0;
+    int turn_off = 0;
+    for (const auto& note : sim.notes) {
+        if (note.sound == "minecraft:block.copper_bulb.turn_on") ++turn_on;
+        if (note.sound == "minecraft:block.copper_bulb.turn_off") ++turn_off;
+    }
+    EXPECT_EQ(turn_on, 1);
+    EXPECT_EQ(turn_off, 1);
+}
+
+TEST(RedstoneTest, AComparatorReadsStateDrivenAnalogValues) {
+    Sim sim;
+    sim.set(1, 0, 0, kComposterBase + 5);
+    sim.set(2, 0, 0, comparator_id(false, false));
+    sim.set(3, 0, 0, Sim::wire(0));
+    sim.changed(2, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, true));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 5));
+
+    sim.set(1, 0, 0, kComposterBase + 8);
+    sim.changed(1, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 8));
+}
+
+TEST(RedstoneTest, APistonBreaksAPoppedBlockInFront) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, kTorchOn);
+    sim.set(2, 0, 0, kStone);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, true));
+    EXPECT_EQ(sim.at(1, 0, 0), head_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+}
+
+TEST(RedstoneTest, APistonBreaksAPoppedBlockAheadAndPushesIntoItsCell) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, kStone);
+    sim.set(2, 0, 0, kTorchOn);
+    sim.set(3, 0, 0, kStone);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, true));
+    EXPECT_EQ(sim.at(1, 0, 0), head_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+    EXPECT_EQ(sim.at(3, 0, 0), kStone);
+}
+
+TEST(RedstoneTest, AStickyPistonLeavesAPoppedBlockBehind) {
+    Sim sim;
+    sim.set(0, 0, 0, piston_id(true, world::kDirEast, true));
+    sim.set(1, 0, 0, head_id(world::kDirEast, true, false));
+    sim.set(2, 0, 0, kTorchOn);
+    sim.set(0, 1, 0, kLeverOn);
+    sim.changed(0, 1, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(true, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kAir);
+    EXPECT_EQ(sim.at(2, 0, 0), kTorchOn);
+}
+
+TEST(RedstoneTest, APistonWillNotMoveABlockWithABlockEntity) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, kChest);
+    sim.set(2, 0, 0, kStone);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kChest);
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+}
+
+TEST(RedstoneTest, APistonPushesARetractedPistonInFrontOfIt) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, piston_id(false, world::kDirEast, false));
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, true));
+    EXPECT_EQ(sim.at(1, 0, 0), head_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(2, 0, 0), piston_id(false, world::kDirEast, false));
+}
+
+TEST(RedstoneTest, ASlimeBlockSlidesPastAnImmovableNeighbour) {
+    Sim sim;
+    sim.set(0, 5, 0, piston_id(false, world::kDirEast, false));
+    sim.set(1, 5, 0, kSlime);
+    sim.set(1, 5, 1, kObsidian);
+    sim.set(0, 6, 0, kLeverOff);
+    sim.changed(0, 6, 0);
+    sim.settle();
+
+    EXPECT_TRUE(sim.use(0, 6, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 5, 0), head_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(2, 5, 0), kSlime);
+    EXPECT_EQ(sim.at(1, 5, 1), kObsidian);
+}
+
+TEST(RedstoneStateIndexTest, KnowsCopperBulbsPoppedBlocksAndAnalogValues) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+
+    EXPECT_EQ(index.kind_of(bulb_id(false, false)), world::Kind::CopperBulb);
+    EXPECT_TRUE(index.state_bit(bulb_id(true, true), world::kBitBulbLit));
+    EXPECT_TRUE(index.state_bit(bulb_id(true, true), world::kBitBulbPowered));
+    EXPECT_FALSE(index.state_bit(bulb_id(false, false), world::kBitBulbPowered));
+    EXPECT_TRUE(index.has_flag(kTorchOn, world::kFlagPopped));
+    EXPECT_TRUE(index.has_flag(kChest, world::kFlagBlockEntity));
+    EXPECT_EQ(index.analog_signal_of(bulb_id(false, true)), 15);
+    EXPECT_EQ(index.analog_signal_of(bulb_id(true, false)), 0);
+    EXPECT_EQ(index.analog_signal_of(kComposterBase + 6), 6);
+}
+
+TEST(RedstonePistonResolverTest, DestroysPoppedBlocksInsteadOfMovingThem) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const auto at = [](const world::BlockPos& pos) -> std::int32_t {
+        if (pos.x == 1 && pos.y == 0 && pos.z == 0) return kStone;
+        if (pos.x == 2 && pos.y == 0 && pos.z == 0) return kTorchOn;
+        if (pos.x == 3 && pos.y == 0 && pos.z == 0) return kStone;
+        return kAir;
+    };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_TRUE(resolver.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+    ASSERT_EQ(move.cells.size(), 1u);
+    EXPECT_EQ(move.cells[0].x, 1);
+    ASSERT_EQ(move.destroyed.size(), 1u);
+    EXPECT_EQ(move.destroyed[0].x, 2);
+
+    const auto chest = [](const world::BlockPos& pos) -> std::int32_t {
+        return pos.x == 1 && pos.y == 0 && pos.z == 0 ? kChest : kAir;
+    };
+    world::PistonResolver heavy(index, kAir, -64, 319, chest);
+    EXPECT_FALSE(heavy.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+
+    const auto retracted = [](const world::BlockPos& pos) -> std::int32_t {
+        return pos.x == 1 && pos.y == 0 && pos.z == 0
+            ? piston_id(false, world::kDirEast, false) : kAir;
+    };
+    world::PistonResolver loose(index, kAir, -64, 319, retracted);
+    EXPECT_TRUE(loose.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+    ASSERT_EQ(move.cells.size(), 1u);
+    ASSERT_EQ(move.destroyed.size(), 0u);
+
+    const auto extended = [](const world::BlockPos& pos) -> std::int32_t {
+        return pos.x == 1 && pos.y == 0 && pos.z == 0
+            ? piston_id(false, world::kDirEast, true) : kAir;
+    };
+    world::PistonResolver stiff(index, kAir, -64, 319, extended);
+    EXPECT_FALSE(stiff.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
 }

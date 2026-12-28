@@ -1044,6 +1044,7 @@ int main() {
         std::vector<terila::world::RedstoneVariant> trapdoors;
         std::vector<terila::world::RedstoneVariant> gates;
         std::vector<terila::world::RedstoneVariant> buttons;
+        std::vector<terila::world::RedstoneVariant> bulbs;
         const auto append = [&to_variant](std::vector<terila::world::RedstoneVariant>& out,
             const std::vector<terila::data::BlockStateInfo>& variants) {
             for (const auto& variant : variants) {
@@ -1062,6 +1063,9 @@ int main() {
             }
             else if (name.ends_with("_button")) {
                 append(buttons, variants);
+            }
+            else if (name.ends_with("copper_bulb")) {
+                append(bulbs, variants);
             }
         }
 
@@ -1112,7 +1116,53 @@ int main() {
         states.tripwire_hook = terila::world::build_tripwire_hook(
             variants("minecraft:tripwire_hook"));
         states.target = terila::world::build_plate_levels(variants("minecraft:target"));
+        states.bulb_lit = terila::world::build_switch(bulbs, "lit");
+        states.bulb_powered = terila::world::build_switch(bulbs, "powered");
         states.redstone_block = resolve_block_id("minecraft:redstone_block").value_or(-1);
+
+        // Comparator analog readings that come from the block state alone: composter and
+        // cauldron levels, cake bites and a lit copper bulb. Containers with storage stay on
+        // the analog source callback.
+        for (const auto& [name, variants] : data.block_states) {
+            if (name.ends_with("copper_bulb")) {
+                for (const auto& variant : variants) {
+                    const auto lit = variant.properties.find(std::string("lit"));
+                    if (lit != variant.properties.end() && lit->second == "true") {
+                        states.analog[variant.id] = 15;
+                    }
+                }
+                continue;
+            }
+            const char* property = nullptr;
+            bool cake = false;
+            if (name == "minecraft:composter" || name.ends_with("_cauldron")) {
+                property = "level";
+            }
+            else if (name == "minecraft:cake") {
+                property = "bites";
+                cake = true;
+            }
+            if (property == nullptr) {
+                continue;
+            }
+            for (const auto& variant : variants) {
+                const auto entry = variant.properties.find(std::string(property));
+                if (entry == variant.properties.end()) {
+                    continue;
+                }
+                int value = 0;
+                try {
+                    value = std::stoi(entry->second);
+                }
+                catch (...) {
+                    continue;
+                }
+                const int signal = cake ? (7 - value) * 2 : value;
+                if (signal > 0) {
+                    states.analog[variant.id] = signal > 15 ? 15 : signal;
+                }
+            }
+        }
 
         // A plate reads the bodies that stand on it: a plain one is on or off, a weighted
         // one counts its load. Gold caps at fifteen and iron at a hundred and fifty, which
@@ -1202,6 +1252,25 @@ int main() {
         for (const auto& [state, light] : data.block_light) {
             if (light.collides) {
                 states.solid.insert(state);
+            }
+        }
+        // Blocks with a block entity never move under a piston, and redstone parts that
+        // sit loose on a block break when a piston pushes into them.
+        for (const auto& [state, info] : data.block_break_info) {
+            if (info.has_block_entity) {
+                states.block_entity.insert(state);
+            }
+        }
+        for (const auto& [name, variants] : data.block_states) {
+            const bool pops = name == "minecraft:redstone_wire" || name == "minecraft:lever" ||
+                name == "minecraft:tripwire" || name == "minecraft:tripwire_hook" ||
+                name.ends_with("_torch") || name.ends_with("_button") ||
+                name.ends_with("_pressure_plate");
+            if (!pops) {
+                continue;
+            }
+            for (const auto& variant : variants) {
+                states.popped.insert(variant.id);
             }
         }
 

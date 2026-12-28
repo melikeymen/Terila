@@ -12,11 +12,14 @@
 //
 // A piston is a consumer that moves the world instead: it pushes the run of blocks in front
 // of it, up to the game's twelve, and a slime or honey block on that run drags the blocks it
-// holds along. A sticky one pulls the same group back. An observer is a source that watches
-// the cell it faces and answers a change there with a two tick pulse out of its back.
-// A note block answers power rising with its instrument's sound and a click cycles its note,
-// a daylight detector reads the sky and the day cycle every twenty ticks, and the tick queue
-// is a ring of due-tick buckets so one tick only looks at the jobs whose turn has come.
+// holds along. Loose redstone parts break when a piston pushes into them and blocks with a
+// block entity never move. A sticky one pulls the same group back. An observer is a source
+// that watches the cell it faces and answers a change there with a two tick pulse out of its
+// back. A note block answers power rising with its instrument's sound and a click cycles its
+// note, a daylight detector reads the sky and the day cycle every twenty ticks, a copper bulb
+// flips its light on a rising signal and keeps it while unpowered, and a comparator also reads
+// the analog levels the block state itself carries. The tick queue is a ring of due-tick
+// buckets so one tick only looks at the jobs whose turn has come.
 //
 // The implementation is split under redstone/: shared types, the registry table builders,
 // the flat state index, the scheduler and the piston resolver each live in their own header,
