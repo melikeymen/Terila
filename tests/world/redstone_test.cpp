@@ -51,6 +51,7 @@ namespace {
     constexpr std::int32_t kNoteBase = 1600;       // note and powered
     constexpr std::int32_t kNoteBassBase = 1700;   // note and powered, bass instrument
     constexpr std::int32_t kDaylightBase = 1800;   // inverted and power
+    constexpr std::int32_t kChest = 1400;          // plain container block, analog only
 
     constexpr std::int32_t wire_id(int code, int power) {
         return code == 0 ? kWireBase + power : kWireShapeBase + code * 16 + power;
@@ -447,6 +448,21 @@ namespace {
         };
         std::vector<Note> notes;
         std::int32_t floor_y = -1;
+        struct AnalogCell {
+            world::BlockPos pos;
+            int signal = 0;
+        };
+        std::vector<AnalogCell> analog;
+
+        void set_analog(int x, int y, int z, int signal) {
+            for (auto& cell : analog) {
+                if (cell.pos.x == x && cell.pos.y == y && cell.pos.z == z) {
+                    cell.signal = signal;
+                    return;
+                }
+            }
+            analog.push_back(AnalogCell{ { x, y, z }, signal });
+        }
 
         Sim() {
             redstone.set_world(&world, kAir, -64, 319);
@@ -460,6 +476,15 @@ namespace {
             redstone.set_sound_sink([this](const world::BlockPos& pos,
                 const std::string& sound, float pitch) {
                 notes.push_back(Note{ pos, sound, pitch });
+                });
+            redstone.set_analog_source([this](const world::BlockPos& pos, std::int32_t) {
+                for (const auto& cell : analog) {
+                    if (cell.pos.x == pos.x && cell.pos.y == pos.y &&
+                        cell.pos.z == pos.z) {
+                        return cell.signal;
+                    }
+                }
+                return 0;
                 });
         }
 
@@ -1470,4 +1495,253 @@ TEST(RedstoneTest, ARepeaterOnlyEmitsFromItsFront) {
     EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 15));
     EXPECT_EQ(sim.at(2, 0, 1), wire_id(kWireDot, 0));
     EXPECT_EQ(sim.at(2, 0, -1), wire_id(kWireDot, 0));
+}
+
+TEST(RedstoneTest, AComparatorReadsAContainerSignalFromItsBack) {
+    Sim sim;
+    sim.set(1, 0, 0, kChest);
+    sim.set(2, 0, 0, comparator_id(false, false));
+    sim.set(3, 0, 0, Sim::wire(0));
+    sim.set_analog(1, 0, 0, 9);
+    sim.changed(2, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, true));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 9));
+}
+
+TEST(RedstoneTest, AComparatorCompareModeKeepsTheBackSignalWhenTheSideIsHigher) {
+    Sim sim;
+    sim.set(1, 0, 0, kChest);
+    sim.set(2, 0, 0, comparator_id(false, false));
+    sim.set(2, 0, 1, kChest);
+    sim.set_analog(1, 0, 0, 5);
+    sim.set_analog(2, 0, 1, 6);
+    sim.changed(2, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, false));
+
+    sim.set_analog(2, 0, 1, 4);
+    sim.changed(2, 0, 1);
+    sim.settle();
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, true));
+}
+
+TEST(RedstoneTest, ASubtractingComparatorTakesAwayTheSideSignal) {
+    Sim sim;
+    sim.set(1, 0, 0, kChest);
+    sim.set(2, 0, 0, comparator_id(true, false));
+    sim.set(2, 0, 1, kChest);
+    sim.set(3, 0, 0, Sim::wire(0));
+    sim.set_analog(1, 0, 0, 12);
+    sim.set_analog(2, 0, 1, 5);
+    sim.changed(2, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(true, true));
+    EXPECT_EQ(sim.at(3, 0, 0), wire_id(kWireLineEW, 7));
+}
+
+TEST(RedstoneTest, StatsCountTicksEvaluationsSchedulesAndWrites) {
+    Sim sim;
+    sim.set(0, 0, 0, kLeverOn);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    const auto stats = sim.redstone.stats();
+    EXPECT_GE(stats.ticks, 1u);
+    EXPECT_GE(stats.evaluations, 2u);
+    EXPECT_GE(stats.scheduled, stats.evaluations);
+    EXPECT_GE(stats.writes, 1u);
+
+    sim.redstone.reset_stats();
+    EXPECT_EQ(sim.redstone.stats().ticks, 0u);
+    EXPECT_EQ(sim.redstone.stats().evaluations, 0u);
+    EXPECT_EQ(sim.redstone.stats().writes, 0u);
+}
+
+TEST(RedstoneSchedulerTest, QueuesEachCellOnceAndRunsOnlyWhenDue) {
+    world::RedstoneScheduler scheduler;
+    const world::BlockPos pos{ 1, 2, 3 };
+    EXPECT_TRUE(scheduler.schedule(7, pos, 10, true, 3));
+    EXPECT_FALSE(scheduler.schedule(7, pos, 10, true, 0));
+    EXPECT_EQ(scheduler.pending(), 1u);
+
+    int calls = 0;
+    world::BlockPos seen{};
+    const auto run = [&](std::int64_t now) {
+        return scheduler.run_due(now, [&](const world::BlockPos& at) {
+            ++calls;
+            seen = at;
+            });
+        };
+
+    EXPECT_FALSE(run(12));
+    EXPECT_EQ(calls, 0);
+    EXPECT_TRUE(run(13));
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(seen.x, 1);
+    EXPECT_EQ(seen.y, 2);
+    EXPECT_EQ(seen.z, 3);
+    EXPECT_EQ(scheduler.pending(), 0u);
+    EXPECT_FALSE(run(13));
+    EXPECT_TRUE(scheduler.schedule(7, pos, 13, true, 0));
+    EXPECT_TRUE(run(13));
+    EXPECT_EQ(calls, 2);
+}
+
+TEST(RedstoneSchedulerTest, ANoDelayJobBetweenTicksWaitsForTheNextTick) {
+    world::RedstoneScheduler scheduler;
+    const world::BlockPos pos{ 0, 0, 0 };
+    EXPECT_TRUE(scheduler.schedule(1, pos, 10, false, 0));
+    int calls = 0;
+    const auto run = [&](std::int64_t now) {
+        return scheduler.run_due(now, [&](const world::BlockPos&) { ++calls; });
+        };
+    EXPECT_FALSE(run(10));
+    EXPECT_TRUE(run(11));
+    EXPECT_EQ(calls, 1);
+}
+
+TEST(RedstoneSchedulerTest, FarJobsWaitUntilTheirTickArrives) {
+    world::RedstoneScheduler scheduler;
+    const world::BlockPos pos{ 4, 5, 6 };
+    EXPECT_TRUE(scheduler.schedule(9, pos, 0, true, 100));
+    EXPECT_EQ(scheduler.pending(), 1u);
+    int calls = 0;
+    const auto run = [&](std::int64_t now) {
+        return scheduler.run_due(now, [&](const world::BlockPos&) { ++calls; });
+        };
+    scheduler.drain_far(50);
+    EXPECT_FALSE(run(50));
+    scheduler.drain_far(100);
+    EXPECT_TRUE(run(100));
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(scheduler.pending(), 0u);
+
+    EXPECT_TRUE(scheduler.schedule(10, pos, 0, true, 5));
+    scheduler.clear();
+    EXPECT_EQ(scheduler.pending(), 0u);
+}
+
+TEST(RedstoneStateIndexTest, FlattensStatePropertiesIntoArrays) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+
+    EXPECT_EQ(index.kind_of(kLeverOn), world::Kind::Lever);
+    EXPECT_EQ(index.kind_of(kLampOff), world::Kind::Lamp);
+    EXPECT_EQ(index.kind_of(kStone), world::Kind::None);
+    EXPECT_TRUE(index.has_flag(kStone, world::kFlagSolid));
+    EXPECT_TRUE(index.has_flag(kAir, world::kFlagReplaceable));
+    EXPECT_TRUE(index.has_flag(kObsidian, world::kFlagImmovable));
+    EXPECT_FALSE(index.has_flag(kStone, world::kFlagSlime));
+
+    EXPECT_TRUE(index.is_piston_head(head_id(world::kDirEast, true, false)));
+    EXPECT_FALSE(index.is_piston_head(kStone));
+    EXPECT_TRUE(index.is_sticky_piston(piston_id(true, world::kDirNorth, false)));
+    EXPECT_FALSE(index.is_sticky_piston(piston_id(false, world::kDirNorth, false)));
+    EXPECT_TRUE(index.blocked_push(kObsidian));
+    EXPECT_TRUE(index.blocked_push(head_id(world::kDirNorth, false, false)));
+    EXPECT_FALSE(index.blocked_push(kStone));
+
+    EXPECT_TRUE(index.sticks(kSlime, kStone));
+    EXPECT_TRUE(index.sticks(kHoney, kStone));
+    EXPECT_FALSE(index.sticks(kSlime, kHoney));
+    EXPECT_TRUE(index.sticks(kStone, kSlime));
+
+    EXPECT_EQ(index.repeater_delay_of(repeater_id(3, false, false)), 3);
+    EXPECT_EQ(index.facing_of(repeater_id(1, false, false), true), world::kDirWest);
+    EXPECT_EQ(index.facing_of(comparator_id(false, false), false), world::kDirWest);
+    EXPECT_EQ(index.wire_code_of(wire_id(kWireLineNS, 4)), kWireLineNS);
+    EXPECT_EQ(index.wire_power_of(wire_id(kWireLineNS, 4)), 4);
+    EXPECT_TRUE(index.state_bit(comparator_id(true, true), world::kBitComparatorSubtract));
+    EXPECT_TRUE(index.state_bit(repeater_id(2, true, true), world::kBitRepeaterLocked));
+    EXPECT_FALSE(index.state_bit(repeater_id(2, true, false), world::kBitRepeaterLocked));
+    EXPECT_EQ(index.attachment_of(kWallLeverEastOn), world::kDirWest);
+    EXPECT_EQ(index.weighted_power_of(kLightPlateBase + 9), 9);
+    EXPECT_EQ(index.daylight_power_of(daylight_id(true, 5)), 5);
+    EXPECT_TRUE(index.state_bit(daylight_id(true, 5), world::kBitDaylightInverted));
+    EXPECT_TRUE(index.wire_side_connected(wire_id(kWireLineEW, 3), world::kDirEast));
+    EXPECT_FALSE(index.wire_side_connected(wire_id(kWireLineEW, 3), world::kDirNorth));
+}
+
+TEST(RedstonePistonResolverTest, ResolvesPushRunsWithStickyAttachments) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const std::vector<std::pair<world::BlockPos, std::int32_t>> cells = {
+        { { 1, 0, 0 }, kStone },
+        { { 2, 0, 0 }, kSlime },
+        { { 2, 1, 0 }, kStone },
+    };
+    const auto at = [&cells](const world::BlockPos& pos) -> std::int32_t {
+        for (const auto& [cell, state] : cells) {
+            if (cell.x == pos.x && cell.y == pos.y && cell.z == pos.z) {
+                return state;
+            }
+        }
+        return kAir;
+    };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_TRUE(resolver.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+    ASSERT_EQ(move.cells.size(), 3u);
+    EXPECT_EQ(move.blocks[0], kStone);
+    EXPECT_EQ(move.blocks[1], kSlime);
+    EXPECT_EQ(move.blocks[2], kStone);
+}
+
+TEST(RedstonePistonResolverTest, RefusesARunOfThirteenBlocks) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const auto at = [](const world::BlockPos& pos) -> std::int32_t {
+        return pos.x >= 1 && pos.x <= 13 && pos.y == 0 && pos.z == 0 ? kStone : kAir;
+    };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_FALSE(resolver.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+
+    const auto twelve = [](const world::BlockPos& pos) -> std::int32_t {
+        return pos.x >= 1 && pos.x <= 12 && pos.y == 0 && pos.z == 0 ? kStone : kAir;
+    };
+    world::PistonResolver fits(index, kAir, -64, 319, twelve);
+    EXPECT_TRUE(fits.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+    EXPECT_EQ(move.cells.size(), 12u);
+}
+
+TEST(RedstonePistonResolverTest, PullsTheFrontBlockWhenTheHeadLetsGo) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const auto at = [](const world::BlockPos& pos) -> std::int32_t {
+        return pos.x == 2 && pos.y == 0 && pos.z == 0 ? kStone : kAir;
+    };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_TRUE(resolver.resolve_pull({ 1, 0, 0 }, world::kDirEast, move));
+    ASSERT_EQ(move.cells.size(), 1u);
+    EXPECT_EQ(move.cells[0].x, 2);
+    EXPECT_EQ(move.blocks[0], kStone);
+}
+
+TEST(RedstonePistonResolverTest, StopsPullAtABlockedCell) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const auto at = [](const world::BlockPos& pos) -> std::int32_t {
+        if (pos.x == 2 && pos.y == 0 && pos.z == 0) {
+            return kStone;
+        }
+        if (pos.x == 1 && pos.y == 0 && pos.z == 0) {
+            return kObsidian;
+        }
+        return kAir;
+    };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_FALSE(resolver.resolve_pull({ 1, 0, 0 }, world::kDirEast, move));
 }
