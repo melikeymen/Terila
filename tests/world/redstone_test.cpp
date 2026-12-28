@@ -52,6 +52,9 @@ namespace {
     constexpr std::int32_t kNoteBassBase = 1700;   // note and powered, bass instrument
     constexpr std::int32_t kDaylightBase = 1800;   // inverted and power
     constexpr std::int32_t kChest = 1400;          // plain container block, analog only
+    constexpr std::int32_t kTripwireBase = 4000;  // attached, disarmed, powered and sides
+    constexpr std::int32_t kTripwireHookBase = 4200; // facing, attached and powered
+    constexpr std::int32_t kTargetBase = 4300;     // power 0..15
 
     constexpr std::int32_t wire_id(int code, int power) {
         return code == 0 ? kWireBase + power : kWireShapeBase + code * 16 + power;
@@ -338,6 +341,79 @@ namespace {
         return out;
     }
 
+    constexpr std::int32_t tripwire_id(bool attached, bool disarmed, bool powered,
+        bool north, bool east, bool south, bool west) {
+        return kTripwireBase + (north ? 1 : 0) + (east ? 2 : 0) + (south ? 4 : 0) +
+            (west ? 8 : 0) + (attached ? 16 : 0) + (disarmed ? 32 : 0) +
+            (powered ? 64 : 0);
+    }
+
+    int hook_dir_index(int dir) {
+        switch (dir) {
+        case world::kDirNorth: return 0;
+        case world::kDirSouth: return 1;
+        case world::kDirWest: return 2;
+        default: return 3;
+        }
+    }
+
+    constexpr std::int32_t hook_id(int dir, bool attached, bool powered) {
+        return kTripwireHookBase + hook_dir_index(dir) * 4 + (attached ? 2 : 0) +
+            (powered ? 1 : 0);
+    }
+
+    std::vector<world::RedstoneVariant> tripwire_variants() {
+        const auto tf = [](int value) { return std::string(value != 0 ? "true" : "false"); };
+        std::vector<world::RedstoneVariant> out;
+        for (int a = 0; a < 2; ++a) {
+            for (int d = 0; d < 2; ++d) {
+                for (int p = 0; p < 2; ++p) {
+                    for (int n = 0; n < 2; ++n) {
+                        for (int e = 0; e < 2; ++e) {
+                            for (int s = 0; s < 2; ++s) {
+                                for (int w = 0; w < 2; ++w) {
+                                    out.push_back(variant(
+                                        tripwire_id(a != 0, d != 0, p != 0, n != 0, e != 0,
+                                            s != 0, w != 0),
+                                        { { "attached", tf(a) }, { "disarmed", tf(d) },
+                                            { "powered", tf(p) }, { "north", tf(n) },
+                                            { "east", tf(e) }, { "south", tf(s) },
+                                            { "west", tf(w) } }));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    std::vector<world::RedstoneVariant> hook_variants() {
+        std::vector<world::RedstoneVariant> out;
+        for (const int dir : { world::kDirNorth, world::kDirSouth, world::kDirWest,
+                 world::kDirEast }) {
+            for (int a = 0; a < 2; ++a) {
+                for (int p = 0; p < 2; ++p) {
+                    out.push_back(variant(hook_id(dir, a != 0, p != 0),
+                        { { "attached", a != 0 ? "true" : "false" },
+                            { "facing", world::direction_name(dir) },
+                            { "powered", p != 0 ? "true" : "false" } }));
+                }
+            }
+        }
+        return out;
+    }
+
+    std::vector<world::RedstoneVariant> target_variants() {
+        std::vector<world::RedstoneVariant> out;
+        for (int power = 0; power < 16; ++power) {
+            out.push_back(variant(kTargetBase + power,
+                { { "power", std::to_string(power) } }));
+        }
+        return out;
+    }
+
     world::RedstoneStates build_states() {
         world::RedstoneStates states;
         states.wire = world::build_wire_states(wire_variants());
@@ -402,6 +478,9 @@ namespace {
         states.notes = world::build_notes(notes);
         const auto daylight = daylight_variants();
         states.daylight = world::build_daylight(daylight);
+        states.tripwire = world::build_tripwire(tripwire_variants());
+        states.tripwire_hook = world::build_tripwire_hook(hook_variants());
+        states.target = world::build_plate_levels(target_variants());
 
         states.plate = world::build_switch(plate_variants(), "powered");
         std::vector<world::RedstoneVariant> light_plate;
@@ -1728,6 +1807,254 @@ TEST(RedstonePistonResolverTest, PullsTheFrontBlockWhenTheHeadLetsGo) {
     EXPECT_EQ(move.blocks[0], kStone);
 }
 
+
+
+TEST(RedstoneTest, AStringBetweenTwoHooksAttachesToBoth) {
+    Sim sim;
+    sim.set(0, 0, 0, hook_id(world::kDirEast, false, false));
+    sim.set(1, 0, 0, tripwire_id(false, false, false, false, false, false, false));
+    sim.set(2, 0, 0, tripwire_id(false, false, false, false, false, false, false));
+    sim.set(3, 0, 0, hook_id(world::kDirWest, false, false));
+    sim.changed(0, 0, 0);
+    sim.changed(3, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, true, false));
+    EXPECT_EQ(sim.at(3, 0, 0), hook_id(world::kDirWest, true, false));
+    // Each string joins the hooks at its ends and its neighbouring string.
+    EXPECT_EQ(sim.at(1, 0, 0), tripwire_id(true, false, false, false, true, false, true));
+    EXPECT_EQ(sim.at(2, 0, 0), tripwire_id(true, false, false, false, true, false, true));
+}
+
+TEST(RedstoneTest, AnEntityOnAStringPowersBothHooksAndTheirOutputs) {
+    Sim sim;
+    sim.set(0, 0, 0, hook_id(world::kDirEast, false, false));
+    sim.set(1, 0, 0, tripwire_id(false, false, false, false, false, false, false));
+    sim.set(2, 0, 0, hook_id(world::kDirWest, false, false));
+    sim.set(0, 1, 0, kLampOff);
+    sim.set(2, 1, 0, Sim::wire(0));
+    sim.changed(0, 0, 0);
+    sim.changed(2, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 1, 0), kLampOff);
+    EXPECT_EQ(sim.at(2, 1, 0), Sim::wire(0));
+
+    sim.entities.push_back({ 1.5, 0.0, 0.5 });
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 0, 0), tripwire_id(true, false, true, false, true, false, true));
+    EXPECT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, true, true));
+    EXPECT_EQ(sim.at(2, 0, 0), hook_id(world::kDirWest, true, true));
+    EXPECT_EQ(sim.at(0, 1, 0), kLampOn);
+    EXPECT_EQ(sim.at(2, 1, 0), Sim::wire(15));
+
+    // The string checks again every ten ticks while a body is on it.
+    sim.entities.clear();
+    sim.ticks(9);
+    EXPECT_EQ(sim.at(1, 0, 0), tripwire_id(true, false, true, false, true, false, true));
+    EXPECT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, true, true));
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 0, 0), tripwire_id(true, false, false, false, true, false, true));
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, true, false));
+    EXPECT_EQ(sim.at(2, 0, 0), hook_id(world::kDirWest, true, false));
+    EXPECT_EQ(sim.at(0, 1, 0), kLampOff);
+    EXPECT_EQ(sim.at(2, 1, 0), Sim::wire(0));
+    EXPECT_EQ(sim.redstone.pending(), 0u);
+}
+
+TEST(RedstoneTest, ADisarmedStringLightsItselfButNotTheHook) {
+    Sim sim;
+    sim.set(0, 0, 0, hook_id(world::kDirEast, false, false));
+    sim.set(1, 0, 0, tripwire_id(false, true, false, false, false, false, false));
+    sim.set(2, 0, 0, hook_id(world::kDirWest, false, false));
+    sim.set(0, 1, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.changed(2, 0, 0);
+    sim.settle();
+
+    sim.entities.push_back({ 1.5, 0.0, 0.5 });
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 0, 0), tripwire_id(true, true, true, false, true, false, true));
+    EXPECT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, true, false));
+    EXPECT_EQ(sim.at(2, 0, 0), hook_id(world::kDirWest, true, false));
+    EXPECT_EQ(sim.at(0, 1, 0), kLampOff);
+}
+
+TEST(RedstoneTest, BreakingAStringDetachesBothHooks) {
+    Sim sim;
+    sim.set(0, 0, 0, hook_id(world::kDirEast, false, false));
+    sim.set(1, 0, 0, tripwire_id(false, false, false, false, false, false, false));
+    sim.set(2, 0, 0, tripwire_id(false, false, false, false, false, false, false));
+    sim.set(3, 0, 0, hook_id(world::kDirWest, false, false));
+    sim.changed(0, 0, 0);
+    sim.changed(3, 0, 0);
+    sim.settle();
+    ASSERT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, true, false));
+
+    sim.set(2, 0, 0, kAir);
+    sim.changed(2, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(3, 0, 0), hook_id(world::kDirWest, false, false));
+    EXPECT_EQ(sim.at(1, 0, 0), tripwire_id(false, false, false, false, false, false, true));
+}
+
+TEST(RedstoneTest, ATripwireHookDoesNotReachPastFortyOneBlocks) {
+    Sim sim;
+    sim.set(0, 0, 0, hook_id(world::kDirEast, false, false));
+    for (int x = 1; x <= 45; ++x) {
+        sim.set(x, 0, 0, tripwire_id(false, false, false, false, false, false, false));
+    }
+    sim.set(46, 0, 0, hook_id(world::kDirWest, false, false));
+    sim.changed(0, 0, 0);
+    sim.changed(46, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.at(0, 0, 0), hook_id(world::kDirEast, false, false));
+    EXPECT_EQ(sim.at(46, 0, 0), hook_id(world::kDirWest, false, false));
+}
+
+TEST(RedstoneTest, ATripwireHookFacesThePlayer) {
+    Sim sim;
+    // Looking south, the hook points north; looking east, it points west.
+    EXPECT_EQ(sim.redstone.placed_state(hook_id(world::kDirWest, false, false),
+                  world::kDirUp, 0.0f),
+        hook_id(world::kDirNorth, false, false));
+    EXPECT_EQ(sim.redstone.placed_state(hook_id(world::kDirNorth, false, false),
+                  world::kDirUp, -90.0f),
+        hook_id(world::kDirWest, false, false));
+}
+
+TEST(RedstoneTest, ATripwireHookPlaysAttachAndClickSounds) {
+    Sim sim;
+    sim.set(0, 0, 0, hook_id(world::kDirEast, false, false));
+    sim.set(1, 0, 0, tripwire_id(false, false, false, false, false, false, false));
+    sim.set(2, 0, 0, hook_id(world::kDirWest, false, false));
+    sim.changed(0, 0, 0);
+    sim.changed(2, 0, 0);
+    sim.settle();
+    ASSERT_FALSE(sim.notes.empty());
+    EXPECT_EQ(sim.notes[0].sound, "minecraft:block.tripwire.attach");
+    EXPECT_NEAR(sim.notes[0].pitch, 0.7f, 0.0001f);
+
+    sim.notes.clear();
+    sim.entities.push_back({ 1.5, 0.0, 0.5 });
+    sim.ticks(1);
+    ASSERT_FALSE(sim.notes.empty());
+    bool clicked = false;
+    for (const auto& note : sim.notes) {
+        if (note.sound == "minecraft:block.tripwire.click_on") {
+            clicked = true;
+            EXPECT_NEAR(note.pitch, 0.6f, 0.0001f);
+        }
+    }
+    EXPECT_TRUE(clicked);
+}
+
+TEST(RedstoneTest, ATargetBlockSignalsWhereItIsHit) {
+    Sim sim;
+    sim.set(0, 0, 0, kTargetBase + 0);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    // A hit in the middle pays fifteen, a quarter off the middle pays eight.
+    EXPECT_EQ(sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.5, 0.5, 0.5, false), 15);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 15);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 0);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+
+    EXPECT_EQ(sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.25, 0.5, 0.5, false), 8);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 8);
+    sim.settle();
+
+    // A hit on the rim always pays at least one.
+    EXPECT_EQ(sim.redstone.hit_target({ 0, 0, 0 }, world::kDirUp, 0.01, 0.5, 0.01, false), 1);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 1);
+}
+
+TEST(RedstoneTest, ATargetBlockClearsAfterItsHitWindow) {
+    Sim sim;
+    sim.set(0, 0, 0, kTargetBase + 0);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.5, 0.5, 0.5, false);
+    sim.ticks(7);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 15);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 0);
+
+    // An arrow holds the target twenty ticks instead of eight.
+    sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.5, 0.5, 0.5, true);
+    sim.ticks(19);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 15);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 0);
+    EXPECT_EQ(sim.redstone.pending(), 0u);
+}
+
+TEST(RedstoneTest, ATargetBlockKeepsItsActiveHit) {
+    Sim sim;
+    sim.set(0, 0, 0, kTargetBase + 0);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    EXPECT_EQ(sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.5, 0.5, 0.5, false), 15);
+    // A second hit while the first is active reports its level but leaves power and time.
+    EXPECT_EQ(sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.01, 0.5, 0.5, false), 1);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 15);
+    sim.ticks(7);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 0);
+}
+
+TEST(RedstoneTest, ATargetBlockDrivesDustBesideIt) {
+    Sim sim;
+    sim.set(0, 0, 0, kTargetBase + 0);
+    sim.set(1, 0, 0, Sim::wire(0));
+    sim.changed(0, 0, 0);
+    sim.settle();
+    // Dust beside the target joins it as a line, drained while the target rests.
+    ASSERT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 0));
+
+    // Hitting the target at 0.28 puts nine on its neighbour, dust included.
+    EXPECT_EQ(sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.28, 0.5, 0.5, false), 9);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 9);
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 9));
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 0);
+    EXPECT_EQ(sim.at(1, 0, 0), wire_id(kWireLineEW, 0));
+}
+
+TEST(RedstoneStateIndexTest, KnowsTripwireHooksStringsAndTargets) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+
+    const auto wire = tripwire_id(true, false, true, true, false, false, true);
+    EXPECT_EQ(index.kind_of(wire), world::Kind::Tripwire);
+    EXPECT_TRUE(index.state_bit(wire, world::kBitTripwireAttached));
+    EXPECT_TRUE(index.state_bit(wire, world::kBitTripwirePowered));
+    EXPECT_FALSE(index.state_bit(wire, world::kBitTripwireDisarmed));
+    EXPECT_TRUE(index.state_bit(tripwire_id(true, true, false, false, false, false, false),
+        world::kBitTripwireDisarmed));
+
+    const auto hook = hook_id(world::kDirEast, true, true);
+    EXPECT_EQ(index.kind_of(hook), world::Kind::TripwireHook);
+    EXPECT_EQ(index.hook_facing_of(hook), world::kDirEast);
+    EXPECT_TRUE(index.state_bit(hook, world::kBitHookAttached));
+    EXPECT_TRUE(index.state_bit(hook, world::kBitHookPowered));
+
+    EXPECT_EQ(index.kind_of(kTargetBase + 7), world::Kind::Target);
+    EXPECT_EQ(index.target_power_of(kTargetBase + 7), 7);
+    EXPECT_EQ(index.target_power_of(kTargetBase + 0), 0);
+}
+
 TEST(RedstonePistonResolverTest, StopsPullAtABlockedCell) {
     const auto states = build_states();
     world::StateIndex index;
@@ -1744,4 +2071,240 @@ TEST(RedstonePistonResolverTest, StopsPullAtABlockedCell) {
     world::PistonResolver resolver(index, kAir, -64, 319, at);
     world::PistonMove move;
     EXPECT_FALSE(resolver.resolve_pull({ 1, 0, 0 }, world::kDirEast, move));
+}
+
+TEST(RedstoneTest, ClickingAComparatorTogglesItsMode) {
+    Sim sim;
+    sim.set(2, 0, 0, comparator_id(false, false));
+    EXPECT_TRUE(sim.use(2, 0, 0));
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(true, false));
+    EXPECT_TRUE(sim.use(2, 0, 0));
+    EXPECT_EQ(sim.at(2, 0, 0), comparator_id(false, false));
+}
+
+TEST(RedstoneTest, ANoteBlockDoesNotReplayWhilePowered) {
+    Sim sim;
+    sim.set(0, 0, 0, note_id(false, 4));
+    sim.set(1, 0, 0, kLeverOff);
+    sim.changed(0, 0, 0);
+    sim.changed(1, 0, 0);
+    sim.settle();
+    EXPECT_TRUE(sim.use(1, 0, 0));
+    sim.settle();
+    ASSERT_EQ(sim.notes.size(), 1u);
+    EXPECT_EQ(sim.at(0, 0, 0), note_id(true, 4));
+
+    // Another neighbour update while the power stays on is silent.
+    sim.changed(1, 0, 0);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.notes.size(), 1u);
+}
+
+TEST(RedstoneTest, ClickingTheLastNoteWrapsToTheFirst) {
+    Sim sim;
+    sim.set(0, 0, 0, note_id(false, 24));
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    EXPECT_EQ(sim.at(0, 0, 0), note_id(false, 0));
+    ASSERT_EQ(sim.notes.size(), 1u);
+    EXPECT_NEAR(sim.notes[0].pitch, 0.5f, 0.0001f);
+}
+
+TEST(RedstoneTest, AWeightedPlateCapsItsLoadAtFifteenAndOneHundredAndFifty) {
+    Sim sim;
+    sim.set(0, 0, 0, kLightPlateBase + 0);
+    sim.set(0, 2, 0, kHeavyPlateBase + 0);
+    sim.changed(0, 0, 0);
+    sim.changed(0, 2, 0);
+    sim.settle();
+    for (int i = 0; i < 20; ++i) {
+        sim.entities.push_back({ 0.5 + (i % 10) * 0.03, 0.0, 0.5 });
+        sim.entities.push_back({ 0.5 + (i % 10) * 0.03, 2.0, 0.5 });
+    }
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), kLightPlateBase + 15);
+    EXPECT_EQ(sim.at(0, 2, 0), kHeavyPlateBase + 2);
+}
+
+TEST(RedstoneTest, ATargetPlacedWithPowerClearsOnItsFirstTick) {
+    Sim sim;
+    sim.set(0, 0, 0, kTargetBase + 9);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), kTargetBase + 0);
+}
+
+TEST(RedstoneTest, HittingANonTargetDoesNothing) {
+    Sim sim;
+    sim.set(0, 0, 0, kStone);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.redstone.hit_target({ 0, 0, 0 }, world::kDirNorth, 0.5, 0.5, 0.5, false), 0);
+    EXPECT_EQ(sim.at(0, 0, 0), kStone);
+    EXPECT_EQ(sim.redstone.hit_target({ 0, -100, 0 }, world::kDirNorth, 0.5, 0.5, 0.5, false), 0);
+}
+
+TEST(RedstoneTest, APistonAndComparatorFaceAwayFromThePlayer) {
+    Sim sim;
+    // Looking south, the piston faces north; looking east, the comparator faces west and
+    // starts in compare mode, unpowered.
+    const auto placed = sim.redstone.placed_state(
+        piston_id(false, world::kDirWest, false), world::kDirUp, 0.0f);
+    EXPECT_EQ(sim.redstone.states().pistons.facing_of(placed), world::kDirNorth);
+    EXPECT_EQ(sim.redstone.placed_state(comparator_id(true, true), world::kDirUp, -90.0f),
+        comparator_id(false, false));
+}
+
+TEST(RedstoneTest, ClickingAWallLeverTogglesIt) {
+    Sim sim;
+    sim.set(0, 0, 0, kWallLeverEastOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    EXPECT_EQ(sim.at(0, 0, 0), kWallLeverEastOn);
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    EXPECT_TRUE(sim.use(0, 0, 0));
+    EXPECT_EQ(sim.at(0, 0, 0), kWallLeverEastOff);
+}
+
+TEST(RedstoneTest, APistonRetractsWhenThePowerLeaves) {
+    Sim sim;
+    place_piston(sim, false);
+    sim.set(1, 0, 0, kStone);
+    sim.settle();
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+    ASSERT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, true));
+    ASSERT_EQ(sim.at(1, 0, 0), head_id(world::kDirEast, false, false));
+    ASSERT_EQ(sim.at(2, 0, 0), kStone);
+
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(false, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kAir);
+    EXPECT_EQ(sim.at(2, 0, 0), kStone);
+}
+
+TEST(RedstoneTest, AStickyPistonWillNotPullAnObsidianBlock) {
+    Sim sim;
+    sim.set(0, 0, 0, piston_id(true, world::kDirEast, true));
+    sim.set(1, 0, 0, head_id(world::kDirEast, true, false));
+    sim.set(2, 0, 0, kObsidian);
+    sim.set(0, 1, 0, kLeverOn);
+    sim.changed(0, 1, 0);
+    sim.settle();
+    EXPECT_TRUE(sim.use(0, 1, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), piston_id(true, world::kDirEast, false));
+    EXPECT_EQ(sim.at(1, 0, 0), kAir);
+    EXPECT_EQ(sim.at(2, 0, 0), kObsidian);
+}
+
+TEST(RedstoneTest, AnObserverIgnoresARewrittenWatchedBlock) {
+    Sim sim;
+    sim.set(0, 0, 0, observer_id(world::kDirEast, false));
+    sim.set(1, 0, 0, kStone);
+    sim.changed(1, 0, 0);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
+
+    // A block update that leaves the watched state alone is not a change.
+    sim.set(1, 0, 0, kStone);
+    sim.changed(1, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
+}
+
+TEST(RedstoneTest, ASecondChangeDuringThePulseExtendsIt) {
+    Sim sim;
+    sim.set(0, 0, 0, observer_id(world::kDirEast, false));
+    sim.set(1, 0, 0, kAir);
+    sim.set(-1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    EXPECT_EQ(sim.at(-1, 0, 0), kLampOff);
+
+    sim.set(1, 0, 0, kStone);
+    sim.changed(1, 0, 0);
+    sim.ticks(1);
+    ASSERT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
+
+    sim.set(1, 0, 0, kAir);
+    sim.changed(1, 0, 0);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, true));
+    sim.ticks(2);
+    EXPECT_EQ(sim.at(0, 0, 0), observer_id(world::kDirEast, false));
+}
+
+TEST(RedstoneStateIndexTest, KnowsWireShapesAndAttachments) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    EXPECT_TRUE(index.wire_side_connected(wire_id(kWireLineEW, 5), world::kDirEast));
+    EXPECT_TRUE(index.wire_side_connected(wire_id(kWireLineEW, 5), world::kDirWest));
+    EXPECT_FALSE(index.wire_side_connected(wire_id(kWireLineEW, 5), world::kDirNorth));
+    EXPECT_FALSE(index.wire_side_connected(wire_id(kWireLineEW, 5), world::kDirSouth));
+    EXPECT_TRUE(index.wire_side_connected(wire_id(kWireCornerSW, 0), world::kDirSouth));
+    EXPECT_TRUE(index.wire_side_connected(wire_id(kWireCornerSW, 0), world::kDirWest));
+    EXPECT_FALSE(index.wire_side_connected(wire_id(kWireCornerSW, 0), world::kDirEast));
+    EXPECT_EQ(index.attachment_of(kTorchOn), world::kDirDown);
+    EXPECT_EQ(index.attachment_of(kWallLeverEastOn), world::kDirWest);
+}
+
+TEST(RedstonePistonResolverTest, PullsNothingWhenTheFrontCellIsEmpty) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const auto at = [](const world::BlockPos&) -> std::int32_t { return kAir; };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_TRUE(resolver.resolve_pull({ 1, 0, 0 }, world::kDirEast, move));
+    EXPECT_TRUE(move.cells.empty());
+    EXPECT_FALSE(resolver.resolve_pull({ 0, 319, 0 }, world::kDirUp, move));
+}
+
+TEST(RedstonePistonResolverTest, RefusesAPushIntoAnImmovableBlock) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const auto at = [](const world::BlockPos& pos) -> std::int32_t {
+        if (pos.x == 1 && pos.y == 0 && pos.z == 0) {
+            return kStone;
+        }
+        if (pos.x == 2 && pos.y == 0 && pos.z == 0) {
+            return kObsidian;
+        }
+        return kAir;
+    };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_FALSE(resolver.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+}
+
+TEST(RedstonePistonResolverTest, PushStopsAtAReplaceableCell) {
+    const auto states = build_states();
+    world::StateIndex index;
+    index.build(states);
+    const auto at = [](const world::BlockPos& pos) -> std::int32_t {
+        if (pos.x == 1 && pos.y == 0 && pos.z == 0) {
+            return kStone;
+        }
+        if (pos.x == 2 && pos.y == 0 && pos.z == 0) {
+            return kWater;
+        }
+        return kAir;
+    };
+    world::PistonResolver resolver(index, kAir, -64, 319, at);
+    world::PistonMove move;
+    EXPECT_TRUE(resolver.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+    ASSERT_EQ(move.cells.size(), 1u);
+    EXPECT_EQ(move.blocks[0], kStone);
 }

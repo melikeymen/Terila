@@ -13,6 +13,18 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Redstone now understands tripwire strings, tripwire hooks and target blocks. Strings draw
+  their sides from their neighbours, attach to hooks up to forty two cells apart, lower to
+  their attached shape and turn on when a body stands on them, with disarmed strings shown
+  but ignored by the hooks. Hooks attach, power each other, send fifteen to their
+  neighbours, strongly power the block along their facing and play the vanilla tripwire
+  sounds. `Redstone::hit_target` turns a projectile hit face and point into a target block
+  level 1..15 that lasts twenty ticks for an arrow and eight for anything else, and a
+  second hit during the window leaves the level and timer alone. Further cases cover the
+  comparator mode click, note block replay and note wrap, weighted plate load caps, target
+  placement and misses, piston retract and obsidian pull, observer rewrite and pulse
+  extension, wall lever click, wire side shapes and piston resolver edges. The redstone
+  suite grows from 65 to 93 cases with tripwire, target, state index and resolver coverage.
 - Redstone is split into modules under `src/world/redstone/`: shared types, the registry
   table builders, the flattened `StateIndex` lookups, the `RedstoneScheduler` due-tick
   queue, the `PistonResolver` move resolver and the `Redstone` engine, with

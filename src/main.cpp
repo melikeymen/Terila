@@ -1035,7 +1035,8 @@ int main() {
                  "minecraft:comparator", "minecraft:redstone_lamp",
                  "minecraft:redstone_block", "minecraft:piston", "minecraft:sticky_piston",
                  "minecraft:piston_head", "minecraft:observer", "minecraft:note_block",
-                 "minecraft:daylight_detector" }) {
+                 "minecraft:daylight_detector", "minecraft:tripwire",
+                 "minecraft:tripwire_hook", "minecraft:target" }) {
             collect(name);
         }
 
@@ -1107,6 +1108,10 @@ int main() {
         states.notes = terila::world::build_notes(variants("minecraft:note_block"));
         states.daylight = terila::world::build_daylight(
             variants("minecraft:daylight_detector"));
+        states.tripwire = terila::world::build_tripwire(variants("minecraft:tripwire"));
+        states.tripwire_hook = terila::world::build_tripwire_hook(
+            variants("minecraft:tripwire_hook"));
+        states.target = terila::world::build_plate_levels(variants("minecraft:target"));
         states.redstone_block = resolve_block_id("minecraft:redstone_block").value_or(-1);
 
         // A plate reads the bodies that stand on it: a plain one is on or off, a weighted

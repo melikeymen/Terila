@@ -73,8 +73,18 @@ Ordered by player-visible value:
    the time of day from the geometry of the sun, writes the 0..15 level into its power
    property and is a source for dust, diodes and mechanisms. The server passes the clock's
    time of day to the simulation each tick.
-4. **Tripwire hook + string** — entity crossing detection.
-5. **Target block** — projectile hits.
+4. **Tripwire hook + string** — **Done in `feat/redstone-modules`:** strings and hooks
+   join the tables through `build_tripwire` and `build_tripwire_hook`. Two hooks less than
+   forty two cells apart with strings between attach, attached strings take their lower
+   shape, and a string with a body on it turns on from the tick's entity pass and checks
+   again every ten ticks. A disarmed string still shows its press but never powers the
+   hooks. A powered hook sends fifteen to all neighbours, strongly powers the block along
+   its facing and plays the vanilla attach, click, detach and click-off sounds.
+5. **Target block** — **Done in `feat/redstone-modules`:** `minecraft:target` joins through
+   `build_plate_levels`, and `Redstone::hit_target` takes the hit face and local point and
+   turns distance from the middle into a level 1..15. An arrow holds the level twenty ticks
+   and anything else eight, a second hit while active leaves the level and timer alone,
+   and the target powers dust, diodes and mechanisms for the window.
 6. **Comparator container mode** — chest/furnace analog output (see A.1.8).
 7. **Dispenser/dropper** — needs inventory + item ejection (furnace menus exist).
 8. **TNT / primed TNT** — needs explosion + block destroy.
