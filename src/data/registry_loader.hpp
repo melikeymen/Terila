@@ -217,6 +217,7 @@ namespace terila::data {
 				info.hardness = static_cast<float>(entry.at("hardness").number());
 			}
 			info.requires_correct_tool = entry.value("requires_correct_tool", false);
+			info.has_block_entity = entry.value("has_block_entity", false);
 
 			if (const auto variants = out.block_states.find(name);
 				variants != out.block_states.end()) {

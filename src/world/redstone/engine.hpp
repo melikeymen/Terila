@@ -725,6 +725,10 @@ namespace terila::world {
                 return source_signal_of(state, pos, toward);
             default: {
                 int best = strong_power_at(pos);
+                const int from_state = index_.analog_signal_of(state);
+                if (from_state > best) {
+                    best = from_state;
+                }
                 if (analog_source_) {
                     const int analog = analog_source_(pos, state);
                     if (analog > best) {
@@ -861,10 +865,16 @@ namespace terila::world {
                 return;
             }
 
+            for (const auto& cell : move.destroyed) {
+                write_raw(cell, air_state_);
+            }
             move_group(move, dir);
             write_raw(neighbour(pos, dir), head->second);
             write_raw(pos, extended);
             block_changed(pos);
+            for (const auto& cell : move.destroyed) {
+                block_changed(cell);
+            }
             for (const auto& cell : move.cells) {
                 block_changed(cell);
                 block_changed(neighbour(cell, dir));
@@ -889,6 +899,9 @@ namespace terila::world {
                 const PistonResolver resolver(index_, air_state_, min_y_, max_y_,
                     [this](const BlockPos& cell) { return state_at(cell); });
                 if (resolver.resolve_pull(head_cell, dir, move)) {
+                    for (const auto& cell : move.destroyed) {
+                        write_raw(cell, air_state_);
+                    }
                     move_group(move, back);
                 }
             }
@@ -897,6 +910,9 @@ namespace terila::world {
             write_raw(pos, retracted < 0 ? state : retracted);
             block_changed(pos);
             block_changed(head_cell);
+            for (const auto& cell : move.destroyed) {
+                block_changed(cell);
+            }
             for (const auto& cell : move.cells) {
                 block_changed(cell);
                 block_changed(neighbour(cell, opposite_direction(dir)));
@@ -1358,6 +1374,34 @@ namespace terila::world {
             }
         }
 
+        // A copper bulb flips its light when its signal rises and keeps that light when the
+        // signal falls, so the next rise flips it again. It plays its turn sound only when
+        // the light itself changes.
+        void step_copper_bulb(const BlockPos& pos, std::int32_t state) {
+            const bool signal = weak_power_at(pos) > 0;
+            const bool powered = state_bit(state, kBitBulbPowered);
+            if (signal == powered) {
+                return;
+            }
+            std::int32_t next = state;
+            bool toggled = false;
+            bool lit = state_bit(state, kBitBulbLit);
+            if (!powered) {
+                lit = !lit;
+                toggled = true;
+                next = lit ? states_.bulb_lit.turned_on(next)
+                    : states_.bulb_lit.turned_off(next);
+            }
+            if (next >= 0) {
+                next = signal ? states_.bulb_powered.turned_on(next)
+                    : states_.bulb_powered.turned_off(next);
+            }
+            if (next >= 0 && write_block(pos, next) && toggled && sound_sink_) {
+                sound_sink_(pos, lit ? "minecraft:block.copper_bulb.turn_on"
+                    : "minecraft:block.copper_bulb.turn_off", 1.0f);
+            }
+        }
+
         // Every detector that has been seen gets a fresh reading every twenty ticks, the
         // same period the game's detector block entity uses.
         void update_daylights() {
@@ -1397,6 +1441,7 @@ namespace terila::world {
                 daylight_seen_.try_emplace(key_of(pos), pos);
                 step_daylight(pos, state);
                 break;
+            case Kind::CopperBulb: step_copper_bulb(pos, state); break;
             case Kind::Torch:
             case Kind::WallTorch: step_torch(pos, state, changed_at); break;
             case Kind::Button: step_button(pos, state); break;
@@ -1741,9 +1786,19 @@ namespace terila::world {
         void step_comparator(const BlockPos& pos, std::int32_t state) {
             const int output = comparator_output(pos);
             const bool powered = state_bit(state, kBitComparatorPowered);
+            const auto key = key_of(pos);
+            const auto known = comparator_strength_.find(key);
+            const int last = known == comparator_strength_.end() ? 0 : known->second;
             if ((output > 0) == powered) {
+                // The state only stores whether the comparator is on, so a change between
+                // two nonzero levels has to wake the neighbours itself.
+                if (output != last) {
+                    comparator_strength_[key] = output;
+                    block_changed(pos);
+                }
                 return;
             }
+            comparator_strength_[key] = output;
             const std::int32_t next = output > 0
                 ? states_.comparator_powered.turned_on(state)
                 : states_.comparator_powered.turned_off(state);
@@ -1908,6 +1963,7 @@ namespace terila::world {
         std::unordered_map<std::uint64_t, std::int64_t> plate_until_;
         std::unordered_map<std::uint64_t, std::int64_t> pulse_until_;
         std::unordered_map<std::uint64_t, std::int64_t> target_timer_;
+        std::unordered_map<std::uint64_t, int> comparator_strength_;
         const std::vector<EntityPos>* current_entities_ = nullptr;
         std::int64_t now_ = 0;
         std::int64_t time_of_day_ = 6000;

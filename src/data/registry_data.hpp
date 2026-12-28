@@ -58,6 +58,8 @@ namespace terila::data {
     struct BlockBreakInfo {
         float hardness = 0.0f;
         bool requires_correct_tool = false;
+        // A block entity makes a block too heavy for a piston to move.
+        bool has_block_entity = false;
         // The block kind behind the state, so a tool's tag rules can be answered.
         std::string block;
     };
