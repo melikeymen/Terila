@@ -90,6 +90,13 @@ namespace terila::data {
 		LOG_DEBUG(Data, "data component ids: {} entries", out.size());
 	}
 
+	// registries/dump/minecraft/mob_effect.json has the same registry dump shape as the
+	// component type table above, so the effect ids ride the same reader.
+	inline void load_mob_effect_ids(RegistryData::ComponentIds& out, const std::string& path) {
+		load_data_component_ids(out, path);
+		LOG_DEBUG(Data, "mob_effect_ids: {} entries", out.size());
+	}
+
 	// The command tree has to name its arguments with the parser ids of this exact
 	// version, so they are read from the registry dump instead of being hardcoded.
 	inline void load_command_argument_types(RegistryData::CommandArgumentTypes& out, const std::string& path) {

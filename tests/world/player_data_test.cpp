@@ -35,6 +35,8 @@ namespace {
         profile.spawn_yaw = 45.0f;
         profile.spawn_pitch = -5.0f;
         profile.carried_slot = 3;
+        profile.effects.push_back({ "minecraft:speed", 400, 1, false, true, false });
+        profile.effects.push_back({ "minecraft:night_vision", -1, 0, false, false, true });
 
         players::Stack& sword = profile.slots[9];
         sword.item = "minecraft:diamond_sword";
@@ -89,6 +91,17 @@ TEST(PlayerDataTest, AProfileSurvivesAWriteAndRead) {
     EXPECT_FLOAT_EQ(read->spawn_yaw, written.spawn_yaw);
     EXPECT_FLOAT_EQ(read->spawn_pitch, written.spawn_pitch);
     EXPECT_EQ(read->carried_slot, written.carried_slot);
+    ASSERT_EQ(read->effects.size(), 2u);
+    EXPECT_EQ(read->effects[0].effect, "minecraft:speed");
+    EXPECT_EQ(read->effects[0].duration_ticks, 400);
+    EXPECT_EQ(read->effects[0].amplifier, 1);
+    EXPECT_FALSE(read->effects[0].ambient);
+    EXPECT_TRUE(read->effects[0].particles);
+    EXPECT_FALSE(read->effects[0].icon);
+    EXPECT_EQ(read->effects[1].effect, "minecraft:night_vision");
+    EXPECT_EQ(read->effects[1].duration_ticks, -1);
+    EXPECT_FALSE(read->effects[1].particles);
+    EXPECT_TRUE(read->effects[1].icon);
 
     const auto& sword = read->slots[9];
     EXPECT_EQ(sword.item, "minecraft:diamond_sword");
@@ -146,6 +159,14 @@ namespace {
         return items;
     }
 
+    const terila::data::RegistryData::ComponentIds& test_effects() {
+        static const terila::data::RegistryData::ComponentIds effects{
+            { "minecraft:speed", 0 },
+            { "minecraft:night_vision", 15 },
+        };
+        return effects;
+    }
+
     // What the connection held when it wrote the file: every field a relog has to put back.
     terila::network::PlayerSession saved_session() {
         terila::network::PlayerSession session;
@@ -168,6 +189,8 @@ namespace {
         session.spawn_yaw = 45.0f;
         session.spawn_pitch = -5.0f;
         session.carried_slot = 3;
+        session.effects.push_back({ 0, 300, 2, false, true, true });
+        session.effects.push_back({ 15, terila::world::kInfiniteEffectTicks, 0, false, false, false });
 
         auto& sword = session.slots[9];
         sword.item_id = 44;
@@ -197,11 +220,12 @@ TEST(PlayerSessionTest, ARejoinRestoresTheSessionTheFileHeld) {
     std::filesystem::remove(file, ignored);
 
     const auto before = saved_session();
-    ASSERT_TRUE(players::write_profile(file, terila::network::profile_of(before, test_items())));
+    ASSERT_TRUE(players::write_profile(file,
+        terila::network::profile_of(before, test_items(), &test_effects())));
 
     const auto profile = players::read_profile(file);
     ASSERT_TRUE(profile.has_value());
-    const auto after = terila::network::session_of(*profile, test_items());
+    const auto after = terila::network::session_of(*profile, test_items(), &test_effects());
 
     EXPECT_EQ(after.dimension, before.dimension);
     EXPECT_DOUBLE_EQ(after.x, before.x);
@@ -222,6 +246,17 @@ TEST(PlayerSessionTest, ARejoinRestoresTheSessionTheFileHeld) {
     EXPECT_FLOAT_EQ(after.spawn_yaw, before.spawn_yaw);
     EXPECT_FLOAT_EQ(after.spawn_pitch, before.spawn_pitch);
     EXPECT_EQ(after.carried_slot, before.carried_slot);
+
+    ASSERT_EQ(after.effects.size(), 2u);
+    EXPECT_EQ(after.effects[0].effect_id, 0);
+    EXPECT_EQ(after.effects[0].duration_ticks, 300);
+    EXPECT_EQ(after.effects[0].amplifier, 2);
+    EXPECT_TRUE(after.effects[0].ambient);
+    EXPECT_FALSE(after.effects[0].show_particles);
+    EXPECT_TRUE(after.effects[0].show_icon);
+    EXPECT_EQ(after.effects[1].effect_id, 15);
+    EXPECT_EQ(after.effects[1].duration_ticks, terila::world::kInfiniteEffectTicks);
+    EXPECT_FALSE(after.effects[1].show_icon);
 
     // The window comes back slot for slot, components included.
     EXPECT_EQ(after.slots[9].item_id, 44);
@@ -269,4 +304,12 @@ TEST(PlayerSessionTest, AnItemThisBuildCannotNameLeavesItsSlotEmpty) {
     // A held slot outside the hotbar is pulled back into it.
     profile.carried_slot = 35;
     EXPECT_EQ(terila::network::session_of(profile, test_items()).carried_slot, 8);
+
+    // An effect this build cannot name is dropped like a removed item, and a duration
+    // that cannot run (zero) is not brought back.
+    profile.effects.clear();
+    profile.effects.push_back({ "minecraft:removed_effect", 20, 0, false, true, true });
+    profile.effects.push_back({ "minecraft:speed", 0, 0, false, true, true });
+    EXPECT_TRUE(terila::network::session_of(profile, test_items(), &test_effects())
+        .effects.empty());
 }

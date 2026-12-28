@@ -215,6 +215,26 @@ namespace terila::commands {
             return false;
         }
 
+        // Gives one player an effect that lasts duration_ticks (or -1 for forever). Instant
+        // effects are resolved by the game layer and leave nothing behind; false means the
+        // target refused the effect or already had a stronger one.
+        virtual bool apply_effect(std::int32_t entity, std::int32_t effect_id,
+            std::int32_t duration_ticks, std::int32_t amplifier, bool show_particles) {
+            (void)entity;
+            (void)effect_id;
+            (void)duration_ticks;
+            (void)amplifier;
+            (void)show_particles;
+            return false;
+        }
+        // Removes one effect, or every effect when effect_id is negative. True when at
+        // least one effect came off.
+        virtual bool remove_effects(std::int32_t entity, std::int32_t effect_id) {
+            (void)entity;
+            (void)effect_id;
+            return false;
+        }
+
         // Writes what every joined player holds and flushes the region metadata. False when
         // nobody could write.
         virtual bool save_all() { return false; }

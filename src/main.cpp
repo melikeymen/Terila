@@ -396,6 +396,8 @@ int main() {
         "registries/dump/minecraft/command_argument_type.json");
     terila::data::load_command_argument_types(data.command_suggestion_types,
         "registries/dump/minecraft/command_suggestion_type.json");
+    terila::data::load_mob_effect_ids(data.mob_effect_ids,
+        "registries/dump/minecraft/mob_effect.json");
     terila::data::load_enchantment_ids(data.enchantment_ids,
         "registries/dump/minecraft/enchantment.json");
 

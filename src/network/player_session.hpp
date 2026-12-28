@@ -6,6 +6,7 @@
 
 #include "item/components.hpp"
 #include "world/player_data.hpp"
+#include "world/status_effect.hpp"
 
 #include <algorithm>
 #include <array>
@@ -51,13 +52,15 @@ namespace terila::network {
         float spawn_pitch = 0.0f;
         std::int32_t carried_slot = 0;
         std::array<Slot, kSessionSlots> slots{};
+        std::vector<terila::world::ActiveEffect> effects;
     };
 
     // The file a session writes. Items are kept by name, so a re-extracted registry still
     // reads the stacks back; an id this registry cannot name has no name to keep and is left
     // out instead of written under an empty one.
     inline terila::world::players::Profile profile_of(const PlayerSession& session,
-        const terila::data::RegistryData::ItemIds& items) {
+        const terila::data::RegistryData::ItemIds& items,
+        const terila::data::RegistryData::ComponentIds* effect_ids = nullptr) {
         terila::world::players::Profile profile;
         profile.valid = true;
         profile.dimension = session.dimension;
@@ -105,13 +108,38 @@ namespace terila::network {
                 saved.has_components = true;
             }
         }
+
+        // Effects are saved by name, like items; an id this build cannot name is left out.
+        if (effect_ids != nullptr) {
+            for (const auto& effect : session.effects) {
+                std::string name;
+                for (const auto& [candidate, id] : *effect_ids) {
+                    if (id == effect.effect_id) {
+                        name = candidate;
+                        break;
+                    }
+                }
+                if (name.empty()) {
+                    continue;
+                }
+                terila::world::players::SavedEffect saved;
+                saved.effect = std::move(name);
+                saved.duration_ticks = effect.duration_ticks;
+                saved.amplifier = effect.amplifier;
+                saved.ambient = effect.ambient;
+                saved.particles = effect.show_particles;
+                saved.icon = effect.show_icon;
+                profile.effects.push_back(std::move(saved));
+            }
+        }
         return profile;
     }
 
     // The session a file restores, with the names turned back into this build's ids. A name
     // the registry does not carry leaves its slot empty, which beats an id nothing can name.
     inline PlayerSession session_of(const terila::world::players::Profile& profile,
-        const terila::data::RegistryData::ItemIds& items) {
+        const terila::data::RegistryData::ItemIds& items,
+        const terila::data::RegistryData::ComponentIds* effect_ids = nullptr) {
         PlayerSession session;
         session.dimension = profile.dimension;
         session.x = profile.x;
@@ -151,6 +179,29 @@ namespace terila::network {
             if (saved.has_components) {
                 slot.components = saved.components;
                 slot.has_components = !slot.components.empty();
+            }
+        }
+
+        // A name the effect registry does not carry has no id to restore; a duration that
+        // is neither forever nor positive cannot run, so both are dropped.
+        if (effect_ids != nullptr) {
+            for (const auto& saved : profile.effects) {
+                const auto found = effect_ids->find(saved.effect);
+                if (found == effect_ids->end()) {
+                    continue;
+                }
+                if (saved.duration_ticks != terila::world::kInfiniteEffectTicks &&
+                    saved.duration_ticks <= 0) {
+                    continue;
+                }
+                terila::world::ActiveEffect effect;
+                effect.effect_id = found->second;
+                effect.duration_ticks = saved.duration_ticks;
+                effect.amplifier = std::clamp<std::int32_t>(saved.amplifier, 0, 255);
+                effect.ambient = saved.ambient;
+                effect.show_particles = saved.particles;
+                effect.show_icon = saved.icon;
+                session.effects.push_back(effect);
             }
         }
         return session;

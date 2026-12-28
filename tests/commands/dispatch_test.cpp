@@ -52,6 +52,15 @@ namespace {
         std::vector<std::string> summons;
         std::vector<std::string> messages;
         std::vector<std::tuple<std::int32_t, std::string, std::string, bool>> advancements;
+        struct EffectCall {
+            std::int32_t entity = 0;
+            std::int32_t effect = 0;
+            std::int32_t duration = 0;
+            std::int32_t amplifier = 0;
+            bool particles = true;
+        };
+        std::vector<EffectCall> applied_effects;
+        std::vector<std::pair<std::int32_t, std::int32_t>> removed_effects;
         std::int64_t clock = 0;
         std::int64_t day = 0;
         bool is_night = false;
@@ -257,6 +266,19 @@ namespace {
                 std::string(criterion), grant);
             return true;
         }
+
+        bool apply_effect(std::int32_t entity, std::int32_t effect_id,
+            std::int32_t duration_ticks, std::int32_t amplifier,
+            bool show_particles) override {
+            applied_effects.push_back(
+                EffectCall{ entity, effect_id, duration_ticks, amplifier, show_particles });
+            return true;
+        }
+
+        bool remove_effects(std::int32_t entity, std::int32_t effect_id) override {
+            removed_effects.emplace_back(entity, effect_id);
+            return true;
+        }
     };
 
     struct Harness {
@@ -297,6 +319,13 @@ namespace {
                 { "minecraft:oak_stairs", 2 },
             };
             data.item_ids = { { "minecraft:stone", 1 }, { "minecraft:diamond", 2 } };
+            data.mob_effect_ids = {
+                { "minecraft:speed", 0 },
+                { "minecraft:strength", 4 },
+                { "minecraft:instant_health", 5 },
+                { "minecraft:poison", 18 },
+                { "minecraft:saturation", 22 },
+            };
             registry.install_all();
         }
 
@@ -1449,4 +1478,129 @@ TEST(CommandDispatchTest, EnchantRejectsANameThatIsNotAnEnchantment) {
     EXPECT_FALSE(harness.registry.run(origin, "enchant @s minecraft:nope", scope).ok);
     ASSERT_FALSE(harness.replies.empty());
     EXPECT_NE(harness.replies.back().find("Unknown enchantment"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, EffectGiveDefaultsToThirtySecondsWithParticles) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin, "effect give @s speed", scope);
+
+    EXPECT_TRUE(result.ok);
+    ASSERT_EQ(harness.game.applied_effects.size(), 1u);
+    EXPECT_EQ(harness.game.applied_effects[0].entity, 1);
+    EXPECT_EQ(harness.game.applied_effects[0].effect, 0);
+    EXPECT_EQ(harness.game.applied_effects[0].duration, 600);
+    EXPECT_EQ(harness.game.applied_effects[0].amplifier, 0);
+    EXPECT_TRUE(harness.game.applied_effects[0].particles);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Gave minecraft:speed to Alex for 30 seconds"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, EffectGiveReadsSecondsAmplifierAndHideParticles) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result =
+        harness.registry.run(origin, "effect give @s strength 45 2 true", scope);
+
+    EXPECT_TRUE(result.ok);
+    ASSERT_EQ(harness.game.applied_effects.size(), 1u);
+    EXPECT_EQ(harness.game.applied_effects[0].effect, 4);
+    EXPECT_EQ(harness.game.applied_effects[0].duration, 900);
+    EXPECT_EQ(harness.game.applied_effects[0].amplifier, 2);
+    EXPECT_FALSE(harness.game.applied_effects[0].particles);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("for 45 seconds"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, EffectGiveInfiniteLastsForever) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result =
+        harness.registry.run(origin, "effect give @s poison infinite 3 false", scope);
+
+    EXPECT_TRUE(result.ok);
+    ASSERT_EQ(harness.game.applied_effects.size(), 1u);
+    EXPECT_EQ(harness.game.applied_effects[0].effect, 18);
+    EXPECT_EQ(harness.game.applied_effects[0].duration, -1);
+    EXPECT_EQ(harness.game.applied_effects[0].amplifier, 3);
+    EXPECT_TRUE(harness.game.applied_effects[0].particles);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("to Alex forever"), std::string::npos);
+}
+
+TEST(CommandDispatchTest, EffectGiveInstantUsesOneTickByDefault) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin, "effect give @s instant_health", scope);
+
+    EXPECT_TRUE(result.ok);
+    ASSERT_EQ(harness.game.applied_effects.size(), 1u);
+    EXPECT_EQ(harness.game.applied_effects[0].effect, 5);
+    EXPECT_EQ(harness.game.applied_effects[0].duration, 1);
+}
+
+TEST(CommandDispatchTest, EffectGiveToSelectorAppliesEveryPlayer) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin, "effect give @a speed 10", scope);
+
+    EXPECT_TRUE(result.ok);
+    EXPECT_EQ(result.count, 2);
+    EXPECT_EQ(harness.game.applied_effects.size(), 2u);
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("to 2 players for 10 seconds"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, EffectClearDefaultsToTheCaller) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin, "effect clear", scope);
+
+    EXPECT_TRUE(result.ok);
+    ASSERT_EQ(harness.game.removed_effects.size(), 1u);
+    EXPECT_EQ(harness.game.removed_effects[0], (std::pair<std::int32_t, std::int32_t>{ 1, -1 }));
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Removed all effects from Alex"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, EffectClearNamesOneEffect) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    const auto result = harness.registry.run(origin, "effect clear @s poison", scope);
+
+    EXPECT_TRUE(result.ok);
+    ASSERT_EQ(harness.game.removed_effects.size(), 1u);
+    EXPECT_EQ(harness.game.removed_effects[0], (std::pair<std::int32_t, std::int32_t>{ 1, 18 }));
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Removed minecraft:poison from Alex"),
+        std::string::npos);
+}
+
+TEST(CommandDispatchTest, EffectRejectsAnUnknownEffectName) {
+    Harness harness;
+    auto origin = harness.origin();
+    commands::RunScope scope;
+
+    EXPECT_FALSE(harness.registry.run(origin, "effect give @s nope", scope).ok);
+    EXPECT_TRUE(harness.game.applied_effects.empty());
+    ASSERT_FALSE(harness.replies.empty());
+    EXPECT_NE(harness.replies.back().find("Unknown effect: minecraft:nope"),
+        std::string::npos);
 }

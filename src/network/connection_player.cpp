@@ -77,6 +77,9 @@ namespace terila::network {
                 saved.has_components = true;
             }
         }
+        if (!dead_ && health_ > 0.0f) {
+            session.effects = effects_.snapshot();
+        }
         return session;
     }
 
@@ -126,6 +129,10 @@ namespace terila::network {
         spawn_yaw_ = session.spawn_yaw;
         spawn_pitch_ = session.spawn_pitch;
         carried_slot_ = session.carried_slot;
+        effects_.clear();
+        for (const auto& effect : session.effects) {
+            effects_.apply(effect);
+        }
 
         for (std::int32_t index = 0; index < kInventorySlots; ++index) {
             const PlayerSession::Slot& saved = session.slots[static_cast<std::size_t>(index)];
@@ -151,7 +158,7 @@ namespace terila::network {
         if (!profile.has_value()) {
             return false;
         }
-        if (!apply_session(session_of(*profile, data_.item_ids))) {
+        if (!apply_session(session_of(*profile, data_.item_ids, &data_.mob_effect_ids))) {
             return false;
         }
 
@@ -172,7 +179,7 @@ namespace terila::network {
         if (!joined_ || players_root_.empty()) {
             return false;
         }
-        auto profile = profile_of(capture_session(), data_.item_ids);
+        auto profile = profile_of(capture_session(), data_.item_ids, &data_.mob_effect_ids);
         for (const auto& [advancement, criteria] : advancement_progress_.criteria) {
             for (const auto& [criterion, millis] : criteria) {
                 profile.advancement_criteria.push_back({ advancement, criterion, millis });

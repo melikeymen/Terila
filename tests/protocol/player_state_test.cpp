@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "protocol/effect.hpp"
 #include "protocol/player_state.hpp"
 #include "protocol/play.hpp"
 
@@ -362,4 +363,60 @@ TEST(PlayerStateTest, ChunkBatchAndKeepAliveCarryTheirPayloads) {
     frame.clear();
     ASSERT_TRUE(protocol::write_chunk_data(frame, { 0xAA, 0xBB }));
     EXPECT_EQ(frame, (std::vector<std::uint8_t>{ 0x03, 0x27, 0xAA, 0xBB }));
+}
+
+TEST(PlayerStateTest, UpdateMobEffectCarriesEntityEffectAmplifierDurationAndFlags) {
+    protocol::packet_ids().play_update_mob_effect = 0x7A;
+
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_update_mob_effect(frame, 7, 18, 2, 600,
+        protocol::effect_flags(true, true, false)));
+
+    const auto start = header_size(frame);
+    ASSERT_GT(start, 0u);
+    ASSERT_LT(start + 1, frame.size());
+    ASSERT_EQ(frame[start], 0x7A);
+
+    const auto read_varint = [&frame](std::size_t& at) {
+        std::uint32_t value = 0;
+        int shift = 0;
+        while (at < frame.size()) {
+            const std::uint8_t byte = frame[at++];
+            value |= static_cast<std::uint32_t>(byte & 0x7F) << shift;
+            if ((byte & 0x80) == 0) {
+                break;
+            }
+            shift += 7;
+        }
+        return value;
+    };
+    std::size_t at = start + 1;
+    EXPECT_EQ(read_varint(at), 7u) << "entity id";
+    EXPECT_EQ(read_varint(at), 18u) << "effect id";
+    EXPECT_EQ(read_varint(at), 2u) << "amplifier";
+    EXPECT_EQ(read_varint(at), 600u) << "duration";
+    ASSERT_LT(at, frame.size());
+    EXPECT_EQ(frame[at], 6u) << "visible and show icon";
+    EXPECT_EQ(frame.size(), at + 1);
+}
+
+TEST(PlayerStateTest, RemoveMobEffectCarriesEntityAndEffectIds) {
+    protocol::packet_ids().play_remove_mob_effect = 0x2B;
+
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(protocol::write_remove_mob_effect(frame, 7, 18));
+
+    const auto start = header_size(frame);
+    ASSERT_GT(start, 0u);
+    ASSERT_EQ(frame.size(), start + 3);
+    EXPECT_EQ(frame[start], 0x2B);
+    EXPECT_EQ(frame[start + 1], 7);
+    EXPECT_EQ(frame[start + 2], 18);
+}
+
+TEST(PlayerStateTest, EffectFlagsCarryAmbientParticlesAndIconBits) {
+    EXPECT_EQ(protocol::effect_flags(true, true, false), 6u);
+    EXPECT_EQ(protocol::effect_flags(false, false, false), 0u);
+    EXPECT_EQ(protocol::effect_flags(true, false, false), 2u);
+    EXPECT_EQ(protocol::effect_flags(true, true, true), 7u);
 }

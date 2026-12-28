@@ -13,15 +13,22 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
-- Redstone now knows copper bulbs and takes more of its rules from the block data. Every
-  `*copper_bulb` flips its lit state when its signal rises, keeps its light when the signal
-  falls and plays the vanilla turn-on and turn-off sounds. A comparator reads state-driven
-  analog values from a new table (composter and cauldron levels, cake bites and a lit copper
-  bulb), and a comparator whose nonzero output level changes wakes its neighbours so dust
-  downstream follows the new level. Pistons now break loose redstone parts when they push
-  into them, never move blocks with a block entity, push retracted pistons while extended
-  ones hold, and ignore an immovable cell beside a slime block. The block data loader marks
-  entries with `has_block_entity`. The redstone suite grows from 93 to 103 cases.
+- Players now track status effects and `/effect` gives and clears them. `/effect give
+  <targets> <effect> [seconds|infinite] [amplifier] [hideParticles]` takes a mob effect
+  registry name, defaults to thirty seconds (one tick for instant effects), amplifier 0 and
+  visible particles, and `infinite` keeps it forever; `/effect clear [targets] [effect]`
+  removes one effect or all of them, and with no targets clears the caller. The effect id is
+  read from `mob_effect.json`, the update and remove packets are sent to the player and the
+  other clients, the client receives the saved set on join and the effect ages out with a
+  remove packet on the server tick. Instant health, instant damage and saturation resolve
+  directly into health or food. Active effects live on the connection, persist in the
+  player file under `active_effects` by registry name, and are dropped on death. The effect
+  set rule (stronger amplifier wins, equal needs an equal or longer duration, finite ticks
+  count down and infinite ones stay) lives in `src/world/status_effect.hpp`. New
+  `StatusEffectTest` cases cover replacement, ticks and clearing; `PlayerStateTest` covers
+  the update and remove packet layouts; `CommandDispatchTest` covers the give, instant,
+  infinite, selector, clear and unknown-name paths; `PlayerDataTest` covers saved effects
+  and the session name-to-id mapping.
 - Desert pyramids and jungle temples now generate in the overworld. Both are read from
   `structures.json` and `structure_sets.json` and build their single piece from a code plan:
   sandstone stepped pyramids with four chests, a TNT ring under the pressure plate and a
