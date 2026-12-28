@@ -8,6 +8,7 @@
 #include "nbt/nbt_codec.hpp"
 #include "nbt/nbt_value.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -42,6 +43,17 @@ namespace terila::world::players {
         std::int64_t millis = 0;
     };
 
+    // One effect the file keeps: the registry name, how many ticks remain and how the
+    // client drew it. -1 ticks means the effect never runs out.
+    struct SavedEffect {
+        std::string effect;
+        std::int32_t duration_ticks = 0;
+        std::int32_t amplifier = 0;
+        bool ambient = false;
+        bool particles = true;
+        bool icon = true;
+    };
+
     struct Profile {
         bool valid = false;
         // The dimension is the index of `DimensionKind`, so a file names one without the
@@ -67,6 +79,7 @@ namespace terila::world::players {
         std::int32_t carried_slot = 0;
         std::array<Stack, kProfileSlots> slots{};
         std::vector<CriterionDone> advancement_criteria;
+        std::vector<SavedEffect> effects;
     };
 
     namespace detail {
@@ -338,6 +351,32 @@ namespace terila::world::players {
                 profile.advancement_criteria.push_back(std::move(record));
             }
         }
+
+        if (const auto* effects = detail::member(*root, "active_effects");
+            effects != nullptr && effects->get_if<nbt::NbtList>() != nullptr) {
+            for (const auto& entry : *effects->get_if<nbt::NbtList>()) {
+                const auto* record_map = entry.get_if<nbt::NbtCompound>();
+                if (record_map == nullptr) {
+                    continue;
+                }
+                SavedEffect record;
+                record.effect = detail::text_of(detail::member(*record_map, "id"));
+                const auto duration = detail::integer_of(
+                    detail::member(*record_map, "duration"), 0);
+                if (record.effect.empty() || (duration != -1 && duration <= 0) ||
+                    duration > 2147483647) {
+                    continue;
+                }
+                record.duration_ticks = static_cast<std::int32_t>(duration);
+                record.amplifier = static_cast<std::int32_t>(std::clamp<std::int64_t>(
+                    detail::integer_of(detail::member(*record_map, "amplifier"), 0), 0, 255));
+                record.ambient = detail::integer_of(detail::member(*record_map, "ambient"), 0) != 0;
+                record.particles =
+                    detail::integer_of(detail::member(*record_map, "show_particles"), 1) != 0;
+                record.icon = detail::integer_of(detail::member(*record_map, "show_icon"), 1) != 0;
+                profile.effects.push_back(std::move(record));
+            }
+        }
         return profile;
     }
 
@@ -391,6 +430,24 @@ namespace terila::world::players {
             criteria.push_back(nbt::NbtValue(std::move(entry)));
         }
         root["Advancements"] = nbt::NbtValue(std::move(criteria));
+
+        nbt::NbtList active_effects;
+        for (const auto& record : profile.effects) {
+            if (record.effect.empty() ||
+                (record.duration_ticks != -1 && record.duration_ticks <= 0)) {
+                continue;
+            }
+            nbt::NbtCompound entry;
+            entry["id"] = nbt::NbtValue(record.effect);
+            entry["duration"] = nbt::NbtValue(record.duration_ticks);
+            entry["amplifier"] = nbt::NbtValue(record.amplifier);
+            entry["ambient"] = nbt::NbtValue(static_cast<std::int8_t>(record.ambient ? 1 : 0));
+            entry["show_particles"] =
+                nbt::NbtValue(static_cast<std::int8_t>(record.particles ? 1 : 0));
+            entry["show_icon"] = nbt::NbtValue(static_cast<std::int8_t>(record.icon ? 1 : 0));
+            active_effects.push_back(nbt::NbtValue(std::move(entry)));
+        }
+        root["active_effects"] = nbt::NbtValue(std::move(active_effects));
 
         const auto bytes = nbt::encode_nbt(nbt::NbtValue(std::move(root)));
         if (bytes.empty()) {

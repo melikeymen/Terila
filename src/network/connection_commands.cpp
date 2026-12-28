@@ -4,6 +4,7 @@
 #include "entity/difficulty.hpp"
 #include "entity/mob_data.hpp"
 #include "protocol/chat.hpp"
+#include "protocol/effect.hpp"
 #include "protocol/play.hpp"
 #include "protocol/player_state.hpp"
 
@@ -303,6 +304,24 @@ namespace terila::network {
             return connection_.hub_->set_experience(entity, points, level);
         }
 
+        bool apply_effect(std::int32_t entity, std::int32_t effect_id,
+            std::int32_t duration_ticks, std::int32_t amplifier,
+            bool show_particles) override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.apply_effect(effect_id, duration_ticks, amplifier,
+                    show_particles);
+            }
+            return connection_.hub_->apply_effect_to(entity, effect_id, duration_ticks,
+                amplifier, show_particles);
+        }
+
+        bool remove_effects(std::int32_t entity, std::int32_t effect_id) override {
+            if (entity == connection_.entity_id_ || connection_.hub_ == nullptr) {
+                return connection_.remove_effects(effect_id);
+            }
+            return connection_.hub_->remove_effects_from(entity, effect_id);
+        }
+
         bool save_all() override {
             const bool saved = connection_.hub_ != nullptr ? connection_.hub_->save_all()
                                                            : connection_.save_world();
@@ -524,6 +543,141 @@ namespace terila::network {
 
     bool Connection::summon_entity(std::string_view type, double x, double y, double z) {
         return mobs_.spawn_at(std::string(type), x, y, z);
+    }
+
+    namespace {
+
+        constexpr float kEffectMaxHealth = 20.0f;
+        constexpr std::int32_t kEffectMaxFood = 20;
+        constexpr float kEffectMaxSaturation = 5.0f;
+
+        std::string_view effect_short_name(std::string_view name) {
+            const auto colon = name.find(':');
+            return colon == std::string_view::npos ? name : name.substr(colon + 1);
+        }
+
+    } // namespace
+
+    // Applies one tracked effect and tells the players about it. The three instant effects
+    // resolve straight into health or food and leave nothing to tick down.
+    bool Connection::apply_effect(std::int32_t effect_id, std::int32_t duration_ticks,
+        std::int32_t amplifier, bool show_particles) {
+        if (!joined_ || dead_ || state_ != State::Play) {
+            return false;
+        }
+        std::string_view name;
+        for (const auto& [candidate, id] : data_.mob_effect_ids) {
+            if (id == effect_id) {
+                name = candidate;
+                break;
+            }
+        }
+        if (name.empty()) {
+            return false;
+        }
+
+        const std::int32_t clamped = std::clamp<std::int32_t>(amplifier, 0, 255);
+        if (terila::world::is_instant_effect(name)) {
+            const std::string_view short_name = effect_short_name(name);
+            const std::int32_t exponent = std::min<std::int32_t>(clamped, 20);
+            if (short_name == "instant_health") {
+                const double amount = 4.0 * static_cast<double>(1LL << exponent);
+                health_ = std::min(kEffectMaxHealth,
+                    health_ + static_cast<float>(std::min(amount, 1.0e6)));
+                send_health();
+                return true;
+            }
+            if (short_name == "instant_damage") {
+                const double amount = 6.0 * static_cast<double>(1LL << exponent);
+                return damage_player(static_cast<float>(std::min(amount, 1.0e6)), "magic");
+            }
+            if (short_name == "saturation") {
+                const std::int32_t gain = clamped + 1;
+                food_ = std::min(kEffectMaxFood, food_ + gain);
+                saturation_ = std::min({ kEffectMaxSaturation, static_cast<float>(food_),
+                    saturation_ + 2.0f * static_cast<float>(gain) });
+                send_health();
+                return true;
+            }
+        }
+
+        if (duration_ticks != terila::world::kInfiniteEffectTicks && duration_ticks <= 0) {
+            return false;
+        }
+        const terila::world::ActiveEffect effect{ effect_id, duration_ticks, clamped,
+            show_particles, show_particles, false };
+        if (!effects_.apply(effect)) {
+            return false;
+        }
+
+        std::vector<std::uint8_t> out;
+        const auto flags = terila::protocol::effect_flags(
+            effect.show_particles, effect.show_icon, effect.ambient);
+        if (terila::protocol::write_update_mob_effect(out, entity_id_, effect.effect_id,
+                effect.amplifier, effect.duration_ticks, flags)) {
+            send(out);
+            if (hub_) {
+                hub_->broadcast_except(entity_id_, out);
+            }
+        }
+        return true;
+    }
+
+    bool Connection::remove_effects(std::int32_t effect_id) {
+        if (!joined_ || state_ != State::Play) {
+            return false;
+        }
+        std::vector<terila::world::ActiveEffect> removed;
+        if (effect_id < 0) {
+            removed = effects_.clear();
+        }
+        else if (const auto* found = effects_.find(effect_id)) {
+            const terila::world::ActiveEffect copy = *found;
+            effects_.remove(effect_id);
+            removed.push_back(copy);
+        }
+        for (const auto& effect : removed) {
+            std::vector<std::uint8_t> out;
+            if (terila::protocol::write_remove_mob_effect(out, entity_id_, effect.effect_id)) {
+                send(out);
+                if (hub_) {
+                    hub_->broadcast_except(entity_id_, out);
+                }
+            }
+        }
+        return !removed.empty();
+    }
+
+    // The effects a saved session brought back are sent once the client is in play; the
+    // live path also tells the other clients, which already know this player entity.
+    void Connection::send_effects() {
+        if (!joined_) {
+            return;
+        }
+        for (const auto& effect : effects_.snapshot()) {
+            std::vector<std::uint8_t> out;
+            const auto flags = terila::protocol::effect_flags(
+                effect.show_particles, effect.show_icon, effect.ambient);
+            if (terila::protocol::write_update_mob_effect(out, entity_id_, effect.effect_id,
+                    effect.amplifier, effect.duration_ticks, flags)) {
+                send(out);
+            }
+        }
+    }
+
+    void Connection::tick_effects() {
+        if (!joined_ || effects_.empty()) {
+            return;
+        }
+        for (const auto effect_id : effects_.advance_tick()) {
+            std::vector<std::uint8_t> out;
+            if (terila::protocol::write_remove_mob_effect(out, entity_id_, effect_id)) {
+                send(out);
+                if (hub_) {
+                    hub_->broadcast_except(entity_id_, out);
+                }
+            }
+        }
     }
 
     void Connection::handle_command(const std::string& command) {

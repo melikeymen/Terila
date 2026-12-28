@@ -158,6 +158,12 @@ namespace terila::protocol {
         set(ids.play_set_experience,
             find("play", "clientbound", "minecraft:set_experience"),
             "play_set_experience");
+        set(ids.play_update_mob_effect,
+            find("play", "clientbound", "minecraft:update_mob_effect"),
+            "play_update_mob_effect");
+        set(ids.play_remove_mob_effect,
+            find("play", "clientbound", "minecraft:remove_mob_effect"),
+            "play_remove_mob_effect");
         set(ids.play_change_difficulty,
             find("play", "clientbound", "minecraft:change_difficulty"),
             "play_change_difficulty");

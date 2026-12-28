@@ -20,6 +20,7 @@
 #include "world/falling_blocks.hpp"
 #include "world/fluid_flow.hpp"
 #include "world/redstone.hpp"
+#include "world/status_effect.hpp"
 #include "commands/registry.hpp"
 #include "world/world_context.hpp"
 #include "world/chunk_jobs.hpp"
@@ -150,6 +151,13 @@ namespace terila::network {
         bool set_experience(std::int32_t points, std::int32_t level);
         std::int32_t experience_points() const { return experience_points_; }
         std::int32_t experience_level() const { return experience_level_; }
+        // Active status effects: apply one (instant effects resolve at once), remove one or
+        // all, resend the current set after a join or respawn, and age them each tick.
+        bool apply_effect(std::int32_t effect_id, std::int32_t duration_ticks,
+            std::int32_t amplifier, bool show_particles);
+        bool remove_effects(std::int32_t effect_id);
+        void send_effects();
+        void tick_effects();
         // The death screen, the combat message and the state behind them, shared by a hit
         // that empties the health bar and by /kill.
         void die(const std::string& cause);
@@ -872,6 +880,7 @@ namespace terila::network {
         // the two when the packet is built.
         std::int32_t experience_points_ = 0;
         std::int32_t experience_level_ = 0;
+        terila::world::EffectSet effects_;
         bool dead_ = false;
         int time_sync_ticks_ = 0;
         int regen_ticks_ = 0;

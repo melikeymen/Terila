@@ -56,6 +56,7 @@ namespace terila::commands {
     void Registry::install_all() {
         install_give(*this);
         install_enchant(*this);
+        install_effect(*this);
         install_time(*this);
         install_execute(*this);
         install_gamemode(*this);

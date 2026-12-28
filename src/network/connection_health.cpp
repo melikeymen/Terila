@@ -89,6 +89,8 @@ namespace terila::network {
         // Dead: the client shows the death screen until it asks to respawn.
         dead_ = true;
         health_ = 0.0f;
+        // Death takes every active effect with it, like the game does.
+        remove_effects(-1);
         const std::string message = std::format("{} was slain by {}",
             username_.empty() ? "Player" : username_,
             cause.empty() ? "a mob" : cause);
@@ -131,6 +133,7 @@ namespace terila::network {
         send_health();
         // Dying does not take the experience away, so the bar is restored with the health.
         send_experience();
+        send_effects();
 
         player_x_ = spawn_x_ + 0.5;
         player_z_ = spawn_z_ + 0.5;
@@ -193,6 +196,9 @@ namespace terila::network {
                 return;
             }
         }
+
+        // Effects count down on the server tick and drop off one remove packet at a time.
+        tick_effects();
 
         // Vanilla's peaceful regeneration: a full food bar heals a heart every four seconds.
         if (!dead_ && health_ < kMaxHealth && food_ >= 18) {

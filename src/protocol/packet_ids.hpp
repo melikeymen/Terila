@@ -104,6 +104,8 @@ namespace terila::protocol {
         std::int32_t play_set_health = -1;
         std::int32_t play_set_time = -1;
         std::int32_t play_set_experience = -1;
+        std::int32_t play_update_mob_effect = -1;
+        std::int32_t play_remove_mob_effect = -1;
         std::int32_t play_change_difficulty = -1;
         std::int32_t play_player_combat_kill = -1;
         std::int32_t play_respawn = -1;

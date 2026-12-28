@@ -102,6 +102,8 @@ namespace terila::data {
         // metadata packet and the merchant window.
         ComponentIds villager_type_ids;
         ComponentIds villager_profession_ids;
+        // minecraft:mob_effect, the ids the effect packet and /effect name effects by.
+        ComponentIds mob_effect_ids;
         std::unordered_map<std::string, std::int32_t> enchantment_ids;
         // minecraft:command_argument_type, needed to describe arguments in the command tree.
         using CommandArgumentTypes = std::unordered_map<std::string, std::int32_t,

@@ -354,6 +354,7 @@ namespace terila::network {
             // it shows is the one set_health carried, not the one it guessed.
             send_health();
             send_experience();
+            send_effects();
             send_time();
             send_weather();
             LOG_INFO(Network, "{} joined the game", username_);
@@ -523,6 +524,20 @@ namespace terila::network {
                     std::int32_t level) {
                     if (const auto connection = weak_self.lock()) {
                         return connection->set_experience(points, level);
+                    }
+                    return false;
+                });
+                hub_->set_effect_applier(entity_id_, [weak_self](std::int32_t effect_id,
+                    std::int32_t duration_ticks, std::int32_t amplifier, bool show_particles) {
+                    if (const auto connection = weak_self.lock()) {
+                        return connection->apply_effect(effect_id, duration_ticks, amplifier,
+                            show_particles);
+                    }
+                    return false;
+                });
+                hub_->set_effect_remover(entity_id_, [weak_self](std::int32_t effect_id) {
+                    if (const auto connection = weak_self.lock()) {
+                        return connection->remove_effects(effect_id);
                     }
                     return false;
                 });

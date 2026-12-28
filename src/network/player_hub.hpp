@@ -220,6 +220,12 @@ namespace terila::network {
         using AdvancementSetter = std::function<bool(std::string_view advancement,
             std::string_view criterion, bool grant)>;
 
+        // /effect lands on the owning connection too: it keeps the timer and sends the
+        // update and remove packets.
+        using EffectApplier = std::function<bool(std::int32_t effect_id,
+            std::int32_t duration_ticks, std::int32_t amplifier, bool show_particles)>;
+        using EffectRemover = std::function<bool(std::int32_t effect_id)>;
+
         void set_teleporter(std::int32_t entity_id, Teleporter teleporter)
         {
             const auto it = players_.find(entity_id);
@@ -272,6 +278,37 @@ namespace terila::network {
             if (it != players_.end()) {
                 it->second.set_advancement = std::move(setter);
             }
+        }
+
+        void set_effect_applier(std::int32_t entity_id, EffectApplier applier)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.apply_effect = std::move(applier);
+            }
+        }
+
+        void set_effect_remover(std::int32_t entity_id, EffectRemover remover)
+        {
+            const auto it = players_.find(entity_id);
+            if (it != players_.end()) {
+                it->second.remove_effect = std::move(remover);
+            }
+        }
+
+        bool apply_effect_to(std::int32_t entity_id, std::int32_t effect_id,
+            std::int32_t duration_ticks, std::int32_t amplifier, bool show_particles)
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.apply_effect &&
+                it->second.apply_effect(effect_id, duration_ticks, amplifier, show_particles);
+        }
+
+        bool remove_effects_from(std::int32_t entity_id, std::int32_t effect_id)
+        {
+            const auto it = players_.find(entity_id);
+            return it != players_.end() && it->second.remove_effect &&
+                it->second.remove_effect(effect_id);
         }
 
         bool set_advancement_to(std::int32_t entity_id, std::string_view advancement,
@@ -673,6 +710,16 @@ namespace terila::network {
             }
         }
 
+        // Everyone but one member, used when the owner already received the packet itself.
+        void broadcast_except(std::int32_t except, const std::vector<std::uint8_t>& packet)
+        {
+            for (const auto id : member_list()) {
+                if (id != except) {
+                    send_to(id, packet);
+                }
+            }
+        }
+
         // /execute runs a command in another player's context, so a member also has to
         // expose the way to run one, for the same reason it exposes its giver.
         using Runner = std::function<void(const std::string&)>;
@@ -931,6 +978,8 @@ namespace terila::network {
             Messenger message;
             ModeSetter set_mode;
             AdvancementSetter set_advancement;
+            EffectApplier apply_effect;
+            EffectRemover remove_effect;
         };
 
         // The member list changes only on join and leave, but it is needed on every move
