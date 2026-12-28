@@ -35,6 +35,9 @@ namespace terila::world {
         RedstoneBlock,
         Plate,
         WeightedPlate,
+        Tripwire,
+        TripwireHook,
+        Target,
         NoteBlock,
         DaylightDetector
     };
@@ -67,6 +70,11 @@ namespace terila::world {
         kBitNotePowered = 1u << 18,
         kBitDaylightInverted = 1u << 19,
         kBitPistonExtended = 1u << 20,
+        kBitTripwirePowered = 1u << 21,
+        kBitTripwireAttached = 1u << 22,
+        kBitTripwireDisarmed = 1u << 23,
+        kBitHookPowered = 1u << 24,
+        kBitHookAttached = 1u << 25,
     };
 
     class StateIndex {
@@ -129,6 +137,11 @@ namespace terila::world {
             absorb(states.daylight.inverted, Kind::DaylightDetector);
             for (const auto& [state, level] : states.daylight.levels.power) {
                 mark(state, Kind::DaylightDetector);
+            }
+            absorb(states.tripwire.powered, Kind::Tripwire);
+            absorb(states.tripwire_hook.powered, Kind::TripwireHook);
+            for (const auto& [state, level] : states.target.power) {
+                mark(state, Kind::Target);
             }
             touch_set(states.solid);
             touch_set(states.replaceable);
@@ -238,6 +251,11 @@ namespace terila::world {
             mark_switch(states.notes.powered, kBitNotePowered);
             mark_switch(states.daylight.inverted, kBitDaylightInverted);
             mark_switch(states.pistons.extended, kBitPistonExtended);
+            mark_switch(states.tripwire.powered, kBitTripwirePowered);
+            mark_switch(states.tripwire.attached, kBitTripwireAttached);
+            mark_switch(states.tripwire.disarmed, kBitTripwireDisarmed);
+            mark_switch(states.tripwire_hook.powered, kBitHookPowered);
+            mark_switch(states.tripwire_hook.attached, kBitHookAttached);
             for (const auto& [subtract, compare] : states.comparator_mode.to_compare) {
                 if (subtract >= 0 && subtract <= max_id) {
                     state_bits_[static_cast<std::size_t>(subtract)] |= kBitComparatorSubtract;
@@ -263,6 +281,21 @@ namespace terila::world {
                         static_cast<std::int8_t>(level);
                 }
             }
+            target_power_lut_.assign(size, -1);
+            for (const auto& [state, level] : states.target.power) {
+                if (state >= 0 && state <= max_id) {
+                    target_power_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(level);
+                }
+            }
+            tripwire_sides_lut_.assign(size, 0);
+            for (const auto& [state, mask] : states.tripwire.sides) {
+                if (state >= 0 && state <= max_id) {
+                    tripwire_sides_lut_[static_cast<std::size_t>(state)] =
+                        static_cast<std::int8_t>(mask);
+                }
+            }
+            fill_dirs(hook_facing_lut_, states.tripwire_hook.facing);
         }
 
         int weighted_power_of(std::int32_t state) const {
@@ -281,6 +314,24 @@ namespace terila::world {
             }
             const int level = daylight_power_lut_[static_cast<std::size_t>(state)];
             return level < 0 ? 0 : level;
+        }
+
+        int target_power_of(std::int32_t state) const {
+            if (state < 0 ||
+                static_cast<std::size_t>(state) >= target_power_lut_.size()) {
+                return 0;
+            }
+            const int level = target_power_lut_[static_cast<std::size_t>(state)];
+            return level < 0 ? 0 : level;
+        }
+
+        int hook_facing_of(std::int32_t state) const {
+            if (state < 0 ||
+                static_cast<std::size_t>(state) >= hook_facing_lut_.size()) {
+                return kDirNorth;
+            }
+            const int dir = hook_facing_lut_[static_cast<std::size_t>(state)];
+            return dir < 0 ? kDirNorth : dir;
         }
 
         bool state_bit(std::int32_t state, std::uint32_t bit) const {
@@ -424,6 +475,9 @@ namespace terila::world {
         std::vector<std::int8_t> delay_lut_;
         std::vector<std::int8_t> weighted_power_lut_;
         std::vector<std::int8_t> daylight_power_lut_;
+        std::vector<std::int8_t> target_power_lut_;
+        std::vector<std::int8_t> tripwire_sides_lut_;
+        std::vector<std::int8_t> hook_facing_lut_;
         std::vector<std::uint32_t> state_bits_;
     };
 

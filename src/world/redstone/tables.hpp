@@ -444,6 +444,139 @@ namespace terila::world {
         return out;
     }
 
+    inline std::string variant_key(
+        const std::map<std::string, std::string, std::less<>>& properties);
+    inline const char* direction_name(int dir) noexcept;
+
+    // Tripwire string: shape sides, attachment to a hook, arming and press state. Every
+    // state is kept by its full property key so a redraw keeps every other flag.
+    struct RedstoneTripwire {
+        RedstoneSwitch powered;
+        RedstoneSwitch attached;
+        RedstoneSwitch disarmed;
+        std::unordered_map<std::int32_t, int> sides;
+        std::unordered_map<std::string, std::int32_t> by_key;
+
+        std::int32_t state_for(bool attached_now, bool disarmed_now, bool powered_now,
+            int mask) const {
+            std::string key;
+            key += "attached=";
+            key += attached_now ? "true" : "false";
+            key += ";disarmed=";
+            key += disarmed_now ? "true" : "false";
+            key += ";east=";
+            key += (mask & 2) != 0 ? "true" : "false";
+            key += ";north=";
+            key += (mask & 1) != 0 ? "true" : "false";
+            key += ";powered=";
+            key += powered_now ? "true" : "false";
+            key += ";south=";
+            key += (mask & 4) != 0 ? "true" : "false";
+            key += ";west=";
+            key += (mask & 8) != 0 ? "true" : "false";
+            key += ';';
+            const auto it = by_key.find(key);
+            return it == by_key.end() ? -1 : it->second;
+        }
+        std::int32_t with_connections(std::int32_t state, int mask) const {
+            if (state < 0) {
+                return -1;
+            }
+            return state_for(attached.is_on(state), disarmed.is_on(state),
+                powered.is_on(state), mask);
+        }
+        std::int32_t with_attached(std::int32_t state, bool attached_now) const {
+            if (state < 0) {
+                return -1;
+            }
+            const auto it = sides.find(state);
+            const int mask = it == sides.end() ? 0 : it->second;
+            return state_for(attached_now, disarmed.is_on(state), powered.is_on(state), mask);
+        }
+        bool connects(std::int32_t state, int dir) const {
+            const auto it = sides.find(state);
+            if (it == sides.end()) {
+                return false;
+            }
+            switch (dir) {
+            case kDirNorth: return (it->second & 1) != 0;
+            case kDirEast: return (it->second & 2) != 0;
+            case kDirSouth: return (it->second & 4) != 0;
+            case kDirWest: return (it->second & 8) != 0;
+            default: return false;
+            }
+        }
+    };
+
+    inline RedstoneTripwire build_tripwire(const std::vector<RedstoneVariant>& variants) {
+        RedstoneTripwire out;
+        out.powered = build_switch(variants, "powered");
+        out.attached = build_switch(variants, "attached");
+        out.disarmed = build_switch(variants, "disarmed");
+        for (const auto& variant : variants) {
+            out.by_key[variant_key(variant.properties)] = variant.id;
+            int mask = 0;
+            if (const auto it = variant.properties.find("north");
+                it != variant.properties.end() && it->second == "true") {
+                mask |= 1;
+            }
+            if (const auto it = variant.properties.find("east");
+                it != variant.properties.end() && it->second == "true") {
+                mask |= 2;
+            }
+            if (const auto it = variant.properties.find("south");
+                it != variant.properties.end() && it->second == "true") {
+                mask |= 4;
+            }
+            if (const auto it = variant.properties.find("west");
+                it != variant.properties.end() && it->second == "true") {
+                mask |= 8;
+            }
+            out.sides[variant.id] = mask;
+        }
+        return out;
+    }
+
+    // Tripwire hook: the facing it points along its line, attachment and power. A state is
+    // rebuilt from those three properties so the hook keeps its facing when it flips.
+    struct RedstoneTripwireHook {
+        RedstoneSwitch powered;
+        RedstoneSwitch attached;
+        std::unordered_map<std::int32_t, int> facing;
+        std::unordered_map<std::string, std::int32_t> by_key;
+
+        std::int32_t state_for(int dir, bool attached_now, bool powered_now) const {
+            std::string key;
+            key += "attached=";
+            key += attached_now ? "true" : "false";
+            key += ";facing=";
+            key += direction_name(dir);
+            key += ";powered=";
+            key += powered_now ? "true" : "false";
+            key += ';';
+            const auto it = by_key.find(key);
+            return it == by_key.end() ? -1 : it->second;
+        }
+    };
+
+    inline RedstoneTripwireHook build_tripwire_hook(
+        const std::vector<RedstoneVariant>& variants) {
+        RedstoneTripwireHook out;
+        out.powered = build_switch(variants, "powered");
+        out.attached = build_switch(variants, "attached");
+        for (const auto& variant : variants) {
+            out.by_key[variant_key(variant.properties)] = variant.id;
+            if (const auto it = variant.properties.find("facing");
+                it != variant.properties.end()) {
+                const int dir = direction_of_facing(it->second);
+                if (dir >= 0) {
+                    out.facing[variant.id] = dir;
+                }
+            }
+        }
+        return out;
+    }
+
     struct RedstoneStates {
         RedstoneWireStates wire;
         RedstoneSwitch torch;
@@ -475,6 +608,10 @@ namespace terila::world {
         std::unordered_map<std::int32_t, int> plate_max;
         RedstoneNotes notes;
         RedstoneDaylight daylight;
+        RedstoneTripwire tripwire;
+        RedstoneTripwireHook tripwire_hook;
+        // A target block reads a hit location as a power level 0..15.
+        RedstonePlateLevels target;
         RedstoneModes comparator_mode;
         RedstoneDelays repeater_delays;
         std::unordered_map<std::int32_t, int> repeater_facing;

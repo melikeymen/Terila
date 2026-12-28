@@ -43,6 +43,9 @@ namespace terila::world {
         static constexpr int kPlateHold = 20;
         static constexpr int kWeightedPlateHold = 10;
         static constexpr int kDaylightPeriod = 20;
+        static constexpr int kTripwireRecheck = 10;
+        static constexpr int kTargetTicks = 8;
+        static constexpr int kTargetArrowTicks = 20;
         static constexpr int kCellCacheBits = 10;
         static constexpr std::size_t kCellCacheSize = std::size_t{ 1 } << kCellCacheBits;
         static constexpr std::int32_t kNotInOverlay = -1;
@@ -131,6 +134,11 @@ namespace terila::world {
                 properties = { { "facing", direction_name(nearest_view_direction(yaw, pitch)) },
                     { "powered", "false" } };
                 return lookup_placement(states_.observer_place, properties, state);
+            case Kind::TripwireHook:
+                properties = { { "attached", "false" },
+                    { "facing", direction_name(opposite_direction(player)) },
+                    { "powered", "false" } };
+                return lookup_placement(states_.tripwire_hook.by_key, properties, state);
             case Kind::Wire: {
                 // A fresh dust starts as a cross and trims its sides when evaluated.
                 const std::int32_t cross = states_.wire.state_for(40, 0);
@@ -201,6 +209,7 @@ namespace terila::world {
                     }
                 }
             }
+            touch_tripwire_lines(pos);
         }
 
         // A click on a component. False means the block is not interactive and the caller
@@ -291,6 +300,61 @@ namespace terila::world {
             }
         }
 
+        // A projectile hit on a target block. The hit face and the local hit point decide
+        // the level, an arrow holds it twenty ticks and anything else eight. A second hit
+        // while the first is still counting down leaves the level and the timer alone.
+        int hit_target(const BlockPos& pos, int face, double local_x, double local_y,
+            double local_z, bool arrow = false) {
+            if (!inside(pos)) {
+                return 0;
+            }
+            invalidate_cells();
+            const std::int32_t state = state_at(pos);
+            if (kind_of(state) != Kind::Target) {
+                return 0;
+            }
+            const int strength = target_hit_power(face, local_x, local_y, local_z);
+            const auto key = key_of(pos);
+            const auto timer = target_timer_.find(key);
+            if (timer != target_timer_.end() && now_ < timer->second) {
+                return strength;
+            }
+            const std::int32_t next = states_.target.with_power(state, strength);
+            if (next >= 0) {
+                write_block(pos, next);
+            }
+            const int hold = arrow ? kTargetArrowTicks : kTargetTicks;
+            target_timer_[key] = now_ + hold;
+            schedule(pos, hold);
+            return strength;
+        }
+
+        static int target_hit_power(int face, double x, double y, double z) noexcept {
+            const double fx = std::abs(x - std::floor(x) - 0.5);
+            const double fy = std::abs(y - std::floor(y) - 0.5);
+            const double fz = std::abs(z - std::floor(z) - 0.5);
+            double distance = 0.0;
+            const int axis = axis_of(face);
+            if (axis == 0) {
+                distance = fx > fz ? fx : fz;
+            }
+            else if (axis == 1) {
+                distance = fx > fy ? fx : fy;
+            }
+            else {
+                distance = fy > fz ? fy : fz;
+            }
+            double closeness = (0.5 - distance) / 0.5;
+            if (closeness < 0.0) {
+                closeness = 0.0;
+            }
+            if (closeness > 1.0) {
+                closeness = 1.0;
+            }
+            const int scaled = static_cast<int>(std::ceil(15.0 * closeness));
+            return scaled < 1 ? 1 : scaled;
+        }
+
         // Every component the queue still holds is given its turn, and anything a change
         // wakes up with no delay is handled in the same tick; that is what makes wire look
         // instant while a repeater and a torch keep their own tick counts. The queue is a
@@ -301,7 +365,9 @@ namespace terila::world {
             ++stats_.ticks;
             ticking_ = true;
             invalidate_cells();
+            current_entities_ = &entities;
             press_plates(entities);
+            press_tripwires(entities);
             scheduler_.drain_far(now_);
             if (now_ % kDaylightPeriod == 0) {
                 update_daylights();
@@ -317,6 +383,7 @@ namespace terila::world {
                 }
             }
             ticking_ = false;
+            current_entities_ = nullptr;
         }
 
     private:
@@ -388,6 +455,14 @@ namespace terila::world {
             return index_.daylight_power_of(state);
         }
 
+        int target_power_of(std::int32_t state) const {
+            return index_.target_power_of(state);
+        }
+
+        int hook_facing_of(std::int32_t state) const {
+            return index_.hook_facing_of(state);
+        }
+
         bool state_bit(std::int32_t state, std::uint32_t bit) const {
             return index_.state_bit(state, bit);
         }
@@ -433,7 +508,7 @@ namespace terila::world {
             return index_.facing_of(state, repeater);
         }
 
-        // The block a source pushes its strong power into, which is the block its own        // The block a source pushes its strong power into, which is the block its own
+        // The block a source pushes its strong power into, which is the block its own
         // neighbours have to ask about when the source flips.
         BlockPos strong_target(const BlockPos& pos, std::int32_t state) const {
             switch (kind_of(state)) {
@@ -449,6 +524,8 @@ namespace terila::world {
                 return neighbour(pos, opposite_direction(facing_of(state, false)));
             case Kind::Observer:
                 return neighbour(pos, observer_output(state));
+            case Kind::TripwireHook:
+                return neighbour(pos, hook_facing_of(state));
             case Kind::Plate:
             case Kind::WeightedPlate:
                 return neighbour(pos, kDirDown);
@@ -467,7 +544,7 @@ namespace terila::world {
             return index_.wire_side_connected(state, dir);
         }
 
-        // The signal a component in `src` sends toward `target`.        // The signal a component in `src` sends toward `target`.
+        // The signal a component in `src` sends toward `target`.
         int source_signal_of(std::int32_t state, const BlockPos& src, int dir) const {
             switch (kind_of(state)) {
             case Kind::Wire: {
@@ -510,6 +587,10 @@ namespace terila::world {
                 return weighted_power_of(state);
             case Kind::DaylightDetector:
                 return daylight_power_of(state);
+            case Kind::TripwireHook:
+                return state_bit(state, kBitHookPowered) ? 15 : 0;
+            case Kind::Target:
+                return target_power_of(state);
             default:
                 return 0;
             }
@@ -580,6 +661,14 @@ namespace terila::world {
                         return 15;
                     }
                 }
+                else if (kind == Kind::TripwireHook) {
+                    // A powered hook strongly powers the block along its facing, the same
+                    // cell its wire runs into.
+                    if (state_bit(state, kBitHookPowered) &&
+                        hook_facing_of(state) == toward) {
+                        return 15;
+                    }
+                }
                 else if (kind == Kind::RedstoneBlock) {
                     // The block emits a direct signal to all six neighbours: the block it
                     // touches carries the power onward to dust and mechanisms.
@@ -631,6 +720,8 @@ namespace terila::world {
             case Kind::Plate:
             case Kind::WeightedPlate:
             case Kind::DaylightDetector:
+            case Kind::TripwireHook:
+            case Kind::Target:
                 return source_signal_of(state, pos, toward);
             default: {
                 int best = strong_power_at(pos);
@@ -900,6 +991,240 @@ namespace terila::world {
                 : states_.plate.turned_off(state);
         }
 
+        // A tripwire line runs horizontally between its hooks. A change on the line or next
+        // to it wakes every hook along the line, so a broken or extended line is checked
+        // again at once.
+        void touch_tripwire_lines(const BlockPos& pos) {
+            if (kind_of(state_at(pos)) == Kind::TripwireHook) {
+                schedule(pos);
+            }
+            for (int dir = kDirNorth; dir <= kDirEast; ++dir) {
+                for (int step = 1; step <= 42; ++step) {
+                    const BlockPos cell{ pos.x + kDirDx[dir] * step, pos.y,
+                        pos.z + kDirDz[dir] * step };
+                    const Kind kind = kind_of(state_at(cell));
+                    if (kind == Kind::TripwireHook) {
+                        schedule(cell);
+                        break;
+                    }
+                    if (kind != Kind::Tripwire) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        static int tripwire_bit(int dir) noexcept {
+            switch (dir) {
+            case kDirNorth: return 1;
+            case kDirEast: return 2;
+            case kDirSouth: return 4;
+            case kDirWest: return 8;
+            default: return 0;
+            }
+        }
+
+        // A string joins its own kind and the hook that faces back into it.
+        int tripwire_connections(const BlockPos& pos) const {
+            int mask = 0;
+            for (int dir = kDirNorth; dir <= kDirEast; ++dir) {
+                const std::int32_t beside = state_at(neighbour(pos, dir));
+                const Kind kind = kind_of(beside);
+                const bool joins = kind == Kind::Tripwire ||
+                    (kind == Kind::TripwireHook &&
+                        hook_facing_of(beside) == opposite_direction(dir));
+                if (joins) {
+                    mask |= tripwire_bit(dir);
+                }
+            }
+            return mask;
+        }
+
+        bool tripwire_occupied(const BlockPos& pos, std::int32_t state) const {
+            if (current_entities_ == nullptr) {
+                return false;
+            }
+            const bool attached = state_bit(state, kBitTripwireAttached);
+            const double bottom = pos.y + (attached ? 0.0625 : 0.0);
+            const double top = pos.y + (attached ? 0.15625 : 0.5);
+            for (const auto& entity : *current_entities_) {
+                if (static_cast<int>(std::floor(entity.x)) != pos.x ||
+                    static_cast<int>(std::floor(entity.z)) != pos.z) {
+                    continue;
+                }
+                if (entity.y <= top && entity.y + 1.8 >= bottom) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // An entity that steps into a string wakes its cell; the cell then turns its power
+        // on and checks again every ten ticks while a body still touches it.
+        void press_tripwires(const std::vector<EntityPos>& entities) {
+            for (const auto& entity : entities) {
+                const BlockPos cell{ static_cast<int>(std::floor(entity.x)),
+                    static_cast<int>(std::floor(entity.y)),
+                    static_cast<int>(std::floor(entity.z)) };
+                const std::int32_t state = state_at(cell);
+                if (kind_of(state) != Kind::Tripwire) {
+                    continue;
+                }
+                if (!state_bit(state, kBitTripwirePowered)) {
+                    schedule(cell);
+                }
+            }
+        }
+
+        void step_tripwire(const BlockPos& pos, std::int32_t state) {
+            const int mask = tripwire_connections(pos);
+            std::int32_t next = states_.tripwire.with_connections(state, mask);
+            if (next >= 0 && next != state) {
+                write_block(pos, next);
+                state = next;
+            }
+            const bool occupied = tripwire_occupied(pos, state);
+            const bool powered = state_bit(state, kBitTripwirePowered);
+            if (occupied != powered) {
+                const std::int32_t flipped = occupied
+                    ? states_.tripwire.powered.turned_on(state)
+                    : states_.tripwire.powered.turned_off(state);
+                if (flipped >= 0) {
+                    write_block(pos, flipped);
+                }
+                schedule(pos, occupied ? kTripwireRecheck : 1);
+                return;
+            }
+            if (occupied) {
+                schedule(pos, kTripwireRecheck);
+            }
+        }
+
+        void emit_tripwire_sound(const BlockPos& pos, bool attached, bool powered,
+            bool was_attached, bool was_powered) {
+            if (!sound_sink_) {
+                return;
+            }
+            if (powered && !was_powered) {
+                sound_sink_(pos, "minecraft:block.tripwire.click_on", 0.6f);
+            }
+            else if (!powered && was_powered) {
+                sound_sink_(pos, "minecraft:block.tripwire.click_off", 0.5f);
+            }
+            else if (attached && !was_attached) {
+                sound_sink_(pos, "minecraft:block.tripwire.attach", 0.7f);
+            }
+            else if (!attached && was_attached) {
+                sound_sink_(pos, "minecraft:block.tripwire.detach", 1.2f);
+            }
+        }
+
+        // A hook looks along its facing for the other hook of the line. The two are
+        // attached when less than forty two cells apart and every cell between holds a
+        // string, and either is powered when an armed string on the line is pressed.
+        void step_tripwire_hook(const BlockPos& pos, std::int32_t state) {
+            const int dir = hook_facing_of(state);
+            const bool was_attached = state_bit(state, kBitHookAttached);
+            const bool was_powered = state_bit(state, kBitHookPowered);
+            bool attached = true;
+            bool powered = false;
+            int receiver = 0;
+            std::vector<std::pair<BlockPos, std::int32_t>> wires;
+            for (int i = 1; i < 42; ++i) {
+                const BlockPos cell{ pos.x + kDirDx[dir] * i, pos.y,
+                    pos.z + kDirDz[dir] * i };
+                if (!inside(cell)) {
+                    attached = false;
+                    break;
+                }
+                const std::int32_t at = state_at(cell);
+                const Kind kind = kind_of(at);
+                if (kind == Kind::TripwireHook) {
+                    if (hook_facing_of(at) == opposite_direction(dir)) {
+                        receiver = i;
+                    }
+                    break;
+                }
+                if (kind != Kind::Tripwire) {
+                    attached = false;
+                }
+                else {
+                    const bool armed = !state_bit(at, kBitTripwireDisarmed);
+                    if (armed && state_bit(at, kBitTripwirePowered)) {
+                        powered = true;
+                    }
+                    wires.emplace_back(cell, at);
+                }
+            }
+            if (receiver <= 1) {
+                attached = false;
+            }
+            if (!attached) {
+                powered = false;
+            }
+
+            if (receiver > 0) {
+                const BlockPos other{ pos.x + kDirDx[dir] * receiver, pos.y,
+                    pos.z + kDirDz[dir] * receiver };
+                const std::int32_t other_state = state_at(other);
+                const std::int32_t next = states_.tripwire_hook.state_for(
+                    opposite_direction(dir), attached, powered);
+                if (next >= 0 && next != other_state) {
+                    write_block(other, next);
+                }
+                emit_tripwire_sound(other, attached, powered,
+                    state_bit(other_state, kBitHookAttached),
+                    state_bit(other_state, kBitHookPowered));
+            }
+            emit_tripwire_sound(pos, attached, powered, was_attached, was_powered);
+            const std::int32_t next = states_.tripwire_hook.state_for(dir, attached, powered);
+            if (next >= 0 && next != state) {
+                write_block(pos, next);
+            }
+            if (was_attached != attached) {
+                for (const auto& [cell, seen] : wires) {
+                    const std::int32_t live = state_at(cell);
+                    if (kind_of(live) != Kind::Tripwire) {
+                        continue;
+                    }
+                    const std::int32_t updated = states_.tripwire.with_attached(live, attached);
+                    if (updated >= 0 && updated != live) {
+                        write_block(cell, updated);
+                    }
+                }
+            }
+        }
+
+        // A target keeps its level until its timer runs out, then drops to zero. A target
+        // that arrives with power but no timer clears at once, like a freshly placed one.
+        void step_target(const BlockPos& pos, std::int32_t state) {
+            const int power = target_power_of(state);
+            const auto key = key_of(pos);
+            const auto timer = target_timer_.find(key);
+            if (power == 0) {
+                if (timer != target_timer_.end()) {
+                    target_timer_.erase(timer);
+                }
+                return;
+            }
+            if (timer == target_timer_.end()) {
+                const std::int32_t zero = states_.target.with_power(state, 0);
+                if (zero >= 0) {
+                    write_block(pos, zero);
+                }
+                return;
+            }
+            if (now_ < timer->second) {
+                schedule(pos, static_cast<int>(timer->second - now_));
+                return;
+            }
+            target_timer_.erase(timer);
+            const std::int32_t zero = states_.target.with_power(state, 0);
+            if (zero >= 0) {
+                write_block(pos, zero);
+            }
+        }
+
         // Every cell an entity stands in that holds a plate is looked at, and a plate that
         // lost its last body is looked at once more so it can start its hold. A plate keeps
         // its signal for its own hold after the load leaves, as the game's plates do.
@@ -1079,6 +1404,9 @@ namespace terila::world {
             case Kind::Comparator: step_comparator(pos, state); break;
             case Kind::Piston: step_piston(pos, state); break;
             case Kind::Observer: step_observer(pos, state); break;
+            case Kind::Tripwire: step_tripwire(pos, state); break;
+            case Kind::TripwireHook: step_tripwire_hook(pos, state); break;
+            case Kind::Target: step_target(pos, state); break;
             case Kind::Plate:
             case Kind::WeightedPlate: step_plate(pos, state); break;
             case Kind::Lamp:
@@ -1180,6 +1508,8 @@ namespace terila::world {
             case Kind::Plate:
             case Kind::WeightedPlate:
             case Kind::DaylightDetector:
+            case Kind::TripwireHook:
+            case Kind::Target:
                 return true;
             default:
                 return false;
@@ -1577,6 +1907,8 @@ namespace terila::world {
         std::unordered_map<std::uint64_t, int> plate_load_;
         std::unordered_map<std::uint64_t, std::int64_t> plate_until_;
         std::unordered_map<std::uint64_t, std::int64_t> pulse_until_;
+        std::unordered_map<std::uint64_t, std::int64_t> target_timer_;
+        const std::vector<EntityPos>* current_entities_ = nullptr;
         std::int64_t now_ = 0;
         std::int64_t time_of_day_ = 6000;
         bool ticking_ = false;
