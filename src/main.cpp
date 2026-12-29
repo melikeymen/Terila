@@ -168,6 +168,8 @@ int main() {
     cfg.file_path = srv.log_file;
     if (srv.log_exit_level == "never") {
         cfg.exit_enabled = false;
+        LOG_CRITICAL(Config, "log-exit-level=never: FATAL will not terminate the process — "
+            "crashes may leave inconsistent state");
     }
     else if (auto exit_level = terila::log::parse_level(srv.log_exit_level)) {
         cfg.exit_on_level = *exit_level;
@@ -416,12 +418,16 @@ int main() {
     {
         const auto capacity = terila::config::chunk_cache_capacity(resources,
             data.overworld.height / 16);
+        const auto cache_bytes = terila::config::chunk_cache_max_bytes(resources);
         for (const auto kind : { terila::world::DimensionKind::Overworld,
                  terila::world::DimensionKind::Nether,
                  terila::world::DimensionKind::End }) {
-            terila::world::WorldContext::shared().chunks(kind).set_capacity(capacity);
+            auto& cache = terila::world::WorldContext::shared().chunks(kind);
+            cache.set_capacity(capacity);
+            cache.set_max_bytes(cache_bytes);
         }
-        LOG_INFO(Config, "chunk cache: {} columns per dimension", capacity);
+        LOG_INFO(Config, "chunk cache: {} columns per dimension, {} MiB each",
+            capacity, cache_bytes / (1024 * 1024));
     }
 
     // The port is taken before the world is built: a server that answers a login only after

@@ -54,8 +54,44 @@ namespace terila::data::input {
             return base;
         }
 
+        // Rejects a relative path that would escape the input root: absolute paths, leading
+        // slashes, backslashes on Windows, and any ".." component that climbs above the root.
+        // The resolved path must stay lexically inside the root, otherwise a client- or
+        // config-controlled relative name could read files outside input/.
+        bool path_escapes_root(const std::filesystem::path& root,
+            const std::filesystem::path& relative) noexcept {
+            if (relative.is_absolute()) {
+                return true;
+            }
+            // Reject an explicit parent climb before normalisation, so ".." can never appear
+            // in any segment.
+            for (const auto& part : relative) {
+                if (part == "..") {
+                    return true;
+                }
+            }
+            const auto resolved = (root / relative).lexically_normal();
+            const auto root_normal = root.lexically_normal();
+            // resolved must equal root or begin with root followed by a separator.
+            if (resolved == root_normal) {
+                return false;
+            }
+            const auto root_string = root_normal.string();
+            if (resolved.string().rfind(root_string + "/", 0) == 0 ||
+                resolved.string().rfind(root_string + "\\", 0) == 0) {
+                return false;
+            }
+            return true;
+        }
+
         bool read_disk(std::string_view relative, std::vector<std::uint8_t>& out) {
-            const std::filesystem::path path = version_root() / std::string(relative);
+            const std::filesystem::path root = version_root();
+            const std::filesystem::path rel_path{std::string(relative)};
+            if (path_escapes_root(root, rel_path)) {
+                LOG_WARN(Data, "input path escapes root, refused: {}", relative);
+                return false;
+            }
+            const std::filesystem::path path = root / rel_path;
 
             std::ifstream file(path, std::ios::binary);
             if (!file) {

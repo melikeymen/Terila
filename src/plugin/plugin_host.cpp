@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <filesystem>
 
 #include "log/logger.hpp"
 
@@ -67,6 +68,52 @@ namespace terila::plugin {
 
         std::string refused(const Problem& problem) {
             return "refused: " + problem.text();
+        }
+
+        // The directory that contains the running executable, so the wasm runtime DLL can be
+        // loaded from an explicit path instead of the process DLL search order (which would
+        // allow a rogue wasmtime.dll next to the current working directory to be hijacked).
+        std::filesystem::path executable_directory() {
+#ifdef _WIN32
+            wchar_t buffer[MAX_PATH] = {};
+            const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+            if (length > 0 && length < MAX_PATH) {
+                return std::filesystem::path(buffer).parent_path();
+            }
+#else
+            std::error_code link_ec;
+            const auto exe = std::filesystem::read_symlink("/proc/self/exe", link_ec);
+            if (!link_ec) {
+                return exe.parent_path();
+            }
+#endif
+            return std::filesystem::current_path();
+        }
+
+        // Tries to load a shared library from an explicit directory first, falling back to a
+        // bare name only when no directory is available. Returns nullptr on failure.
+        void* load_library_safe(const std::filesystem::path& dir,
+            const std::string& name) {
+#ifdef _WIN32
+            if (!dir.empty()) {
+                const auto full = dir / name;
+                if (std::filesystem::exists(full)) {
+                    if (auto lib = ::LoadLibraryW(full.wstring().c_str()); lib != nullptr) {
+                        return static_cast<void*>(lib);
+                    }
+                }
+            }
+            // Bare-name fallback: still risky, but only used when nothing else is configured.
+            return static_cast<void*>(::LoadLibraryA(name.c_str()));
+#else
+            if (!dir.empty()) {
+                const auto full = dir / name;
+                if (std::filesystem::exists(full)) {
+                    return ::dlopen(full.string().c_str(), RTLD_NOW | RTLD_LOCAL);
+                }
+            }
+            return ::dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
         }
 
     } // namespace
@@ -275,11 +322,23 @@ namespace terila::plugin {
         storage_root() = data.empty() ? packs.parent_path() / "plugins-data" : data;
 
 #if defined(TERILA_HAVE_WASMTIME)
-        // Candidate list, in the same shape as the OpenCL loader: an environment override
-        // first, then the names the runtime ships under on each platform.
+        // Candidate list, in the same shape as the OpenCL loader. The runtime DLL is loaded
+        // from an explicit directory (the executable's own directory, where the post-build
+        // step already copies wasmtime.dll) instead of the process DLL search order, which
+        // would let a rogue wasmtime.dll beside the current working directory be hijacked.
+        // TERILA_WASM_RUNTIME is honoured only when it names an absolute path.
+        std::filesystem::path runtime_dir = executable_directory();
         std::vector<std::string> candidates;
         if (const char* override_path = std::getenv("TERILA_WASM_RUNTIME")) {
-            if (*override_path != '\0') candidates.emplace_back(override_path);
+            if (*override_path != '\0') {
+                std::filesystem::path override(override_path);
+                if (override.is_absolute()) {
+                    candidates.emplace_back(override_path);
+                }
+                else {
+                    LOG_WARN(Plugin, "TERILA_WASM_RUNTIME ignored: not an absolute path");
+                }
+            }
         }
 #ifdef _WIN32
         candidates.insert(candidates.end(), { "wasmtime.dll", "wasmer.dll", "wasm3.dll" });
@@ -287,11 +346,17 @@ namespace terila::plugin {
         candidates.insert(candidates.end(), { "libwasmtime.so", "libwasmer.so", "libwasm3.so" });
 #endif
         for (const std::string& candidate : candidates) {
+            void* library = nullptr;
+            if (std::filesystem::path(candidate).is_absolute()) {
 #ifdef _WIN32
-            void* library = static_cast<void*>(::LoadLibraryA(candidate.c_str()));
+                library = static_cast<void*>(::LoadLibraryA(candidate.c_str()));
 #else
-            void* library = ::dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
+                library = ::dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
+            }
+            else {
+                library = load_library_safe(runtime_dir, candidate);
+            }
             if (library == nullptr) continue;
             if (!wasm().resolve(library)) {
 #ifdef _WIN32
