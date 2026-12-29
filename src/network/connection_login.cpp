@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <thread>
 
 #include "version/features.hpp"
 #include "version/mc_version.hpp"
@@ -21,11 +22,13 @@
 namespace terila::network {
 
     void Connection::handle_login(std::int32_t id, const std::vector<std::uint8_t>& payload) {
-        (void)payload;
-
         const auto& ids = terila::protocol::packet_ids();
 
         if (id == ids.login_start) {
+            if (login_started_) {
+                LOG_DEBUG(Network, "duplicate login start from {}", remote_);
+                return;
+            }
             // Every packet this build writes is laid out for its own target, so a client that
             // speaks another release cannot read them: the login finishes as a decode error
             // on its side and looks like a server bug. Refusing here names both numbers.
@@ -57,60 +60,72 @@ namespace terila::network {
                 return;
             }
 
-            // The client sends the profile it plays with, and a premium launcher sends the
-            // account's real UUID: taking that makes a premium login instant instead of
-            // paying a round trip to Mojang that, on a slow route, did not even come back
-            // before the timeout and silently handed a real account an offline identity.
-            // It is the same trust the name already has — anybody can claim any name until
-            // session auth exists — and a client that sends nothing still gets the lookup.
-            const bool claimed = result->has_uuid &&
+            login_started_ = true;
+            requested_username_ = result->username;
+            has_claimed_uuid_ = result->has_uuid &&
                 std::any_of(result->uuid.begin(), result->uuid.end(),
                     [](std::uint8_t byte) { return byte != 0; });
+            claimed_uuid_ = result->uuid;
+            username_ = requested_username_;
 
-            terila::network::PlayerProfile profile;
-            std::array<std::uint8_t, 16> uuid{};
-            if (claimed) {
-                uuid = result->uuid;
-            }
-            else if (const auto looked_up =
-                         terila::network::lookup_mojang_profile(result->username);
-                     looked_up.found) {
-                profile = looked_up;
-                uuid = looked_up.uuid;
-            }
-            else if (const auto offline = terila::protocol::offline_uuid(result->username)) {
-                uuid = *offline;
-            }
-            else {
-                // Without a digest every player would share one identity, so the login stops
-                // here instead of joining with an invented UUID.
-                LOG_ERROR(Network, "no UUID available for {}, refusing the login",
-                    result->username);
-                disconnect_with("This server could not build an identity for that username");
+            if (!online_mode_ && !network_encryption_) {
+                if (!apply_offline_identity()) {
+                    LOG_ERROR(Network, "no UUID available for {}, refusing the login",
+                        requested_username_);
+                    disconnect_with("This server could not build an identity for that username");
+                    return;
+                }
+                send_login_success();
                 return;
             }
-            uuid_ = uuid;
-            profile_properties_ = profile.properties;
-            std::array<std::uint8_t, 16> session_id{};
-            username_ = profile.found && !profile.name.empty() ? profile.name
-                : result->username;
 
-            // One line per attempt: who is connecting, from where, with which identity.
-            LOG_INFO(Network, "{}[/{}] logging in (uuid {}, {})", username_, remote_,
-                terila::protocol::uuid_to_string(uuid),
-                claimed ? "client profile" : profile.found ? "account" : "offline identity");
+#ifdef TERILA_HAS_XDH_SESSION_KEYS
+            login_session_ = LoginSession::create_xdh(terila::version::protocol(),
+                requested_username_, online_mode_);
+#else
+            login_session_ = LoginSession::create_rsa(online_mode_);
+#endif
+            if (!login_session_) {
+                LOG_ERROR(Network, "login key exchange unavailable for {}", requested_username_);
+                disconnect_with("Encryption key exchange failed");
+                return;
+            }
 
             std::vector<std::uint8_t> out;
-
-            if (!terila::protocol::write_login_success(out, username_, uuid, session_id)) {
-                LOG_ERROR(Network, "write_login_success failed for username={}", username_);
+#ifdef TERILA_HAS_XDH_SESSION_KEYS
+            const bool written = terila::protocol::write_login_key_request(out, ids.login_client_key,
+                login_session_->salt(), "server", login_session_->public_key(),
+                login_session_->should_authenticate());
+#else
+            const bool written = terila::protocol::write_login_hello(out, ids.login_client_key, "",
+                login_session_->public_key(), login_session_->challenge(),
+                login_session_->should_authenticate());
+#endif
+            if (!written) {
+                LOG_ERROR(Network, "write login key request failed for {}", requested_username_);
                 close();
                 return;
             }
+            login_phase_ = LoginPhase::KeySent;
             send(out);
-            LOG_DEBUG(Network, "login success sent: username={}", result->username);
+            LOG_DEBUG(Network, "login key request sent to {} ({})", requested_username_,
+                online_mode_ ? "online mode" : "encryption only");
+            return;
+        }
+        else if (id == ids.login_key) {
+            handle_login_key(payload);
+        }
+        else if (ids.login_options_applied >= 0 && id == ids.login_options_applied) {
+            handle_login_options_applied(payload);
         }
         else if (id == ids.login_acknowledged) {
+            // The acknowledgement is only meaningful once login_success has gone out; any
+            // earlier one skips the key exchange, the session check and the cipher setup.
+            if (login_phase_ != LoginPhase::Finished) {
+                LOG_WARN(Network, "login acknowledged before login finished from {}", remote_);
+                disconnect_with("Protocol error");
+                return;
+            }
             LOG_DEBUG(Network, "state: Login → Configuration");
             state_ = State::Configuration;
 
@@ -152,6 +167,170 @@ namespace terila::network {
         else {
             LOG_DEBUG(Network, "unknown login packet id=0x{:02X}", id);
         }
+    }
+
+    bool Connection::apply_offline_identity() {
+        PlayerProfile profile;
+        std::array<std::uint8_t, 16> uuid{};
+        if (has_claimed_uuid_) {
+            uuid = claimed_uuid_;
+        }
+        else if (const auto looked_up = lookup_mojang_profile(requested_username_);
+                 looked_up.found) {
+            profile = looked_up;
+            uuid = looked_up.uuid;
+        }
+        else if (const auto offline = terila::protocol::offline_uuid(requested_username_)) {
+            uuid = *offline;
+        }
+        else {
+            return false;
+        }
+        uuid_ = uuid;
+        username_ = profile.found && !profile.name.empty() ? profile.name : requested_username_;
+        profile_properties_ = profile.properties;
+        LOG_INFO(Network, "{}[/{}] logging in (uuid {}, {})", username_, remote_,
+            terila::protocol::uuid_to_string(uuid),
+            has_claimed_uuid_ ? "client profile" : profile.found ? "account" : "offline identity");
+        return true;
+    }
+
+    void Connection::send_login_success() {
+        std::array<std::uint8_t, 16> session_id{};
+        std::vector<std::uint8_t> out;
+        if (!terila::protocol::write_login_success(out, username_, uuid_, session_id)) {
+            LOG_ERROR(Network, "write_login_success failed for username={}", username_);
+            close();
+            return;
+        }
+        send(out);
+        login_phase_ = LoginPhase::Finished;
+        LOG_DEBUG(Network, "login success sent: username={}", username_);
+    }
+
+    void Connection::enable_encryption(std::unique_ptr<StreamCipher> inbound,
+        std::unique_ptr<StreamCipher> outbound) {
+        decrypt_cipher_ = std::move(inbound);
+        encrypt_cipher_ = std::move(outbound);
+        LOG_DEBUG(Network, "connection encryption enabled for {}",
+            username_.empty() ? requested_username_ : username_);
+    }
+
+    void Connection::start_session_auth() {
+        if (!login_session_) {
+            disconnect_with("Protocol error");
+            return;
+        }
+        auto self = shared_from_this();
+        auto executor = socket_.get_executor();
+        std::string name = requested_username_;
+        std::string digest = login_session_->authentication_digest();
+        std::thread([self, executor, name = std::move(name),
+                        digest = std::move(digest)]() mutable {
+            SessionAuthResult result = verify_session(name, digest);
+            asio::post(executor, [self, result]() {
+                self->on_session_auth(result);
+            });
+        }).detach();
+    }
+
+    void Connection::on_session_auth(SessionAuthResult result) {
+        if (closed_ || login_phase_ != LoginPhase::Authenticating) {
+            return;
+        }
+        if (result.status == SessionAuthStatus::Verified) {
+            uuid_ = result.profile.uuid;
+            username_ = result.profile.name.empty() ? requested_username_ : result.profile.name;
+            profile_properties_ = result.profile.properties;
+            LOG_INFO(Network, "{}[/{}] logged in (uuid {}, account)", username_, remote_,
+                terila::protocol::uuid_to_string(uuid_));
+            on_login_identity_ready();
+            return;
+        }
+        if (result.status == SessionAuthStatus::Rejected) {
+            LOG_WARN(Network, "{}[/{}] failed session verification", requested_username_, remote_);
+            disconnect_with("Failed to verify username!");
+            return;
+        }
+        LOG_WARN(Network, "{}[/{}] session server unavailable", requested_username_, remote_);
+        disconnect_with("Authentication servers are down. Please try again later!");
+    }
+
+    void Connection::on_login_identity_ready() {
+#ifdef TERILA_HAS_XDH_SESSION_KEYS
+        const auto& ids = terila::protocol::packet_ids();
+        std::vector<std::uint8_t> out;
+        if (!terila::protocol::write_login_apply_options(out, ids.login_apply_options, 1)) {
+            LOG_ERROR(Network, "write apply options failed for {}", username_);
+            close();
+            return;
+        }
+        login_phase_ = LoginPhase::AwaitingOptions;
+        send(out);
+        LOG_DEBUG(Network, "apply options (encryption) sent to {}", username_);
+#else
+        send_login_success();
+#endif
+    }
+
+    void Connection::handle_login_key(const std::vector<std::uint8_t>& payload) {
+        if (login_phase_ != LoginPhase::KeySent || !login_session_) {
+            LOG_WARN(Network, "unexpected key packet from {}", remote_);
+            return;
+        }
+#ifdef TERILA_HAS_XDH_SESSION_KEYS
+        const auto response = terila::protocol::read_login_key_response(payload.data(),
+            payload.size());
+        if (!response.has_value()) {
+            LOG_WARN(Network, "malformed key packet from {}", remote_);
+            disconnect_with("Protocol error");
+            return;
+        }
+        if (!login_session_->accept_client_key(response->client_key, response->signature)) {
+            disconnect_with("Protocol error");
+            return;
+        }
+#else
+        const auto response = terila::protocol::read_legacy_key_response(payload.data(),
+            payload.size());
+        if (!response.has_value()) {
+            LOG_WARN(Network, "malformed key packet from {}", remote_);
+            disconnect_with("Protocol error");
+            return;
+        }
+        if (!login_session_->accept_rsa_key(response->encrypted_key,
+                response->encrypted_challenge)) {
+            disconnect_with("Protocol error");
+            return;
+        }
+        // The legacy exchange switches the stream ciphers on as soon as the key arrives.
+        enable_encryption(login_session_->make_inbound(), login_session_->make_outbound());
+#endif
+        login_phase_ = LoginPhase::Authenticating;
+        if (online_mode_) {
+            start_session_auth();
+            return;
+        }
+        if (!apply_offline_identity()) {
+            LOG_ERROR(Network, "no UUID available for {}, refusing the login", requested_username_);
+            disconnect_with("This server could not build an identity for that username");
+            return;
+        }
+        on_login_identity_ready();
+    }
+
+    void Connection::handle_login_options_applied(const std::vector<std::uint8_t>& payload) {
+        if (login_phase_ != LoginPhase::AwaitingOptions || !login_session_) {
+            LOG_WARN(Network, "unexpected options applied packet from {}", remote_);
+            return;
+        }
+        if (!terila::protocol::read_login_options_applied(payload.data(), payload.size())) {
+            LOG_WARN(Network, "malformed options applied packet from {}", remote_);
+            return;
+        }
+        enable_encryption(login_session_->make_inbound(), login_session_->make_outbound());
+        login_session_.reset();
+        send_login_success();
     }
 
     void Connection::apply_client_information(

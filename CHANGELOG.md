@@ -13,6 +13,24 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- Online mode and network encryption now work, including the 26.4 login key exchange. A
+  login in online mode asks the Mojang session server whether the account owns the server
+  hash and plays with the verified profile (UUID, name and signed skin properties); a
+  rejected join is disconnected with "Failed to verify username!" and an unreachable session
+  server with "Authentication servers are down. Please try again later!". Encryption is
+  negotiated for `online_mode` or `network_encryption`: on 26.4+ the server sends an X25519
+  public key with a connection salt, verifies the client's key with its HMAC-SHA256
+  signature, derives AES-128 keys and IVs through HKDF-SHA256 with per-direction seeds from
+  the signature, and turns the stream ciphers on through `apply_options` and
+  `options_applied`; on 26.3 it falls back to the RSA-1024 hello with a four-byte challenge
+  and an RSA-wrapped AES key. Both directions use AES-128/CFB8 with the stream state kept
+  across reads and writes. The fallback blocks that forced both settings off in `main.cpp`
+  are gone, the login timeout still covers the session check, and the login options handed to
+  connections now come from the parsed server configuration. New `SessionCryptoTest` cases
+  cover the Base32 hex alphabet, the Java `Random` IV seeds, chunked CFB8 round trips, the
+  fixed X25519/HKDF/HMAC reference exchange, signature rejection and the login packet
+  layouts. The crypto lives in `src/network/session_crypto.hpp/.cpp`, profile verification in
+  `mojang_profile.cpp` and the login state machine in `connection_login.cpp`.
 - Players now track status effects and `/effect` gives and clears them. `/effect give
   <targets> <effect> [seconds|infinite] [amplifier] [hideParticles]` takes a mob effect
   registry name, defaults to thirty seconds (one tick for instant effects), amplifier 0 and

@@ -61,6 +61,9 @@ namespace terila::network {
         else {
             buffer = data;
         }
+        if (encrypt_cipher_) {
+            encrypt_cipher_->process(buffer);
+        }
         write_queue_.push_back(std::move(buffer));
         if (!writing_) {
             do_write();
@@ -70,6 +73,9 @@ namespace terila::network {
     void Connection::send(std::vector<std::uint8_t>&& data) {
         if (closed_) {
             return;
+        }
+        if (encrypt_cipher_) {
+            encrypt_cipher_->process(data);
         }
         write_queue_.push_back(std::move(data));
         if (!writing_) {
@@ -157,6 +163,10 @@ namespace terila::network {
         }
 
         LOG_TRACE(Network, "read {} bytes, accum={}", bytes_transferred, read_accum_.size() + bytes_transferred);
+
+        if (decrypt_cipher_) {
+            decrypt_cipher_->process(read_buffer_.data(), bytes_transferred);
+        }
 
         read_accum_.insert(read_accum_.end(),
             read_buffer_.begin(),

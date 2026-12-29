@@ -240,17 +240,11 @@ int main() {
     terila::config::apply_memory_limits(resources);
     terila::world::ChunkJobs::set_thread_limit(resources.worker_threads());
 
-    // Both settings are advertised as working; silently running without them is a whole
-    // subsystem missing, so they are CRITICAL rather than a warning.
     if (srv.online_mode) {
-        LOG_CRITICAL(Main, "online-mode=true but session auth is not implemented; falling back "
-            "to offline mode — any client can claim any username");
-        srv.online_mode = false;
+        LOG_INFO(Main, "online mode: players are verified with the Mojang session server");
     }
-    if (srv.network_encryption) {
-        LOG_CRITICAL(Main, "network-encryption=true but AES/CFB8 is not implemented; traffic "
-            "stays plaintext — do not expose this server");
-        srv.network_encryption = false;
+    else if (srv.network_encryption) {
+        LOG_INFO(Main, "network encryption: connections use AES/CFB8 with offline identities");
     }
 
     // level-type picks which generator the server streams.
@@ -1499,7 +1493,7 @@ int main() {
                     srv.simulation_distance, static_cast<int>(srv.max_players),
                     next_player_entity_id++, *default_gamemode, world_difficulty,
                     default_gamemode, srv.hardcore, clock, world_terrain.sea_level(),
-                    players_root);
+                    players_root, srv.online_mode, srv.network_encryption);
                 conn->start();
                 players.push_back(conn);
                 self(self);

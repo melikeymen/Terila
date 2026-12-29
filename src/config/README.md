@@ -51,8 +51,8 @@ missing key never changes behaviour.
 | `log_exit_level`      | `std::string`   | `"fatal"`   | Passed to `log::parse_level`; `never` disables the exit path  |
 | `level_seed`          | `std::string`   | `"terila"`  | Numeric text is used as a seed, anything else is hashed       |
 | `level_type`          | `std::string`   | `"normal"`  | `normal` or `flat`; unknown values fall back to normal        |
-| `online_mode`         | `bool`          | `false`     | `false` lets offline (cracked) clients join                   |
-| `network_encryption`  | `bool`          | `false`     | AES/CFB8 after the RSA exchange, independent of `online_mode` |
+| `online_mode`         | `bool`          | `false`     | `true` verifies accounts with Mojang; `false` lets offline clients join |
+| `network_encryption`  | `bool`          | `false`     | AES/CFB8 connection cipher, independent of `online_mode`      |
 | `view_distance`       | `int`           | `10`        | Chunk radius streamed around the player, clamped to `[2, 32]` |
 | `simulation_distance` | `int`           | `10`        | Ticking radius, clamped to `[1, 32]`                          |
 | `max_players`         | `int`           | `20`        | Advertised in login and status, clamped to `[1, 1000]`        |

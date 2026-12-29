@@ -28,4 +28,21 @@ namespace terila::network {
     // Forgets a cached account, for when a player changes their skin.
     void forget_mojang_profile(const std::string& name);
 
+    enum class SessionAuthStatus {
+        Verified,
+        Rejected,
+        Unavailable,
+    };
+
+    struct SessionAuthResult {
+        SessionAuthStatus status = SessionAuthStatus::Unavailable;
+        PlayerProfile profile;
+    };
+
+    // Online mode: asks the session server whether the account owns this server hash.
+    // Verified carries the authenticated profile (and its skin properties), Rejected means
+    // the session server answered but did not accept the join, and Unavailable means it
+    // could not be reached.
+    SessionAuthResult verify_session(const std::string& name, const std::string& server_hash);
+
 } // namespace terila::network

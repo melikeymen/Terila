@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -56,7 +57,7 @@ namespace terila::network {
 
         // Nothing here may stall the login for long: Mojang is either there in a moment or
         // the player gets the offline identity.
-        constexpr int kTimeoutMs = 2500;
+        constexpr int kTimeoutMs = 5000;
         const auto kCacheTtl = std::chrono::minutes(30);
 
         bool wait_for(Socket socket, bool writing) {
@@ -167,11 +168,17 @@ namespace terila::network {
             return decoded;
         }
 
-        std::optional<std::string> https_get(const std::string& host, const std::string& path) {
+        struct HttpResponse {
+            int status = 0;
+            std::string body;
+        };
+
+        std::optional<HttpResponse> https_get_response(const std::string& host,
+            const std::string& path) {
             std::string error;
             const Socket socket = connect_to(host, error);
             if (socket == kInvalidSocket) {
-                LOG_WARN(Network, "mojang lookup failed: {}", error);
+                LOG_WARN(Network, "mojang request failed: {}", error);
                 return std::nullopt;
             }
 
@@ -244,13 +251,28 @@ namespace terila::network {
             close_socket(socket);
 
             if (!ok) {
-                LOG_WARN(Network, "mojang lookup failed: TLS handshake with {}", host);
+                LOG_WARN(Network, "mojang request failed: TLS handshake with {}", host);
                 return std::nullopt;
             }
-            if (!raw.empty() && raw.rfind("HTTP/1.1 200", 0) != 0 && raw.rfind("HTTP/1.0 200", 0) != 0) {
+            int status = 0;
+            if (raw.rfind("HTTP/", 0) == 0) {
+                const auto space = raw.find(' ');
+                if (space != std::string::npos) {
+                    status = std::atoi(raw.c_str() + space + 1);
+                }
+            }
+            if (status == 0) {
+                return std::nullopt;
+            }
+            return HttpResponse{ status, http_body(raw) };
+        }
+
+        std::optional<std::string> https_get(const std::string& host, const std::string& path) {
+            const auto response = https_get_response(host, path);
+            if (!response.has_value() || response->status != 200) {
                 return std::nullopt;   // 404 for an unknown name, 429 when we ask too often
             }
-            return http_body(raw);
+            return response->body;
         }
 
         std::string url_encode(const std::string& text) {
@@ -385,6 +407,55 @@ namespace terila::network {
     void forget_mojang_profile(const std::string& name) {
         std::lock_guard lock(cache_mutex());
         cache().erase(cache_key(name));
+    }
+
+    SessionAuthResult verify_session(const std::string& name, const std::string& server_hash) {
+        SessionAuthResult result;
+        const std::string path = "/session/minecraft/hasJoined?username=" + url_encode(name) +
+            "&serverId=" + url_encode(server_hash);
+        const auto response = https_get_response("sessionserver.mojang.com", path);
+        if (!response.has_value()) {
+            result.status = SessionAuthStatus::Unavailable;
+            LOG_WARN(Network, "session server unreachable while verifying {}", name);
+            return result;
+        }
+        // 204 No Content is the session server saying this account never joined this server.
+        if (response->status == 204) {
+            result.status = SessionAuthStatus::Rejected;
+            LOG_WARN(Network, "session server rejected {} (invalid session)", name);
+            return result;
+        }
+        if (response->status != 200) {
+            result.status = response->status >= 500
+                ? SessionAuthStatus::Unavailable
+                : SessionAuthStatus::Rejected;
+            LOG_WARN(Network, "session check for {} returned HTTP {}", name, response->status);
+            return result;
+        }
+
+        terila::data::json::Document document;
+        std::string error;
+        if (!document.load_text(response->body, error)) {
+            result.status = SessionAuthStatus::Rejected;
+            LOG_WARN(Network, "session response for {} is not valid JSON: {}", name, error);
+            return result;
+        }
+        const terila::data::json::Value json{ document.root(), true };
+        const auto uuid = protocol::uuid_from_hex(json.value("id", std::string()));
+        if (!uuid.has_value()) {
+            result.status = SessionAuthStatus::Rejected;
+            LOG_WARN(Network, "session response for {} carries no usable UUID", name);
+            return result;
+        }
+        result.profile.uuid = *uuid;
+        result.profile.name = json.at("name").is_string() ? json.at("name").text() : name;
+        result.profile.found = true;
+        const auto& properties = read_properties(json);
+        result.profile.properties.assign(properties.begin(), properties.end());
+        result.status = SessionAuthStatus::Verified;
+        LOG_INFO(Network, "session: {} is {} with {} profile properties", name,
+            protocol::uuid_to_string(*uuid), result.profile.properties.size());
+        return result;
     }
 
 } // namespace terila::network
