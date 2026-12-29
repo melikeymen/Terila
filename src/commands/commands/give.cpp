@@ -60,7 +60,10 @@ namespace terila::commands {
 
             std::int32_t count = 1;
             if (const auto* requested = exec.args.get<std::int64_t>("count")) {
-                count = std::clamp(static_cast<std::int32_t>(*requested), 1, kMaxStack);
+                // Clamp in the int64 domain first: narrowing before the clamp would wrap a
+                // large count into a negative value that then clamps to 1 instead of 64.
+                count = static_cast<std::int32_t>(
+                    std::clamp<std::int64_t>(*requested, 1, kMaxStack));
             }
 
             const auto found = exec.registry.data().item_ids.find(stack->id);

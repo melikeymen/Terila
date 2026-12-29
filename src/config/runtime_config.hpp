@@ -89,6 +89,11 @@ namespace terila::config {
     // the section count instead of guessing a count per view distance.
     std::size_t chunk_cache_capacity(const RuntimeConfig& config, int sections);
 
+    // The byte ceiling one dimension's cache may hold inside the memory budget. The count
+    // fit above assumes an average payload size; this caps the real total so a run of
+    // larger-than-estimated columns cannot push the cache past its share.
+    std::size_t chunk_cache_max_bytes(const RuntimeConfig& config);
+
     namespace detail {
 
         // Below this a ceiling is nonsense for a server that holds a world in memory.
@@ -148,6 +153,11 @@ namespace terila::config {
             detail::kEncodedBytesEstimate;
         const std::size_t fit = (per_dimension * 1024 * 1024) / bytes_per_chunk;
         return std::clamp<std::size_t>(fit, 128, 8192);
+    }
+
+    inline std::size_t chunk_cache_max_bytes(const RuntimeConfig& config) {
+        return std::max<std::size_t>(1, config.usable_memory_mb() / detail::kCacheShares) *
+            1024 * 1024;
     }
 
 } // namespace terila::config
