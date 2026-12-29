@@ -7,6 +7,17 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- The server now sends the player's own model customisation data on join, so the client
+  turns on the cape and all outer skin layers for its own player. Previously only other
+  players got the layer byte while the local player stayed at zero, which hid the cape and
+  every extra layer; the owner now receives the same entity data packet right after the
+  player list entry. `PlayerHubTest` covers the self metadata packet.
+- The login finished packet now carries the account's full profile properties (skin, cape
+  and outer layer textures), and the profile lookup explicitly requests signed textures.
+  The packet used to write an empty property list, so the client kept the default skin and
+  showed no cape even after a verified online-mode login; the player list already carried
+  the properties. `LoginTest` covers the profile property layout in the login success
+  packet.
 - The player list update packet now writes its action set as the fixed one-byte bit set the
   client reads, not as a varint. The extra varint byte shifted every entry field, so the
   client failed to decode the packet with a player name length error when joining.

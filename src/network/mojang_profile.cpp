@@ -262,7 +262,13 @@ namespace terila::network {
                 }
             }
             if (status == 0) {
+                LOG_WARN(Network, "mojang request to {}{} returned no HTTP status ({} bytes)",
+                    host, path, raw.size());
                 return std::nullopt;
+            }
+            if (status != 200) {
+                LOG_WARN(Network, "mojang request to {}{} returned HTTP {} ({} bytes)",
+                    host, path, status, raw.size());
             }
             return HttpResponse{ status, http_body(raw) };
         }
@@ -372,10 +378,11 @@ namespace terila::network {
                     }
 
                     // The session server only answers the dashed form; the bare hex one
-                    // comes back as an HTML error page.
+                    // comes back as an HTML error page. Asking for unsigned=false keeps the
+                    // texture signatures that other clients require.
                     if (const auto session = https_get("sessionserver.mojang.com",
                             "/session/minecraft/profile/" +
-                                protocol::uuid_to_string(*uuid))) {
+                                protocol::uuid_to_string(*uuid) + "?unsigned=false")) {
                         terila::data::json::Document session_document;
                         std::string session_error;
                         if (session_document.load_text(*session, session_error)) {

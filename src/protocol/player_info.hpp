@@ -43,16 +43,13 @@ namespace terila::protocol {
         bool show_hat = false;
     };
 
-    inline void write_player_info_entry(std::vector<std::uint8_t>& payload,
-        const PlayerListEntry& entry)
+    // GameProfile property list shared by the player list entry and the login finished
+    // profile: a varint count, then each name, value and nullable signature.
+    inline void write_profile_properties(std::vector<std::uint8_t>& payload,
+        const std::vector<ProfileProperty>& properties)
     {
-        payload.insert(payload.end(), entry.uuid.begin(), entry.uuid.end());
-
-        // ADD_PLAYER: name, then the profile property list (count, then per property
-        // name, value and an optional signature), which is where the skin lives.
-        write_string(payload, entry.name);
-        write_varint(payload, static_cast<std::int32_t>(entry.properties.size()));
-        for (const auto& property : entry.properties) {
+        write_varint(payload, static_cast<std::int32_t>(properties.size()));
+        for (const auto& property : properties) {
             write_string(payload, property.name);
             write_string(payload, property.value);
             payload.push_back(property.signed_value ? 1 : 0);
@@ -60,6 +57,17 @@ namespace terila::protocol {
                 write_string(payload, property.signature);
             }
         }
+    }
+
+    inline void write_player_info_entry(std::vector<std::uint8_t>& payload,
+        const PlayerListEntry& entry)
+    {
+        payload.insert(payload.end(), entry.uuid.begin(), entry.uuid.end());
+
+        // ADD_PLAYER: name, then the profile property list, which is where the skin and
+        // the cape live.
+        write_string(payload, entry.name);
+        write_profile_properties(payload, entry.properties);
 
         // UPDATE_GAME_MODE, UPDATE_LISTED, UPDATE_LATENCY, UPDATE_HAT, in ordinal order.
         write_varint(payload, entry.gamemode);

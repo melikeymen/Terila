@@ -198,7 +198,8 @@ namespace terila::network {
     void Connection::send_login_success() {
         std::array<std::uint8_t, 16> session_id{};
         std::vector<std::uint8_t> out;
-        if (!terila::protocol::write_login_success(out, username_, uuid_, session_id)) {
+        if (!terila::protocol::write_login_success(out, username_, uuid_, session_id,
+                profile_properties_)) {
             LOG_ERROR(Network, "write_login_success failed for username={}", username_);
             close();
             return;

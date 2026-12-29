@@ -144,6 +144,34 @@ TEST(LoginTest, WriteLoginSuccessRoundTrip) {
 #endif
 }
 
+TEST(LoginTest, WriteLoginSuccessCarriesTheProfileProperties) {
+    std::array<std::uint8_t, 16> uuid{};
+    uuid[0] = 0xAA;
+    std::array<std::uint8_t, 16> session_id{};
+    session_id[15] = 0xBB;
+
+    std::vector<ProfileProperty> properties{
+        { "textures", "BASE64", "SIGNATURE", true },
+        { "other", "VALUE", "", false }
+    };
+
+    std::vector<std::uint8_t> out;
+    ASSERT_TRUE(write_login_success(out, "Steve", uuid, session_id, properties));
+
+    std::vector<std::uint8_t> payload;
+    payload.insert(payload.end(), uuid.begin(), uuid.end());
+    write_string(payload, "Steve");
+    write_profile_properties(payload, properties);
+    payload.insert(payload.end(), session_id.begin(), session_id.end());
+#ifdef TERILA_HAS_CONNECTION_OPTIONS
+    payload.push_back(0);
+#endif
+
+    std::vector<std::uint8_t> expected;
+    ASSERT_TRUE(write_packet(expected, 0x02, payload));
+    EXPECT_EQ(out, expected);
+}
+
 TEST(LoginTest, WriteLoginSuccessEmptyUsername) {
     std::vector<std::uint8_t> out;
     std::array<std::uint8_t, 16> uuid{};

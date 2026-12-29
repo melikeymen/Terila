@@ -4,6 +4,7 @@
 #include "protocol/packet.hpp"
 #include "protocol/primitives.hpp"
 #include "protocol/packet_ids.hpp"
+#include "protocol/player_info.hpp"
 #include "protocol/string.hpp"
 #include "log/logger.hpp"
 #include "version/features.hpp"
@@ -105,7 +106,7 @@ namespace terila::protocol {
 		return start;
 	}
 
-	inline bool write_login_success(std::vector<std::uint8_t>& output, const std::string& username, const std::array<std::uint8_t, 16>& uuid, const std::array<std::uint8_t, 16>& session_id) {
+	inline bool write_login_success(std::vector<std::uint8_t>& output, const std::string& username, const std::array<std::uint8_t, 16>& uuid, const std::array<std::uint8_t, 16>& session_id, const std::vector<ProfileProperty>& properties = {}) {
 
 		if (!is_valid_username(username)) {
 			LOG_WARN(Protocol, "write_login_success: invalid username length={} (expected 3-16, a-z/A-Z/0-9/_)",
@@ -122,7 +123,9 @@ namespace terila::protocol {
 			return false;
 		}
 
-		write_varint(payload, 0);
+		// The login finished packet carries the full GameProfile: the skin and cape textures
+		// travel with the account's properties here as well as in the player list.
+		write_profile_properties(payload, properties);
 
 		payload.insert(payload.end(), session_id.begin(), session_id.end());
 
