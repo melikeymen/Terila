@@ -418,6 +418,31 @@ TEST(CommandTreeTest, AdvancementAsksTheServerForTheWordsOnlyItKnows) {
     EXPECT_EQ(criterion->suggestions, "minecraft:ask_server");
 }
 
+TEST(CommandTreeTest, EffectAsksTheServerForTheEffectNames) {
+    const auto data = command_data();
+    const terila::item::ComponentIds components;
+    const auto registry = make_registry(data, components);
+    const auto nodes = registry.wire_tree();
+
+    const auto* effect = find_child(nodes, nodes.front(), "effect");
+    ASSERT_NE(effect, nullptr);
+    const auto* give = find_child(nodes, *effect, "give");
+    ASSERT_NE(give, nullptr);
+    const auto* targets = find_child(nodes, *give, "targets");
+    ASSERT_NE(targets, nullptr);
+    const auto* spell = find_child(nodes, *targets, "effect");
+    ASSERT_NE(spell, nullptr);
+    EXPECT_EQ(spell->suggestions, "minecraft:ask_server");
+
+    const auto* clear = find_child(nodes, *effect, "clear");
+    ASSERT_NE(clear, nullptr);
+    const auto* clear_targets = find_child(nodes, *clear, "targets");
+    ASSERT_NE(clear_targets, nullptr);
+    const auto* clear_spell = find_child(nodes, *clear_targets, "effect");
+    ASSERT_NE(clear_spell, nullptr);
+    EXPECT_EQ(clear_spell->suggestions, "minecraft:ask_server");
+}
+
 TEST(CommandTreeTest, AProviderRidesAlongWithTheNode) {
     const auto build = [](bool provider) {
         std::vector<protocol::CommandNode> nodes(2);

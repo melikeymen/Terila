@@ -7,6 +7,10 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- `/effect give` and `/effect clear` now ask the server for the effect names, so the effect
+  argument suggests the registry ids while typing instead of staying empty. The client
+  completes the argument through the `minecraft:ask_server` provider, and the server
+  answers with the matching `minecraft:mob_effect` ids, with or without a namespace.
 - The server now sends the player's own model customisation data on join, so the client
   turns on the cape and all outer skin layers for its own player. Previously only other
   players got the layer byte while the local player stayed at zero, which hid the cape and

@@ -215,11 +215,13 @@ namespace terila::commands {
         clear.executes(run_clear_all);
         Node& clear_targets = clear.argument("targets", Parser::players());
         clear_targets.executes(run_clear_all);
-        clear_targets.argument("effect", Parser::resource_location()).executes(run_clear_one);
+        Node& clear_spell = clear_targets.argument("effect", Parser::resource_location());
+        clear_spell.suggests("minecraft:ask_server").executes(run_clear_one);
 
         Node& give = effect.literal("give");
         Node& targets = give.argument("targets", Parser::players());
         Node& spell = targets.argument("effect", Parser::resource_location());
+        spell.suggests("minecraft:ask_server");
         spell.executes(give_finite);
 
         Node& seconds = spell.argument("seconds", Parser::integer(1, true, 1000000));
