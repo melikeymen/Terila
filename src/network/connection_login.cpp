@@ -119,6 +119,13 @@ namespace terila::network {
             handle_login_options_applied(payload);
         }
         else if (id == ids.login_acknowledged) {
+            // The acknowledgement is only meaningful once login_success has gone out; any
+            // earlier one skips the key exchange, the session check and the cipher setup.
+            if (login_phase_ != LoginPhase::Finished) {
+                LOG_WARN(Network, "login acknowledged before login finished from {}", remote_);
+                disconnect_with("Protocol error");
+                return;
+            }
             LOG_DEBUG(Network, "state: Login → Configuration");
             state_ = State::Configuration;
 
