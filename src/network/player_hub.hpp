@@ -184,6 +184,15 @@ namespace terila::network {
                 send_to(entity_id, packet);
             }
 
+            // The owner also receives the model customisation byte, as the game tracks the
+            // player's own entity data too: without it the client keeps zero and hides the
+            // cape and every outer layer.
+            packet.clear();
+            if (protocol::write_player_entity_data(packet, entity_id, model_customisation,
+                    main_hand)) {
+                send_to(entity_id, packet);
+            }
+
             // Only the entities are range dependent. Ids are collected first so a
             // send that closes a connection cannot invalidate this iteration.
             const auto others = member_ids(entity_id);

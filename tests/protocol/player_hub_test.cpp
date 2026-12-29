@@ -304,7 +304,9 @@ TEST(PlayerHubTest, AppearanceIsPairedWithTheListAndTheEntity) {
     }
     EXPECT_TRUE(saw_newcomer_list);
 
-    // The entity data carries the model parts and main hand right after the entity appears.
+    // The entity data carries the model parts and main hand right after the entity appears,
+    // and the player also receives his own data so the local cape and outer layers show.
+    EXPECT_TRUE(has_frame(to_first, 101, player_data_payload(11, 0x7F, 0)));
     EXPECT_TRUE(has_frame(to_second, 101, player_data_payload(11, 0x7F, 0)));
     EXPECT_TRUE(has_frame(to_first, 101, player_data_payload(22, 0x40, 1)));
 }
