@@ -132,11 +132,13 @@ namespace terila::network {
             return out;
         }
 
+        // Empty result means the CSPRNG failed; callers must refuse the session rather than
+        // derive keys from a zero buffer.
         std::vector<std::uint8_t> random_bytes(std::size_t length) {
             std::vector<std::uint8_t> out(length);
             if (RAND_bytes(out.data(), static_cast<int>(out.size())) != 1) {
                 LOG_ERROR(Network, "RAND_bytes failed for {} bytes", length);
-                out.assign(length, 0);
+                out.clear();
             }
             return out;
         }
@@ -427,6 +429,9 @@ namespace terila::network {
         }
         else {
             const auto bytes = random_bytes(scalar.size());
+            if (bytes.size() != scalar.size()) {
+                return nullptr;
+            }
             std::copy(bytes.begin(), bytes.end(), scalar.begin());
         }
 
@@ -447,6 +452,9 @@ namespace terila::network {
         }
         else {
             const auto bytes = random_bytes(8);
+            if (bytes.size() != 8) {
+                return nullptr;
+            }
             std::uint64_t value = 0;
             for (const std::uint8_t byte : bytes) {
                 value = (value << 8) | byte;
@@ -467,6 +475,9 @@ namespace terila::network {
             return nullptr;
         }
         const auto bytes = random_bytes(4);
+        if (bytes.size() != 4) {
+            return nullptr;
+        }
         impl.challenge.assign(bytes.begin(), bytes.end());
         return session;
     }
