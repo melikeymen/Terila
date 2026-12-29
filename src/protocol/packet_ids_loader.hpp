@@ -86,6 +86,14 @@ namespace terila::protocol {
         set(ids.login_disconnect, find("login", "clientbound", "minecraft:login_disconnect"), "login_disconnect");
         set(ids.login_success, find("login", "clientbound", "minecraft:login_finished"), "login_success");
         set(ids.login_acknowledged, find("login", "serverbound", "minecraft:login_acknowledged"), "login_acknowledged");
+        set(ids.login_key, find("login", "serverbound", "minecraft:key"), "login_key");
+#ifdef TERILA_HAS_XDH_SESSION_KEYS
+        set(ids.login_client_key, find("login", "clientbound", "minecraft:key"), "login_client_key");
+        set(ids.login_apply_options, find("login", "clientbound", "minecraft:apply_options"), "login_apply_options");
+        set(ids.login_options_applied, find("login", "serverbound", "minecraft:options_applied"), "login_options_applied");
+#else
+        set(ids.login_client_key, find("login", "clientbound", "minecraft:hello"), "login_client_key");
+#endif
 
         // Configuration
         set(ids.config_update_enabled_features, find("configuration", "clientbound", "minecraft:update_enabled_features"), "config_update_enabled_features");

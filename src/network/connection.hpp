@@ -11,8 +11,10 @@
 #include "entity/mob.hpp"
 #include "item/components.hpp"
 #include "log/logger.hpp"
+#include "network/mojang_profile.hpp"
 #include "network/player_hub.hpp"
 #include "network/player_session.hpp"
+#include "network/session_crypto.hpp"
 #include "protocol/block.hpp"
 #include "protocol/player_state.hpp"
 #include "world/advancements.hpp"
@@ -88,7 +90,7 @@ namespace terila::network {
             std::shared_ptr<terila::entity::Difficulty> world_difficulty,
             std::shared_ptr<int> default_gamemode, bool hardcore,
             std::shared_ptr<terila::world::WorldClock> clock, int sea_level,
-            std::filesystem::path players_root)
+            std::filesystem::path players_root, bool online_mode, bool network_encryption)
             : socket_(std::move(socket)), keep_alive_timer_(socket_.get_executor()),
               login_timer_(socket_.get_executor()), data_(data),
               mobs_(mobs), world_(world), falling_(falling), fluids_(fluids),
@@ -109,7 +111,8 @@ namespace terila::network {
               max_players_(max_players), entity_id_(entity_id), gamemode_(gamemode),
               hardcore_(hardcore),               clock_(std::move(clock)), sea_level_(sea_level),
               world_difficulty_(std::move(world_difficulty)),
-              default_gamemode_(std::move(default_gamemode))
+              default_gamemode_(std::move(default_gamemode)),
+              online_mode_(online_mode), network_encryption_(network_encryption)
         {
             // A joining player takes the world's own point until a command gives them a
             // personal one.
@@ -389,6 +392,16 @@ namespace terila::network {
         void handle_status(std::int32_t id, const std::vector<std::uint8_t>& payload);
         void handle_login(std::int32_t id, const std::vector<std::uint8_t>& payload);
         void apply_client_information(const protocol::ClientInformation& information);
+        // Login key exchange, session verification and stream encryption.
+        void handle_login_key(const std::vector<std::uint8_t>& payload);
+        void handle_login_options_applied(const std::vector<std::uint8_t>& payload);
+        bool apply_offline_identity();
+        void start_session_auth();
+        void on_session_auth(SessionAuthResult result);
+        void on_login_identity_ready();
+        void send_login_success();
+        void enable_encryption(std::unique_ptr<StreamCipher> inbound,
+            std::unique_ptr<StreamCipher> outbound);
         void handle_configuration(std::int32_t id, const std::vector<std::uint8_t>& payload);
         void handle_play(std::int32_t id, const std::vector<std::uint8_t>& payload);
 
@@ -705,6 +718,17 @@ namespace terila::network {
         std::chrono::steady_clock::time_point last_action_ = std::chrono::steady_clock::now();
         std::string username_;
         std::string remote_;
+        // Login handshake state: the requested name, the client's claimed UUID and the
+        // pending key exchange, ciphers and session authentication.
+        enum class LoginPhase { Hello, KeySent, Authenticating, AwaitingOptions, Finished };
+        LoginPhase login_phase_ = LoginPhase::Hello;
+        bool login_started_ = false;
+        std::string requested_username_;
+        std::array<std::uint8_t, 16> claimed_uuid_{};
+        bool has_claimed_uuid_ = false;
+        std::unique_ptr<LoginSession> login_session_;
+        std::unique_ptr<StreamCipher> decrypt_cipher_;
+        std::unique_ptr<StreamCipher> encrypt_cipher_;
         // The protocol number the client put in its handshake, so a login from a client this
         // build does not speak can be refused with a reason instead of malformed packets.
         std::int32_t client_protocol_ = -1;
@@ -872,6 +896,8 @@ namespace terila::network {
         // mobs read, and /defaultgamemode changes what a joining player starts in.
         std::shared_ptr<terila::entity::Difficulty> world_difficulty_;
         std::shared_ptr<int> default_gamemode_;
+        bool online_mode_ = false;
+        bool network_encryption_ = false;
         bool hardcore_ = false;
         float health_ = 20.0f;
         std::int32_t food_ = 20;

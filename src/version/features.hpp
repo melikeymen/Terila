@@ -53,6 +53,9 @@
 // Login finished carries option flags after the session id: bit 0 means encryption, bit 1
 // compression. A plain offline login applies neither, so the byte is zero.
 #  define TERILA_HAS_CONNECTION_OPTIONS 1
+// Login negotiates its stream keys with X25519 and HKDF, then enables encryption through
+// the apply_options and options_applied pair before the login finishes.
+#  define TERILA_HAS_XDH_SESSION_KEYS 1
 // The common spawn info dropped the world seed and the debug world flag from the join packet.
 #  define TERILA_HAS_SPAWN_INFO_WITHOUT_SEED 1
 // Two registries joined the synchronized set. The client rebuilds the item components from

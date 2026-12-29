@@ -25,9 +25,8 @@ promise.
 
 ### Stability
 - [ ] Stress test: 100 bots, 20 TPS, 1 hour
-- [ ] Online-mode session auth (Mojang profile verification) — currently
-      offline-mode fallback (`main.cpp`)
-- [ ] Network encryption (AES/CFB8) — required for public servers
+- [x] Online-mode session auth (Mojang profile verification) — `mojang_profile.cpp`
+- [x] Network encryption (AES/CFB8) — X25519/HKDF on 26.4+, RSA on 26.3
 
 ## Next
 

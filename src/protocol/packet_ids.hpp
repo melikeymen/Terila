@@ -18,8 +18,12 @@ namespace terila::protocol {
         // Login
         std::int32_t login_start = 0x00;
         std::int32_t login_disconnect = 0x00;
+        std::int32_t login_client_key = 0x01;
+        std::int32_t login_key = 0x01;
         std::int32_t login_success = 0x02;
         std::int32_t login_acknowledged = 0x03;
+        std::int32_t login_options_applied = -1;
+        std::int32_t login_apply_options = -1;
 
         // Configuration
         std::int32_t config_disconnect = -1;
