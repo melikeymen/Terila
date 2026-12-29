@@ -53,9 +53,10 @@ namespace terila::world::trf {
     }
 
     bool PersistWriter::pending(std::uint64_t sequence) const {
-        // The queue is FIFO and completed_ only grows, so anything at or below it already
-        // reached the disk and the scan cannot change that answer.
-        if (sequence <= completed_.load(std::memory_order_acquire)) {
+        // Anything at or below the completed or the failed high-water mark is no longer
+        // pending: it either reached the disk or the write failed and was acknowledged.
+        if (sequence <= completed_.load(std::memory_order_acquire) ||
+            sequence <= failed_.load(std::memory_order_acquire)) {
             return false;
         }
         std::lock_guard lock(mutex_);
@@ -73,14 +74,24 @@ namespace terila::world::trf {
         return dropped_;
     }
 
+    std::size_t PersistWriter::failed_count() const noexcept {
+        std::lock_guard lock(mutex_);
+        return failed_count_;
+    }
+
     void PersistWriter::drain() {
         std::unique_lock lock(mutex_);
         const auto target = next_sequence_ - 1;
         if (target == 0) {
             return;
         }
+        // Wait until every queued entry is either on disk or acknowledged as failed. A
+        // permanently failed write must not block shutdown forever.
         done_.wait(lock, [this, target] {
-            return completed_.load(std::memory_order_acquire) >= target || stopping_;
+            const auto acknowledged = std::max(
+                completed_.load(std::memory_order_acquire),
+                failed_.load(std::memory_order_acquire));
+            return acknowledged >= target || stopping_;
         });
     }
 
@@ -115,7 +126,7 @@ namespace terila::world::trf {
                 in_flight_ = entry.sequence;
             }
 
-            write(entry);
+            const bool saved = write(entry);
 
             {
                 std::lock_guard lock(mutex_);
@@ -132,17 +143,25 @@ namespace terila::world::trf {
                     }
                 }
                 in_flight_ = 0;
-                if (entry.sequence > completed_.load(std::memory_order_relaxed)) {
-                    completed_.store(entry.sequence, std::memory_order_release);
+                if (saved) {
+                    if (entry.sequence > completed_.load(std::memory_order_relaxed)) {
+                        completed_.store(entry.sequence, std::memory_order_release);
+                    }
+                }
+                else {
+                    if (entry.sequence > failed_.load(std::memory_order_relaxed)) {
+                        failed_.store(entry.sequence, std::memory_order_release);
+                    }
+                    ++failed_count_;
                 }
             }
             done_.notify_all();
         }
     }
 
-    void PersistWriter::write(const Entry& entry) {
+    bool PersistWriter::write(const Entry& entry) {
         if (entry.store == nullptr || entry.bytes == nullptr || entry.bytes->empty()) {
-            return;
+            return false;
         }
         const auto payload = std::span<const std::byte>(
             reinterpret_cast<const std::byte*>(entry.bytes->data()), entry.bytes->size());
@@ -151,7 +170,9 @@ namespace terila::world::trf {
             LOG_CRITICAL(Chunk, "trf save ({}, {}) failed: {} ({}) — edited chunks now live only "
                 "in memory, a restart loses them", entry.cx, entry.cz,
                 trf::to_string(saved.error().code), saved.error().detail);
+            return false;
         }
+        return true;
     }
 
 } // namespace terila::world::trf

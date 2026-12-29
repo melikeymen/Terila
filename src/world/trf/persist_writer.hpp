@@ -65,7 +65,10 @@ namespace terila::world::trf {
         ~PersistWriter();
 
         void work();
-        void write(const Entry& entry);
+        // Returns true when the payload reached the region file, false when the write failed.
+        // A failure is logged but the entry is still acknowledged so drain() never blocks on
+        // a permanently failed write; callers can check failed_count() to detect data loss.
+        bool write(const Entry& entry);
 
         // A queue of whole chunk payloads: past this many the oldest untouched column gives
         // way, because a column that was never edited is the generator's answer again.
@@ -82,9 +85,17 @@ namespace terila::world::trf {
         // Read without the lock on the io thread's per-tick pending() check, so the common
         // case costs one atomic load instead of taking the queue lock every tick.
         mutable std::atomic<std::uint64_t> completed_{ 0 };
+        // High-water mark of sequences whose write failed. Sequences are processed FIFO, so
+        // a high-water mark is sufficient: anything at or below it is no longer pending.
+        mutable std::atomic<std::uint64_t> failed_{ 0 };
+        // Number of failed writes, for callers that need to know data was lost.
+        std::size_t failed_count_ = 0;
         std::size_t dropped_ = 0;
         bool stopping_ = false;
         std::thread worker_;
+
+        // Number of entries whose write failed since the writer started.
+        std::size_t failed_count() const noexcept;
     };
 
 } // namespace terila::world::trf
