@@ -17,12 +17,8 @@ namespace terila::network {
             LOG_WARN(Network, "invalid command_suggestion ({} bytes)", payload.size());
             return;
         }
-        if (data_.advancements == nullptr) {
-            return;
-        }
-
-        const auto done = terila::commands::suggest_advancement(*data_.advancements,
-            request->command);
+        const auto done = terila::commands::suggest_command(request->command,
+            data_.advancements.get(), data_.mob_effect_ids);
 
         std::vector<std::uint8_t> out;
         if (!terila::protocol::write_command_suggestions(out, request->request, done.start,

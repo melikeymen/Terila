@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "commands/registry.hpp"
+#include "commands/suggestions.hpp"
 
 #include <cstdint>
 #include <map>
@@ -348,6 +349,37 @@ namespace {
     };
 
 } // namespace
+
+TEST(EffectSuggestions, OfferTheEffectNamesForGiveAndClear) {
+    Harness harness;
+    const auto all = commands::suggest_command("effect give _melikeymen_ ", nullptr,
+        harness.data.mob_effect_ids);
+    EXPECT_EQ(all.start, 25u);
+    EXPECT_EQ(all.length, 0u);
+    EXPECT_EQ(all.values,
+        (std::vector<std::string>{ "minecraft:instant_health", "minecraft:poison",
+            "minecraft:saturation", "minecraft:speed", "minecraft:strength" }));
+
+    const auto short_name = commands::suggest_command("effect give Alex haste", nullptr,
+        harness.data.mob_effect_ids);
+    EXPECT_EQ(short_name.start, 17u);
+    EXPECT_EQ(short_name.length, 5u);
+    EXPECT_TRUE(short_name.values.empty());
+
+    const auto typed = commands::suggest_command("/effect give Alex stre", nullptr,
+        harness.data.mob_effect_ids);
+    EXPECT_EQ(typed.start, 18u);
+    EXPECT_EQ(typed.length, 4u);
+    EXPECT_EQ(typed.values, (std::vector<std::string>{ "minecraft:strength" }));
+
+    const auto cleared = commands::suggest_command("effect clear Alex sat", nullptr,
+        harness.data.mob_effect_ids);
+    EXPECT_EQ(cleared.values, (std::vector<std::string>{ "minecraft:saturation" }));
+
+    const auto targets = commands::suggest_command("effect clear ", nullptr,
+        harness.data.mob_effect_ids);
+    EXPECT_TRUE(targets.values.empty());
+}
 
 TEST(CommandDispatchTest, GivesAnItemToTheCaller) {
     Harness harness;
