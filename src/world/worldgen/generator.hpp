@@ -927,8 +927,9 @@ namespace terila::world::worldgen {
                                 (cy * 6 + cz) * 6 + cx)];
                             BiomeParameters::fiddle_offsets(zoom_seed_, qx, qy, qz,
                                 corner.fx, corner.fy, corner.fz);
-                            const std::string* name = raw_biome_cached(
-                                qx * 4, qy * 4, qz * 4);
+                            // qx/qy/qz are already quart coordinates; raw_biome_cached
+                            // scales them to blocks itself.
+                            const std::string* name = raw_biome_cached(qx, qy, qz);
                             corner.index = name == nullptr ? -1 : biome_index_for_ptr(name);
                         }
                     }

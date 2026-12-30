@@ -1049,8 +1049,9 @@ namespace terila::world::worldgen {
             }
         }
 
-        // The shift channels of the game ignore the height, which is what lets a noise node
-        // that only carries them be answered once per column.
+        // The shift channels of the game ignore the height — except Shift itself, which
+        // samples its noise at y * 0.25 — which is what lets a noise node that only carries
+        // the flat channels be answered once per column.
         static bool is_shift_like(const DfPtr& node) {
             if (!node) {
                 return true;
@@ -1059,8 +1060,7 @@ namespace terila::world::worldgen {
             if (node->kind == DfKind::Cache) {
                 return is_shift_like(node->a);
             }
-            return node->kind == DfKind::Shift || node->kind == DfKind::ShiftA ||
-                node->kind == DfKind::ShiftB;
+            return node->kind == DfKind::ShiftA || node->kind == DfKind::ShiftB;
         }
 
         static std::uint64_t double_bits(double value) {
@@ -1205,7 +1205,12 @@ namespace terila::world::worldgen {
                     (z0 - static_cast<double>(context.chunk_origin_z)) / dense->cell_z);
                 const int iy = static_cast<int>(
                     (y0 - static_cast<double>(context.chunk_origin_y)) / dense->cell_y);
-                if (ix >= 0 && ix < nx && iz >= 0 && iz < nz && iy >= 0 && iy < ny) {
+                // All eight corners must live inside the dense grid: the corner indices
+                // are ix+1/iy+1/iz+1, so a cell on the far edge would read past the end
+                // (and X/Z overflow would alias the next row). Edge cells take the sparse
+                // lattice path instead.
+                if (ix >= 0 && ix + 1 < nx && iz >= 0 && iz + 1 < nz &&
+                    iy >= 0 && iy + 1 < ny) {
                     const int cx = static_cast<int>(node.cell_xz);
                     const int cy = node.cell_height;
                     const int cz = node.cell_z;
@@ -1230,13 +1235,16 @@ namespace terila::world::worldgen {
                         }
                         corners[corner] = dense->values[at_index];
                     }
-                    last.world = context.world;
-                    last.x0 = x0;
-                    last.y0 = y0;
-                    last.z0 = z0;
-                    last.valid = true;
+                    // eval_of above can recurse into another interpolation node and grow
+                    // last_cells, so the reference taken before the recursion is stale.
+                    EvalContext::LatticeCell& fresh = context.last_cells[interp_index];
+                    fresh.world = context.world;
+                    fresh.x0 = x0;
+                    fresh.y0 = y0;
+                    fresh.z0 = z0;
+                    fresh.valid = true;
                     for (int corner = 0; corner < 8; ++corner) {
-                        last.corners[corner] = corners[corner];
+                        fresh.corners[corner] = corners[corner];
                     }
                     return true;
                 }
@@ -1260,13 +1268,16 @@ namespace terila::world::worldgen {
                 lattice.emplace(key, value);
                 corners[corner] = value;
             }
-            last.world = context.world;
-            last.x0 = x0;
-            last.y0 = y0;
-            last.z0 = z0;
-            last.valid = true;
+            // Same stale-reference hazard as the dense path: the corner evals above can
+            // resize last_cells through a nested interpolation node.
+            EvalContext::LatticeCell& fresh = context.last_cells[interp_index];
+            fresh.world = context.world;
+            fresh.x0 = x0;
+            fresh.y0 = y0;
+            fresh.z0 = z0;
+            fresh.valid = true;
             for (int corner = 0; corner < 8; ++corner) {
-                last.corners[corner] = corners[corner];
+                fresh.corners[corner] = corners[corner];
             }
             return true;
         }

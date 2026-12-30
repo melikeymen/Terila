@@ -9,7 +9,7 @@
 
 #include <algorithm>
 #include <array>
-#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +43,8 @@ namespace terila::world::worldgen {
 
     class BiomeParameters {
     public:
+        BiomeParameters() : instance_id_(next_instance_id()) {}
+
         bool load(std::string_view text, std::string_view preset) {
             points_.clear();
             buckets_.clear();
@@ -160,11 +162,11 @@ namespace terila::world::worldgen {
             ColumnMemo::Slot& slot = memo.slots[
                 static_cast<std::size_t>(memo_key(0, key_columns)) &
                 (ColumnMemo::kSlots - 1)];
-            if (!slot.holds(this, generation_, key_columns)) {
+            if (!slot.holds(instance_id_, generation_, key_columns)) {
                 if (trees_.size() > ColumnMemo::kGroups) {
                     return nearest_uncached(target, depth);
                 }
-                slot.table = this;
+                slot.table = instance_id_;
                 slot.generation = generation_;
                 slot.columns = key_columns;
                 slot.groups = 0;
@@ -737,14 +739,17 @@ namespace terila::world::worldgen {
             };
 
             struct Slot {
-                const BiomeParameters* table = nullptr;
+                // A process-wide id, not the object address: a table destroyed and rebuilt
+                // at the same address would otherwise match a slot written by its
+                // predecessor and serve tree indices from a different table.
+                std::uint64_t table = 0;
                 std::uint64_t generation = 0;
                 std::array<std::int64_t, 5> columns{};
                 std::uint32_t groups = 0;
                 bool valid = false;
                 Answer answers[kGroups]{};
 
-                bool holds(const BiomeParameters* want_table, std::uint64_t want_generation,
+                bool holds(std::uint64_t want_table, std::uint64_t want_generation,
                     const std::array<std::int64_t, 5>& want) const {
                     return valid && table == want_table &&
                         generation == want_generation && columns == want;
@@ -809,6 +814,12 @@ namespace terila::world::worldgen {
         std::vector<std::vector<std::uint32_t>> buckets_;
         std::vector<Tree> trees_;
         std::uint64_t generation_ = 0;
+        std::uint64_t instance_id_ = 0;
+
+        static std::uint64_t next_instance_id() {
+            static std::atomic<std::uint64_t> counter{ 0 };
+            return ++counter;
+        }
         // The width covers the whole climate range with a margin: a box that spills past the
         // edge is still found by the clamped bucket.
         int buckets_per_axis_ = 24;
