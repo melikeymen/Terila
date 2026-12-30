@@ -39,6 +39,14 @@
 
 namespace terila::world::worldgen {
 
+    // The pristine terrain of the three by three chunk ring around the chunk being
+    // decorated, indexed by chunk offset plus one. The generator fills it so a feature
+    // reading a neighbour block indexes the array directly instead of calling back out
+    // through a function for every block.
+    struct TerrainRing {
+        const std::int32_t* blocks[3][3]{};
+    };
+
     // One chunk as the decoration pass sees it: the finished rock, and the biome of a column.
     // A block read outside the chunk answers nothing, which is what the vein's target test
     // needs to know about a cell it cannot write anyway.
@@ -56,6 +64,10 @@ namespace terila::world::worldgen {
         // The blocks of a chunk outside the one being generated, or -1 when the pass has
         // none: a feature rooted in a neighbour chunk still sees the cave it grows in.
         std::function<std::int32_t(std::int32_t, int, std::int32_t)> terrain_at;
+        const TerrainRing* terrain_ring = nullptr;
+        // The overworld generator sets this so features whose biome list has no overworld
+        // biome are skipped before their placement chain runs.
+        bool overworld_only = false;
         std::int32_t solid = 0;
         // The top solid block of a column outside the neighbour ring: the density walk the
         // generator already makes, used only to keep a feature stream in step for a position
@@ -357,8 +369,11 @@ namespace terila::world::worldgen {
             pass.no_leaves_heights.resize(256);
             pass.floor_tag = &floor_tag_;
             pass.no_leaves_tag = &no_leaves_tag_;
+            static thread_local RegionTable region_storage;
+            region_storage.clear();
+            pass.region = &region_storage;
             for (auto& cache : pass.height_cache) {
-                cache.assign(2048, std::make_pair(0ull, 0));
+                cache.assign(4096, std::make_pair(0ull, 0));
             }
 
             // Features can write past their own chunk, so blocks from a surrounding
@@ -399,6 +414,8 @@ namespace terila::world::worldgen {
         }
 
     private:
+        class RegionTable;
+
         // Everything one chunk needs while the pass runs, carried explicitly so two threads
         // generating two chunks cannot see each other's chunk.
         struct Pass {
@@ -415,7 +432,110 @@ namespace terila::world::worldgen {
             std::array<std::vector<std::pair<std::uint64_t, int>>, 3> height_cache;
             // Writes from every origin in the ring, including the cells of neighbouring
             // chunks that a later origin can read again.
-            std::unordered_map<std::uint64_t, std::int32_t> region;
+            RegionTable* region = nullptr;
+        };
+
+        // The cells the origins write in neighbouring chunks. Every write of the ring lands
+        // here, so it is an open-addressed table with a generation stamp instead of a node
+        // map: clear is a stamp bump and a probe touches one cache line.
+        class RegionTable {
+        public:
+            bool get(std::uint64_t key, std::int32_t& value) const {
+                if (slots_.empty()) {
+                    return false;
+                }
+                const std::size_t mask = slots_.size() - 1;
+                std::size_t slot = hash(key) & mask;
+                for (std::size_t probe = 0; probe <= mask; ++probe) {
+                    const Slot& entry = slots_[(slot + probe) & mask];
+                    if (entry.stamp != epoch_) {
+                        return false;
+                    }
+                    if (entry.key == key) {
+                        value = entry.value;
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            void set(std::uint64_t key, std::int32_t value) {
+                if (slots_.empty() || (count_ + 1) * 10 >= slots_.size() * 7) {
+                    grow();
+                }
+                const std::size_t mask = slots_.size() - 1;
+                std::size_t slot = hash(key) & mask;
+                for (std::size_t probe = 0; probe <= mask; ++probe) {
+                    Slot& entry = slots_[(slot + probe) & mask];
+                    if (entry.stamp != epoch_) {
+                        entry.stamp = epoch_;
+                        entry.key = key;
+                        entry.value = value;
+                        ++count_;
+                        return;
+                    }
+                    if (entry.key == key) {
+                        entry.value = value;
+                        return;
+                    }
+                }
+            }
+
+            void clear() {
+                if (++epoch_ == 0) {
+                    for (Slot& entry : slots_) {
+                        entry.stamp = 0;
+                    }
+                    epoch_ = 1;
+                }
+                count_ = 0;
+            }
+
+            std::size_t size() const { return count_; }
+
+        private:
+            struct Slot {
+                std::uint64_t key = 0;
+                std::int32_t value = 0;
+                std::uint32_t stamp = 0;
+            };
+
+            static std::size_t hash(std::uint64_t key) {
+                const std::uint64_t mixed = (key ^ (key >> 32)) * 0x9E3779B97F4A7C15ull;
+                return static_cast<std::size_t>(mixed ^ (mixed >> 32));
+            }
+
+            void grow() {
+                const std::size_t next = slots_.empty() ? 8192 : slots_.size() * 2;
+                std::vector<Slot> old = std::move(slots_);
+                slots_.assign(next, Slot{});
+                epoch_ = 1;
+                count_ = 0;
+                for (const Slot& entry : old) {
+                    if (entry.stamp != 0) {
+                        insert_raw(entry.key, entry.value);
+                    }
+                }
+            }
+
+            void insert_raw(std::uint64_t key, std::int32_t value) {
+                const std::size_t mask = slots_.size() - 1;
+                std::size_t slot = hash(key) & mask;
+                for (std::size_t probe = 0; probe <= mask; ++probe) {
+                    Slot& entry = slots_[(slot + probe) & mask];
+                    if (entry.stamp != epoch_) {
+                        entry.stamp = epoch_;
+                        entry.key = key;
+                        entry.value = value;
+                        ++count_;
+                        return;
+                    }
+                }
+            }
+
+            std::vector<Slot> slots_;
+            std::uint32_t epoch_ = 0;
+            std::size_t count_ = 0;
         };
 
         // Every step of the decoration order for one chunk origin, seeded the way the game
@@ -423,17 +543,15 @@ namespace terila::world::worldgen {
         void decorate_from(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
             pass.origin_x = origin_x;
             pass.origin_z = origin_z;
-            for (auto& cache : pass.height_cache) {
-                for (auto& slot : cache) {
-                    slot.second = 0;
-                }
-            }
             fill_heights(pass, origin_x, origin_z);
             const std::int64_t decoration = decoration_seed(origin_x, origin_z);
             for (std::size_t step = 0; step < steps_.size(); ++step) {
                 const std::vector<Entry>& order = steps_[step];
                 for (std::size_t position = 0; position < order.size(); ++position) {
                     const Entry& entry = order[position];
+                    if (!entry.active_in_overworld && pass.view->overworld_only) {
+                        continue;
+                    }
                     if (entry.freeze >= 0 && !pass.run_freeze) {
                         continue;
                     }
@@ -1569,6 +1687,9 @@ namespace terila::world::worldgen {
             int overlay = -1;
             int sequence = -1;
             int fossil = -1;
+            // A feature whose biome list has no overworld biome can never pass its biome
+            // filter here, so the overworld pass skips it before the placement chain runs.
+            bool active_in_overworld = true;
         };
 
         // The parsed registries stay for the life of the server, so the parse keeps its
@@ -5024,6 +5145,13 @@ namespace terila::world::worldgen {
             if (sources.empty()) {
                 sources = biome_order();
             }
+            overworld_mask_.assign(biome_names_.size(), 0);
+            for (const std::string& name : sources) {
+                const auto found = biome_ids_.find(name);
+                if (found != biome_ids_.end()) {
+                    overworld_mask_[static_cast<std::size_t>(found->second)] = 1;
+                }
+            }
             std::unordered_map<std::string, int> feature_index;
             std::unordered_map<std::string, int> node_index;
             std::vector<Node> nodes;
@@ -5181,7 +5309,7 @@ namespace terila::world::worldgen {
                     entry.selector, entry.cluster, entry.large, entry.spike, entry.iceberg,
                     entry.crevasse, entry.freeze, entry.delta, entry.fungus,
                     entry.geode, entry.mushroom_selector, entry.overlay, entry.sequence,
-                    entry.fossil });
+                    entry.fossil, node_active_in_overworld(entry) });
             }
 
             // The features only the other dimensions place still need a slot in the
@@ -5300,9 +5428,67 @@ namespace terila::world::worldgen {
                         node.magma, node.vines, node.lake, node.forest, node.ice,
                         node.selector, node.cluster, node.large, node.spike, node.iceberg,
                         node.crevasse, node.freeze, node.delta, node.fungus, node.geode,
-                        node.mushroom_selector, node.overlay, node.sequence, node.fossil });
+                        node.mushroom_selector, node.overlay, node.sequence, node.fossil,
+                        node_active_in_overworld(node) });
                 }
             }
+        }
+
+        template <typename Feature>
+        bool feature_active_in_overworld(const Feature& feature) const {
+            if (feature.biomes.empty() || overworld_mask_.empty()) {
+                return true;
+            }
+            bool biome_filtered = false;
+            for (const Modifier& modifier : feature.modifiers) {
+                if (modifier.kind == Modifier::Kind::Biome) {
+                    biome_filtered = true;
+                    break;
+                }
+            }
+            if (!biome_filtered) {
+                return true;
+            }
+            for (std::size_t i = 0; i < feature.biomes.size() &&
+                i < overworld_mask_.size(); ++i) {
+                if (feature.biomes[i] != 0 && overworld_mask_[i] != 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool node_active_in_overworld(const Node& node) const {
+            if (node.ore >= 0) return feature_active_in_overworld(features_[static_cast<std::size_t>(node.ore)]);
+            if (node.disk >= 0) return feature_active_in_overworld(disks_[static_cast<std::size_t>(node.disk)]);
+            if (node.patch >= 0) return feature_active_in_overworld(patches_[static_cast<std::size_t>(node.patch)]);
+            if (node.kelp >= 0) return feature_active_in_overworld(kelps_[static_cast<std::size_t>(node.kelp)]);
+            if (node.seagrass >= 0) return feature_active_in_overworld(seagrasses_[static_cast<std::size_t>(node.seagrass)]);
+            if (node.multiface >= 0) return feature_active_in_overworld(multifaces_[static_cast<std::size_t>(node.multiface)]);
+            if (node.spring >= 0) return feature_active_in_overworld(springs_[static_cast<std::size_t>(node.spring)]);
+            if (node.blob >= 0) return feature_active_in_overworld(blobs_[static_cast<std::size_t>(node.blob)]);
+            if (node.spread >= 0) return feature_active_in_overworld(spreads_[static_cast<std::size_t>(node.spread)]);
+            if (node.room >= 0) return feature_active_in_overworld(rooms_[static_cast<std::size_t>(node.room)]);
+            if (node.magma >= 0) return feature_active_in_overworld(magmas_[static_cast<std::size_t>(node.magma)]);
+            if (node.vines >= 0) return feature_active_in_overworld(vines_[static_cast<std::size_t>(node.vines)]);
+            if (node.lake >= 0) return feature_active_in_overworld(lakes_[static_cast<std::size_t>(node.lake)]);
+            if (node.forest >= 0) return feature_active_in_overworld(forests_[static_cast<std::size_t>(node.forest)]);
+            if (node.ice >= 0) return feature_active_in_overworld(ices_[static_cast<std::size_t>(node.ice)]);
+            if (node.selector >= 0) return feature_active_in_overworld(selectors_[static_cast<std::size_t>(node.selector)]);
+            if (node.cluster >= 0) return feature_active_in_overworld(clusters_[static_cast<std::size_t>(node.cluster)]);
+            if (node.large >= 0) return feature_active_in_overworld(larges_[static_cast<std::size_t>(node.large)]);
+            if (node.spike >= 0) return feature_active_in_overworld(spikes_[static_cast<std::size_t>(node.spike)]);
+            if (node.iceberg >= 0) return feature_active_in_overworld(icebergs_[static_cast<std::size_t>(node.iceberg)]);
+            if (node.crevasse >= 0) return feature_active_in_overworld(crevasses_[static_cast<std::size_t>(node.crevasse)]);
+            if (node.freeze >= 0) return feature_active_in_overworld(freezes_[static_cast<std::size_t>(node.freeze)]);
+            if (node.delta >= 0) return feature_active_in_overworld(deltas_[static_cast<std::size_t>(node.delta)]);
+            if (node.fungus >= 0) return feature_active_in_overworld(funguses_[static_cast<std::size_t>(node.fungus)]);
+            if (node.geode >= 0) return feature_active_in_overworld(geodes_[static_cast<std::size_t>(node.geode)]);
+            if (node.mushroom_selector >= 0) return feature_active_in_overworld(mushroom_selectors_[static_cast<std::size_t>(node.mushroom_selector)]);
+            if (node.overlay >= 0) return feature_active_in_overworld(overlays_[static_cast<std::size_t>(node.overlay)]);
+            if (node.sequence >= 0) return feature_active_in_overworld(sequences_[static_cast<std::size_t>(node.sequence)]);
+            if (node.fossil >= 0) return feature_active_in_overworld(fossils_[static_cast<std::size_t>(node.fossil)]);
+            return true;
         }
 
         int find_ore(const std::string& name) const {
@@ -5858,6 +6044,11 @@ namespace terila::world::worldgen {
         // without fluids, 1 is motion blocking with fluids, 2 is the no-leaves variant.
         // Reads come from the origin chunk's snapshot, a scanned column of the neighbour
         // ring, or the generator's cheap density top far outside the ring.
+        static std::size_t height_slot(std::uint64_t key, std::size_t mask) {
+            const std::uint64_t mixed = (key ^ (key >> 32)) * 0x9E3779B97F4A7C15ull;
+            return static_cast<std::size_t>(mixed ^ (mixed >> 32)) & mask;
+        }
+
         int floor_height(Pass& pass, int x, int z, int kind) const {
             const DecorationView& view = *pass.view;
             const std::size_t kind_index = static_cast<std::size_t>(std::clamp(kind, 0, 2));
@@ -5874,7 +6065,7 @@ namespace terila::world::worldgen {
             std::vector<std::pair<std::uint64_t, int>>& cache =
                 pass.height_cache[kind_index];
             const std::size_t mask = cache.size() - 1;
-            const std::size_t slot = static_cast<std::size_t>(key) & mask;
+            const std::size_t slot = height_slot(key, mask);
             for (std::size_t probe = 0; probe <= mask; ++probe) {
                 const auto& entry = cache[(slot + probe) & mask];
                 if (entry.second == 0) {
@@ -5887,13 +6078,23 @@ namespace terila::world::worldgen {
             int height = view.min_y - 1;
             const int chunk_x = x >> 4;
             const int chunk_z = z >> 4;
-            if (view.terrain_at && std::abs(chunk_x - view.cx) <= 1 &&
+            const std::int32_t* ring_blocks = nullptr;
+            if (view.terrain_ring != nullptr && std::abs(chunk_x - view.cx) <= 1 &&
                 std::abs(chunk_z - view.cz) <= 1) {
+                ring_blocks = view.terrain_ring->blocks[
+                    chunk_z - view.cz + 1][chunk_x - view.cx + 1];
+            }
+            if ((ring_blocks != nullptr || view.terrain_at) &&
+                std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1) {
                 const bool fluids = kind_index != 0;
                 const std::unordered_set<std::int32_t>& tag =
                     kind_index == 2 && !no_leaves_tag_.empty() ? no_leaves_tag_ : floor_tag_;
                 for (int y = view.world_top - 1; y >= view.min_y; --y) {
-                    const std::int32_t state = view.terrain_at(x, y, z);
+                    const std::int32_t state = ring_blocks != nullptr
+                        ? ring_blocks[static_cast<std::size_t>(y - view.min_y) * 256 +
+                            static_cast<std::size_t>(z & 15) * 16 +
+                            static_cast<std::size_t>(x & 15)]
+                        : view.terrain_at(x, y, z);
                     if (state < 0) {
                         continue;
                     }
@@ -5947,10 +6148,30 @@ namespace terila::world::worldgen {
                 body(origin_x, origin_y, origin_z);
                 return;
             }
-            std::vector<Pending> stack;
-            std::vector<Pending> produced;
-            stack.reserve(128);
-            produced.reserve(128);
+            // The chain runs for every feature of every origin, so its two working lists
+            // live past the call. A nested place_from takes the next depth slot, which keeps
+            // the produced list being iterated by the outer call untouched.
+            struct Scratch {
+                std::vector<Pending> stack;
+                std::vector<Pending> produced;
+            };
+            static thread_local Scratch scratches[8];
+            static thread_local int scratch_depth = 0;
+            Scratch& scratch = scratches[scratch_depth];
+            ++scratch_depth;
+            struct DepthGuard {
+                ~DepthGuard() { --scratch_depth; }
+            } guard;
+            std::vector<Pending>& stack = scratch.stack;
+            std::vector<Pending>& produced = scratch.produced;
+            if (stack.capacity() < 128) {
+                stack.reserve(128);
+            }
+            if (produced.capacity() < 128) {
+                produced.reserve(128);
+            }
+            stack.clear();
+            produced.clear();
             stack.push_back({ origin_x, origin_y, origin_z, 0 });
             while (!stack.empty()) {
                 const Pending current_pos = stack.back();
@@ -9680,7 +9901,14 @@ namespace terila::world::worldgen {
             }
             int placed = 0;
 
-            std::vector<double> data(static_cast<std::size_t>(feature.size) * 4);
+            struct VeinScratch {
+                std::vector<double> data;
+                std::vector<int> column_min_y;
+                std::vector<int> column_max_y;
+            };
+            static thread_local VeinScratch scratch;
+            scratch.data.resize(static_cast<std::size_t>(feature.size) * 4);
+            std::vector<double>& data = scratch.data;
             double largest_radius = 0.0;
             for (int i = 0; i < feature.size; ++i) {
                 const float progress = static_cast<float>(i) / static_cast<float>(feature.size);
@@ -9739,10 +9967,12 @@ namespace terila::world::worldgen {
             const int highest_y = view.world_top - 1;
             const std::size_t grid_size = static_cast<std::size_t>(size_xz) *
                 static_cast<std::size_t>(size_xz);
-            std::vector<int> column_min_y(grid_size,
+            scratch.column_min_y.assign(grid_size,
                 std::numeric_limits<int>::max());
-            std::vector<int> column_max_y(grid_size,
+            scratch.column_max_y.assign(grid_size,
                 std::numeric_limits<int>::min());
+            std::vector<int>& column_min_y = scratch.column_min_y;
+            std::vector<int>& column_max_y = scratch.column_max_y;
             int touched_min_x = size_xz;
             int touched_max_x = -1;
             int touched_min_z = size_xz;
@@ -9863,6 +10093,14 @@ namespace terila::world::worldgen {
         void fill_heights(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
             const DecorationView& view = *pass.view;
             const bool own_chunk = (origin_x >> 4) == view.cx && (origin_z >> 4) == view.cz;
+            const std::int32_t* origin_blocks = nullptr;
+            if (view.terrain_ring != nullptr) {
+                const int dx = (origin_x >> 4) - view.cx;
+                const int dz = (origin_z >> 4) - view.cz;
+                if (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1) {
+                    origin_blocks = view.terrain_ring->blocks[dz + 1][dx + 1];
+                }
+            }
             for (int lz = 0; lz < 16; ++lz) {
                 for (int lx = 0; lx < 16; ++lx) {
                     const std::int32_t x = origin_x + lx;
@@ -9873,14 +10111,19 @@ namespace terila::world::worldgen {
                     int no_leaves = empty;
                     for (int y = view.world_top - 1; y >= view.min_y; --y) {
                         std::int32_t state = -1;
-                        if (view.terrain_at) {
-                            state = view.terrain_at(x, y, z);
+                        if (origin_blocks != nullptr) {
+                            state = origin_blocks[
+                                static_cast<std::size_t>(y - view.min_y) * 256 +
+                                static_cast<std::size_t>(lz) * 16 + static_cast<std::size_t>(lx)];
                         }
                         else if (own_chunk) {
                             state = (*view.blocks)[
                                 static_cast<std::size_t>(y - view.min_y) * 256 +
                                 static_cast<std::size_t>(z & 15) * 16 +
                                 static_cast<std::size_t>(x & 15)];
+                        }
+                        else if (view.terrain_at) {
+                            state = view.terrain_at(x, y, z);
                         }
                         if (state < 0) {
                             continue;
@@ -9907,6 +10150,31 @@ namespace terila::world::worldgen {
                     pass.heights[index] = floor;
                     pass.motion_heights[index] = motion;
                     pass.no_leaves_heights[index] = no_leaves;
+                    // The scans are the same ones floor_height would make for a neighbour
+                    // column, so hand them to its cache while they are fresh.
+                    const std::uint64_t key = (static_cast<std::uint64_t>(
+                        static_cast<std::uint32_t>(x)) << 32) |
+                        static_cast<std::uint32_t>(z);
+                    const int values[3] = { floor, motion, no_leaves };
+                    const std::size_t kinds = no_leaves_tag_.empty() ? 2u : 3u;
+                    for (std::size_t kind_index = 0; kind_index < kinds; ++kind_index) {
+                        std::vector<std::pair<std::uint64_t, int>>& cache =
+                            pass.height_cache[kind_index];
+                        const std::size_t mask = cache.size() - 1;
+                        std::size_t slot = height_slot(key, mask);
+                        for (std::size_t probe = 0; probe <= mask; ++probe) {
+                            auto& entry = cache[(slot + probe) & mask];
+                            if (entry.second == 0) {
+                                entry.first = key;
+                                entry.second = values[kind_index] + 2;
+                                break;
+                            }
+                            if (entry.first == key) {
+                                entry.second = values[kind_index] + 2;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -9941,16 +10209,26 @@ namespace terila::world::worldgen {
                     static_cast<std::size_t>(z & 15) * 16 + static_cast<std::size_t>(x & 15)];
             }
             if (std::abs(chunk_x - view.cx) <= 2 && std::abs(chunk_z - view.cz) <= 2) {
-                const auto placed = pass.region.find(region_key(x, y, z));
-                if (placed != pass.region.end()) {
-                    return placed->second;
+                std::int32_t placed = 0;
+                if (pass.region->get(region_key(x, y, z), placed)) {
+                    return placed;
                 }
             }
-            if (std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1 &&
-                view.terrain_at) {
-                const std::int32_t state = view.terrain_at(x, y, z);
-                if (state >= 0) {
-                    return state;
+            if (std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1) {
+                if (view.terrain_ring != nullptr) {
+                    const std::int32_t* chunk = view.terrain_ring->blocks[
+                        chunk_z - view.cz + 1][chunk_x - view.cx + 1];
+                    if (chunk != nullptr) {
+                        return chunk[static_cast<std::size_t>(y - view.min_y) * 256 +
+                            static_cast<std::size_t>(z & 15) * 16 +
+                            static_cast<std::size_t>(x & 15)];
+                    }
+                }
+                if (view.terrain_at) {
+                    const std::int32_t state = view.terrain_at(x, y, z);
+                    if (state >= 0) {
+                        return state;
+                    }
                 }
             }
             return far_state(pass, x, y, z);
@@ -9977,7 +10255,7 @@ namespace terila::world::worldgen {
                 (*pass.overlay)[pack(x, y, z)] = state;
                 return;
             }
-            pass.region[region_key(x, y, z)] = state;
+            pass.region->set(region_key(x, y, z), state);
         }
 
         static std::uint64_t region_key(int x, int y, int z) {
@@ -10058,6 +10336,7 @@ namespace terila::world::worldgen {
         std::int32_t bedrock_ = -1;
         std::unordered_set<std::int32_t> no_leaves_tag_;
         std::vector<std::vector<Entry>> steps_;
+        std::vector<std::uint8_t> overworld_mask_;
         bool loaded_ = false;
     };
 

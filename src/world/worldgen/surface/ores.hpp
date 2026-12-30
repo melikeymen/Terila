@@ -57,7 +57,9 @@ namespace terila::world::worldgen {
             const std::function<int(std::int32_t, int, std::int32_t)>& biome_at,
             const std::function<std::int32_t(std::int32_t, int, std::int32_t)>& terrain_at = {},
             const std::function<int(std::int32_t, std::int32_t)>& column_top = {},
-            bool include_freeze = true) const {
+            bool include_freeze = true,
+            const TerrainRing* terrain_ring = nullptr,
+            bool overworld_only = false) const {
             if (!decoration_.loaded()) {
                 return;
             }
@@ -73,6 +75,8 @@ namespace terila::world::worldgen {
             view.lava = lava_;
             view.biome_at = biome_at;
             view.terrain_at = terrain_at;
+            view.terrain_ring = terrain_ring;
+            view.overworld_only = overworld_only;
             view.solid = blocks_.stone;
             view.column_top = column_top;
 

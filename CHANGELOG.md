@@ -1429,6 +1429,18 @@ tests pass against both `input/26.3` and `input/26.4`.
   through a temporary file — so `plugin_host.cpp` is left with admitting, releasing and calling
   packages instead of holding their wording and their file format too
 
+### Performance
+
+- Overworld chunk generation is about a third faster on streamed chunks and about a fifth
+  faster on far chunks: `worldgen_bench`, seed 1337, 64 chunks in an 8 by 8 square drops
+  from 207.96 to 136.55 ms per chunk, and 32 far chunks drop from 273.96 to 215.98 ms per
+  chunk. The decoration pass now reads the nine terrain chunks around a chunk through direct
+  block pointers, reuses its scratch lists and region table between calls, caches the
+  block-resolution biome names, and skips features whose biome list has no overworld biome
+  before their placement modifiers run. Neighbour terrain built ahead of time is reused as
+  the chunk's own base when no structure beard changes the density field, and the terrain
+  cache keeps its slots in least-recently-used order. `worldgen_tests` passes all 109 cases.
+
 ## [v0.26.0] — 2026-11-30
 
 ### Added
