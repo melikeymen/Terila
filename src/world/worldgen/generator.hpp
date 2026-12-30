@@ -328,11 +328,39 @@ namespace terila::world::worldgen {
 
         const std::string* block_biome_name_at(std::int32_t x, int y,
             std::int32_t z) const {
+            // A feature anchor repeats in every chunk of the ring it reaches into, so the
+            // block-resolution answer is kept past the single call.
+            struct Slot {
+                std::uint64_t world = 0;
+                std::int32_t x = 0;
+                int y = 0;
+                std::int32_t z = 0;
+                bool valid = false;
+                const std::string* name = nullptr;
+            };
+            static thread_local std::array<Slot, 16384> slots{};
+            const std::uint64_t key = terrain::detail::hash64(
+                (static_cast<std::uint64_t>(world_id_) * 0x9E3779B97F4A7C15ull) ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 40) ^
+                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(z)) << 12) ^
+                static_cast<std::uint64_t>(static_cast<std::uint32_t>(y)));
+            Slot& slot = slots[static_cast<std::size_t>(key) & 16383u];
+            if (slot.valid && slot.world == world_id_ && slot.x == x && slot.y == y &&
+                slot.z == z) {
+                return slot.name;
+            }
             std::int32_t qx = 0;
             int qy = 0;
             std::int32_t qz = 0;
             BiomeParameters::zoom_block(zoom_seed_, x, y, z, qx, qy, qz);
-            return raw_biome_cached(qx, qy, qz);
+            const std::string* name = raw_biome_cached(qx, qy, qz);
+            slot.world = world_id_;
+            slot.x = x;
+            slot.y = y;
+            slot.z = z;
+            slot.valid = true;
+            slot.name = name;
+            return name;
         }
 
         const std::string* biome_cell_name_at(std::int32_t x, int y, std::int32_t z) const {
@@ -517,12 +545,13 @@ namespace terila::world::worldgen {
             }
             thread_context().beard = collected.beard.empty() ? nullptr : &collected.beard;
 
-            // The density field of this chunk on the grid the game interpolates over: four
-            // blocks horizontally, eight vertically.
-            thread_context().begin_chunk(interp_slots_);
-            GridCache::Slot& field = chunk_field(cx, cz);
-            const DensityGrid& grid = field.grid;
-            mark("grid");
+            // A neighbour chunk's terrain built ahead of time is reused as this chunk's own
+            // base when no structure beard changes the density field; the fill, the carvers and
+            // the aquifer have already painted exactly these blocks.
+            const std::vector<std::int32_t>* reused = nullptr;
+            if (collected.beard.empty()) {
+                reused = cached_terrain_blocks(cx, cz);
+            }
 
             std::array<ClimateSample, 16> climate_columns{};
             for (int qz = 0; qz < 4; ++qz) {
@@ -532,77 +561,97 @@ namespace terila::world::worldgen {
                 }
             }
 
-                        int height_sum = 0;
+            int height_sum = 0;
             int height_min = world_top_;
             int height_max = min_y_;
             for (int lz = 0; lz < 16; ++lz) {
                 for (int lx = 0; lx < 16; ++lx) {
-                    const std::int32_t wx = wx0 + lx;
-                    const std::int32_t wz = wz0 + lz;
-                    const Column col = cached_column(wx, wz, cache);
+                    const Column col = cached_column(wx0 + lx, wz0 + lz, cache);
                     height_sum += col.height;
                     height_min = std::min(height_min, col.height);
                     height_max = std::max(height_max, col.height);
-                    const DensityGrid::Column density_column = grid.column(wx, wz);
-                    fill_column(builder, lx, lz, wx, wz, col, min_y_, world_top_,
-                        sea_level_, fluid_, blocks_, density_column,
-                        [&](std::int32_t x, int y, std::int32_t z, double value) {
-                            return field.aquifer.substance(x, y, z, value);
-                        },
-                        [&](std::int32_t x, int y, std::int32_t z, const Column& column,
-                            int stone_above, int stone_below, int water_height) {
-                            return painted_at(x, y, z, column, stone_above, stone_below,
-                                water_height, false);
-                        },
-                        [this](std::int32_t, int, std::int32_t, const Column&) {
-                            // Sea-floor vegetation is a decoration feature, not terrain.
-                            return blocks_.air;
-                        },
-                        [&](const Column& column, int y) { return frozen_at(column, y); });
                 }
             }
 
-            mark("fill");
-
-            // Caves and canyons: grown from the eight chunk ring around this one, kept in a
-            // mask, and then opened into whatever the aquifer says stands in the hole. Rock
-            // that the barrier noise pushed back stays rock.
-            if (!settings_.carvers().empty()) {
-                MaskSlots& masks = thread_masks();
-                MaskSlots::Slot& slot = masks.slots[masks.next];
-                masks.next = (masks.next + 1) % MaskSlots::kSlots;
-                slot.world = world_id_;
-                slot.cx = cx;
-                slot.cz = cz;
-                slot.valid = true;
-                slot.mask.begin(min_y_ + 1, world_top_ - 1 - 7);
-                carve_into(slot.mask, cx, cz);
-                if (timed) {
-                    LOG_INFO(Chunk, "worldgen caves: {} blocks", slot.mask.carved_cells());
+            if (reused != nullptr) {
+                blocks = *reused;
+                mark("grid");
+                mark("fill");
+                mark("carve");
+            }
+            else {
+                // The density field of this chunk on the grid the game interpolates over: four
+                // blocks horizontally, eight vertically.
+                thread_context().begin_chunk(interp_slots_);
+                GridCache::Slot& field = chunk_field(cx, cz);
+                const DensityGrid& grid = field.grid;
+                mark("grid");
+                for (int lz = 0; lz < 16; ++lz) {
+                    for (int lx = 0; lx < 16; ++lx) {
+                        const std::int32_t wx = wx0 + lx;
+                        const std::int32_t wz = wz0 + lz;
+                        const Column col = cached_column(wx, wz, cache);
+                        const DensityGrid::Column density_column = grid.column(wx, wz);
+                        fill_column(builder, lx, lz, wx, wz, col, min_y_, world_top_,
+                            sea_level_, fluid_, blocks_, density_column,
+                            [&](std::int32_t x, int y, std::int32_t z, double value) {
+                                return field.aquifer.substance(x, y, z, value);
+                            },
+                            [&](std::int32_t x, int y, std::int32_t z, const Column& column,
+                                int stone_above, int stone_below, int water_height) {
+                                return painted_at(x, y, z, column, stone_above, stone_below,
+                                    water_height, false);
+                            },
+                            [this](std::int32_t, int, std::int32_t, const Column&) {
+                                // Sea-floor vegetation is a decoration feature, not terrain.
+                                return blocks_.air;
+                            },
+                            [&](const Column& column, int y) { return frozen_at(column, y); });
+                    }
                 }
-                if (!slot.mask.empty()) {
-                    for (int lz = 0; lz < 16; ++lz) {
-                        for (int lx = 0; lx < 16; ++lx) {
-                            const std::int32_t wx = wx0 + lx;
-                            const std::int32_t wz = wz0 + lz;
-                            for (int y = slot.mask.min_y(); y <= slot.mask.max_y(); ++y) {
-                                if (!slot.mask.contains(lx, y, lz)) {
-                                    continue;
+
+                mark("fill");
+
+                // Caves and canyons: grown from the eight chunk ring around this one, kept in a
+                // mask, and then opened into whatever the aquifer says stands in the hole. Rock
+                // that the barrier noise pushed back stays rock.
+                if (!settings_.carvers().empty()) {
+                    MaskSlots& masks = thread_masks();
+                    MaskSlots::Slot& slot = masks.slots[masks.next];
+                    masks.next = (masks.next + 1) % MaskSlots::kSlots;
+                    slot.world = world_id_;
+                    slot.cx = cx;
+                    slot.cz = cz;
+                    slot.valid = true;
+                    slot.mask.begin(min_y_ + 1, world_top_ - 1 - 7);
+                    carve_into(slot.mask, cx, cz);
+                    if (timed) {
+                        LOG_INFO(Chunk, "worldgen caves: {} blocks", slot.mask.carved_cells());
+                    }
+                    if (!slot.mask.empty()) {
+                        for (int lz = 0; lz < 16; ++lz) {
+                            for (int lx = 0; lx < 16; ++lx) {
+                                const std::int32_t wx = wx0 + lx;
+                                const std::int32_t wz = wz0 + lz;
+                                for (int y = slot.mask.min_y(); y <= slot.mask.max_y(); ++y) {
+                                    if (!slot.mask.contains(lx, y, lz)) {
+                                        continue;
+                                    }
+                                    const Substance kind = field.aquifer.substance(wx, y, wz, 0.0);
+                                    if (kind == Substance::Solid) {
+                                        continue;
+                                    }
+                                    blocks[static_cast<std::size_t>(y - min_y_) * 256 +
+                                        static_cast<std::size_t>(lz) * 16 +
+                                        static_cast<std::size_t>(lx)] =
+                                        kind == Substance::Water ? fluid_
+                                            : (kind == Substance::Lava ? blocks_.lava : blocks_.air);
                                 }
-                                const Substance kind = field.aquifer.substance(wx, y, wz, 0.0);
-                                if (kind == Substance::Solid) {
-                                    continue;
-                                }
-                                blocks[static_cast<std::size_t>(y - min_y_) * 256 +
-                                    static_cast<std::size_t>(lz) * 16 +
-                                    static_cast<std::size_t>(lx)] =
-                                    kind == Substance::Water ? fluid_
-                                        : (kind == Substance::Lava ? blocks_.lava : blocks_.air);
                             }
                         }
                     }
+                    mark("carve");
                 }
-                mark("carve");
             }
             store_terrain_blocks(cx, cz, blocks);
 
@@ -626,6 +675,14 @@ namespace terila::world::worldgen {
             // decoration steps: a vein sees the caves around it, and a block read of this chunk
             // later answers the vein through the same overlay.
             if (kind_ == DimensionKind::Overworld) {
+                // Resolve the nine terrain chunks once so every block read in the feature
+                // pass indexes its chunk directly instead of searching the thread cache.
+                TerrainRing ring;
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        ring.blocks[dz + 1][dx + 1] = terrain_blocks(cx + dx, cz + dz)->data();
+                    }
+                }
                 // The biome a feature anchor tests is the block-resolution zoomed biome the
                 // game stores in its 26.x chunk container, not the raw quart-cell biome.
                 ores_.decorate(cx, cz, blocks, sea_level_,
@@ -633,22 +690,19 @@ namespace terila::world::worldgen {
                         const std::string* name = block_biome_name_at(x, y, z);
                         return name == nullptr ? -1 : ores_.biome_id(*name);
                     },
-                    [this, cx, cz](std::int32_t x, int y, std::int32_t z) -> std::int32_t {
+                    [this](std::int32_t x, int y, std::int32_t z) -> std::int32_t {
                         if (y < min_y_ || y >= world_top_) {
                             return -1;
                         }
                         const std::int32_t chunk_x = x >> 4;
                         const std::int32_t chunk_z = z >> 4;
-                        if (std::abs(chunk_x - cx) > 1 || std::abs(chunk_z - cz) > 1) {
-                            return -1;
-                        }
                         const std::vector<std::int32_t>* terrain = terrain_blocks(chunk_x, chunk_z);
                         return (*terrain)[static_cast<std::size_t>(y - min_y_) * 256 +
                             static_cast<std::size_t>(z & 15) * 16 +
                             static_cast<std::size_t>(x & 15)];
                     },
                     [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); },
-                    false);
+                    false, &ring, true);
             }
 
             // Trees and cacti first, so a canopy that leans into a neighbouring column keeps
@@ -1271,16 +1325,57 @@ namespace terila::world::worldgen {
                 int cx = 0;
                 int cz = 0;
                 bool valid = false;
+                std::uint64_t used = 0;
                 std::vector<std::int32_t> blocks;
             };
 
             Slot slots[kSlots]{};
-            int next = 0;
+            std::uint64_t tick = 0;
+
+            Slot& claim(int cx, int cz) {
+                Slot* free_slot = nullptr;
+                Slot* oldest = nullptr;
+                for (auto& candidate : slots) {
+                    if (!candidate.valid) {
+                        free_slot = &candidate;
+                        break;
+                    }
+                    if (oldest == nullptr || candidate.used < oldest->used) {
+                        oldest = &candidate;
+                    }
+                }
+                Slot& slot = free_slot != nullptr ? *free_slot : *oldest;
+                slot.world = 0;
+                slot.cx = cx;
+                slot.cz = cz;
+                slot.valid = true;
+                slot.used = ++tick;
+                return slot;
+            }
         };
 
         static TerrainCache& thread_terrains() {
             static thread_local TerrainCache cache;
             return cache;
+        }
+
+        // While a neighbour chunk's terrain is built ahead of its own turn, its local density
+        // grid answers the column heights so the blocks match what the chunk's own generate
+        // would paint.
+        static const DensityGrid*& local_grid_override() {
+            static thread_local const DensityGrid* grid = nullptr;
+            return grid;
+        }
+
+        const std::vector<std::int32_t>* cached_terrain_blocks(int cx, int cz) const {
+            const TerrainCache& cache = thread_terrains();
+            for (const auto& candidate : cache.slots) {
+                if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
+                    candidate.cz == cz) {
+                    return &candidate.blocks;
+                }
+            }
+            return nullptr;
         }
 
         void store_terrain_blocks(int cx, int cz,
@@ -1295,31 +1390,26 @@ namespace terila::world::worldgen {
                 }
             }
             if (slot == nullptr) {
-                slot = &cache.slots[cache.next];
-                cache.next = (cache.next + 1) % TerrainCache::kSlots;
+                slot = &cache.claim(cx, cz);
+                slot->world = world_id_;
             }
-            slot->world = world_id_;
-            slot->cx = cx;
-            slot->cz = cz;
-            slot->valid = true;
+            slot->used = ++cache.tick;
             slot->blocks = blocks;
         }
 
         const std::vector<std::int32_t>* terrain_blocks(int cx, int cz) const {
             TerrainCache& cache = thread_terrains();
-            for (const auto& candidate : cache.slots) {
+            for (auto& candidate : cache.slots) {
                 if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
                     candidate.cz == cz) {
+                    candidate.used = ++cache.tick;
                     return &candidate.blocks;
                 }
             }
-            TerrainCache::Slot& slot = cache.slots[cache.next];
-            cache.next = (cache.next + 1) % TerrainCache::kSlots;
+            TerrainCache::Slot& slot = cache.claim(cx, cz);
             build_terrain_blocks(cx, cz, slot.blocks);
             slot.world = world_id_;
-            slot.cx = cx;
-            slot.cz = cz;
-            slot.valid = true;
+            slot.used = ++cache.tick;
             return &slot.blocks;
         }
 
@@ -1331,6 +1421,22 @@ namespace terila::world::worldgen {
             side.begin(wx0, wz0, min_y_, section_count_);
             DensityGrid grid;
             build_grid(grid, wx0, wz0);
+            struct GridOverrideGuard {
+                const DensityGrid* previous = nullptr;
+                ~GridOverrideGuard() { local_grid_override() = previous; }
+            } override_guard{ local_grid_override() };
+            local_grid_override() = &grid;
+            ColumnCache& columns = thread_cache();
+            for (int dz = 0; dz < 16; ++dz) {
+                for (int dx = 0; dx < 16; ++dx) {
+                    columns.erase(cx * 16 + dx, cz * 16 + dz);
+                }
+            }
+            for (int dz = 0; dz <= 4; ++dz) {
+                for (int dx = 0; dx <= 4; ++dx) {
+                    columns.erase_cell(cx * 16 + dx * 4, cz * 16 + dz * 4);
+                }
+            }
             const FluidStatus bubble = kind_ == DimensionKind::Nether
                 ? FluidStatus{ kNetherLavaLevel, Substance::Lava }
                 : FluidStatus{ sea_level_, Substance::Water };
@@ -1341,7 +1447,6 @@ namespace terila::world::worldgen {
             aquifer.init(&settings_.density(), settings_.aquifers(), seed_, cache_slots_,
                 min_y_, world_top_ - 1, bubble, lava_level);
             aquifer.begin_chunk(wx0, wz0);
-            ColumnCache& columns = thread_cache();
             for (int lz = 0; lz < 16; ++lz) {
                 for (int lx = 0; lx < 16; ++lx) {
                     const std::int32_t wx = wx0 + lx;
@@ -1505,6 +1610,9 @@ namespace terila::world::worldgen {
             // which is a single graph evaluation per step instead of the eight corners a cell
             // would cost.
             const DensityGrid* field = cached_grid(x, z);
+            if (field == nullptr) {
+                field = local_grid_override();
+            }
             if (field == nullptr && inside_margin(x, z)) {
                 field = margin_grid();
             }
