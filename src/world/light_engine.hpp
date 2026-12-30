@@ -74,19 +74,42 @@ namespace terila::world {
             if (block.emission > 0) {
                 emits_ = true;
             }
+            clear_memo();
         }
 
         LightBlock of(std::int32_t state) const {
+            // Direct-mapped memo: the flood fill asks for the same hot states (air, stone,
+            // glass, water...) thousands of times per chunk, and an unordered_map probe per
+            // cell is the loop's biggest constant cost.
+            constexpr std::size_t kMemoBits = 12;
+            constexpr std::size_t kMemoSize = std::size_t{ 1 } << kMemoBits;
+            const std::size_t slot = static_cast<std::size_t>(
+                static_cast<std::uint32_t>(state) * 0x9E3779B1u >> (32 - kMemoBits));
+            if (memo_keys_[slot] == state && memo_valid_[slot]) {
+                return memo_values_[slot];
+            }
             const auto it = blocks_.find(state);
-            return it == blocks_.end() ? LightBlock{} : it->second;
+            const LightBlock block = it == blocks_.end() ? LightBlock{} : it->second;
+            memo_keys_[slot] = state;
+            memo_values_[slot] = block;
+            memo_valid_[slot] = true;
+            return block;
         }
 
         // Terrain without a single light source skips the block light pass entirely.
         bool has_emitters() const { return emits_; }
 
+        void clear_memo() const {
+            std::fill(memo_valid_.begin(), memo_valid_.end(), false);
+        }
+
     private:
         std::unordered_map<std::int32_t, LightBlock> blocks_;
         bool emits_ = false;
+        // Mutable so const of() can fill it; entries are derived data, never authoritative.
+        mutable std::array<std::int32_t, 4096> memo_keys_{};
+        mutable std::array<LightBlock, 4096> memo_values_{};
+        mutable std::array<bool, 4096> memo_valid_{};
     };
 
     // Light properties of every block state of this build, keyed by state id. The generator

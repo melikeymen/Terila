@@ -39,6 +39,7 @@
 #include "data/json_dom.hpp"
 #include <memory>
 #include <optional>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
@@ -239,6 +240,11 @@ int main() {
 
     terila::config::apply_memory_limits(resources);
     terila::world::ChunkJobs::set_thread_limit(resources.worker_threads());
+
+    // The structure catalogs parse their JSON and build their index tables lazily on first
+    // use; without this the first chunk a player streams pays that cost mid-join. The
+    // tables sit behind function-local statics, so racing the first real lookup is safe.
+    std::thread([] { terila::world::worldgen::prewarm_structures(); }).detach();
 
     if (srv.online_mode) {
         LOG_INFO(Main, "online mode: players are verified with the Mojang session server");

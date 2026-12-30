@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -173,6 +174,14 @@ namespace terila::world {
             }
             schedule(BlockPos{ pos.x, pos.y + 1, pos.z });
             schedule(BlockPos{ pos.x, pos.y - 1, pos.z });
+            // new_level(pos) reads the six face neighbours of pos, so a change at pos
+            // invalidates the memoized answers of pos and everything touching it.
+            level_stale_.insert(key_of(pos));
+            for (int dir = 0; dir < 4; ++dir) {
+                level_stale_.insert(key_of(neighbour(pos, dir)));
+            }
+            level_stale_.insert(key_of(BlockPos{ pos.x, pos.y + 1, pos.z }));
+            level_stale_.insert(key_of(BlockPos{ pos.x, pos.y - 1, pos.z }));
         }
 
         // A bucket emptied into this cell. Reports false when the cell cannot take fluid,
@@ -214,6 +223,11 @@ namespace terila::world {
             queue_.clear();
             queued_.clear();
             touched_.clear();
+            // The level memo only lives for one tick: cascades re-ask the same cells many
+            // times, and block_changed marks the dependents of every write stale.
+            level_memo_[0].clear();
+            level_memo_[1].clear();
+            level_stale_.clear();
 
             for (auto& job : batch_) {
                 // Scheduled for the fluid's tick delay: the cell is re-read on that tick.
@@ -384,6 +398,20 @@ namespace terila::world {
 
         // FlowingFluid.getNewLiquid: the level a cell takes from its neighbours.
         int new_level(const BlockPos& pos, Kind kind) const {
+            const std::uint64_t key = key_of(pos);
+            auto& memo = level_memo_[static_cast<std::size_t>(kind)];
+            if (level_stale_.count(key) == 0) {
+                const auto it = memo.find(key);
+                if (it != memo.end()) {
+                    return it->second;
+                }
+            }
+            const int level = new_level_uncached(pos, kind);
+            memo[key] = level;
+            return level;
+        }
+
+        int new_level_uncached(const BlockPos& pos, Kind kind) const {
             int highest = 0;
             int sources = 0;
             for (int dir = 0; dir < 4; ++dir) {
@@ -602,6 +630,10 @@ namespace terila::world {
         std::unordered_set<std::uint64_t> queued_;
         // Cells written during the current tick, skipped so a single tick never cascades.
         std::unordered_set<std::uint64_t> touched_;
+        // Per-tick memo for new_level, one map per fluid kind. level_stale_ holds the cells
+        // whose six neighbours saw a write this tick; entries for them are recomputed.
+        mutable std::array<std::unordered_map<std::uint64_t, int>, kKinds> level_memo_;
+        mutable std::unordered_set<std::uint64_t> level_stale_;
         std::vector<Job> batch_;
         // state id -> kind * kLevels + level; -1 for every state that is not a fluid.
         std::vector<std::int16_t> state_lookup_;
