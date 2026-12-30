@@ -1,0 +1,44 @@
+# CodeRabbit configuration — https://docs.coderabbit.ai/reference/configuration
+language: en-US
+
+early_access: false
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  high_level_summary_placeholder: "@coderabbitai summary"
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!build/**"
+    - "!input/**"
+    - "!**/*.lock"
+    - "!vcpkg.json"
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        C++23 Minecraft server. Check for: correctness bugs, race conditions in the
+        tick/network paths, protocol/state-machine violations (login phases, packet
+        ordering), missing bounds/budget checks on untrusted network input, and
+        consistency with surrounding conventions (terila:: namespaces, LOG_* macros,
+        TERILA_MC_AT_LEAST version gates).
+    - path: "tests/**"
+      instructions: |
+        GoogleTest suite. Check that tests actually assert behavior (not tautologies),
+        cover edge cases, and match the API they test.
+    - path: ".github/**"
+      instructions: |
+        CI workflows. Check for missing timeouts, unpinned actions, and secret handling.
+  tools:
+    shellcheck:
+      enabled: true
+    markdownlint:
+      enabled: true
+chat:
+  auto_reply: true
