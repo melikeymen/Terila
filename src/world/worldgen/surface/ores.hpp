@@ -31,6 +31,8 @@ namespace terila::world::worldgen {
             const terrain::IdResolver& block,
             const std::function<std::int32_t(std::string_view)>& state = {}) {
             seed_ = seed;
+            static std::atomic<std::uint64_t> salt_counter{ 0 };
+            salt_ = ++salt_counter;
             min_y_ = min_y;
             max_y_ = max_y;
             blocks_ = blocks;
@@ -76,6 +78,7 @@ namespace terila::world::worldgen {
             view.biome_at = biome_at;
             view.terrain_at = terrain_at;
             view.terrain_ring = terrain_ring;
+            view.ring_salt = salt_;
             view.overworld_only = overworld_only;
             view.solid = blocks_.stone;
             view.column_top = column_top;
@@ -350,6 +353,7 @@ namespace terila::world::worldgen {
 
         OreDecoration decoration_;
         std::shared_ptr<Store> store_ = std::make_shared<Store>();
+        std::uint64_t salt_ = 0;
         std::int32_t air_ = 0;
         std::int32_t water_ = 0;
         std::int32_t lava_ = 0;
