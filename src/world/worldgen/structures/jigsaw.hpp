@@ -1188,4 +1188,25 @@ namespace terila::world::worldgen {
         return std::move(result.pieces);
     }
 
+    // Touches every lazily-built structure table so the first generated column does not
+    // pay the JSON parses and index builds on a chunk worker in the middle of a join.
+    // Safe to run on any thread: the tables sit behind function-local statics.
+    inline void prewarm_structures() {
+        (void)structures_doc();
+        (void)structure_sets_doc();
+        (void)biome_tags();
+        (void)block_tags();
+        (void)structure_biomes();
+        (void)structure_spreads();
+        (void)structure_set_of();
+        (void)jigsaw_specs();
+        (void)template_structure_specs();
+        // The pool file parses once behind a call_once inside load_pool_into; any id
+        // forces the parse. Same for the processor-list file's static initializer.
+        TemplatePool pool;
+        (void)load_pool_into("minecraft:empty", pool);
+        const StateTextResolver resolve = [](std::string_view) { return -1; };
+        (void)load_processor_list("minecraft:noop", resolve);
+    }
+
 } // namespace terila::world::worldgen

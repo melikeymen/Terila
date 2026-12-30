@@ -126,18 +126,34 @@ namespace terila::log {
         }
 
         // The two sinks of one line. Called from the writer thread and, for a line that may
-        // not be deferred, from the caller.
-        void write_now(const Entry& entry) {
+        // not be deferred, from the caller. flush=false lets the writer batch a whole queue
+        // pass into one flush per sink instead of one per line.
+        void write_now(const Entry& entry, bool flush = true) {
             {
                 std::lock_guard<std::mutex> lock(g_console_mutex);
                 std::fwrite(entry.console_line.data(), 1, entry.console_line.size(), stdout);
-                // Flush every line so nothing is lost when the process is killed.
-                std::fflush(stdout);
+                if (flush) {
+                    // Flush every line so nothing is lost when the process is killed.
+                    std::fflush(stdout);
+                }
             }
 
             std::lock_guard<std::mutex> lock(g_file_mutex);
             if (g_file.is_open()) {
                 g_file.write(entry.line.data(), static_cast<std::streamsize>(entry.line.size()));
+                if (flush) {
+                    g_file.flush();
+                }
+            }
+        }
+
+        void flush_sinks() {
+            {
+                std::lock_guard<std::mutex> lock(g_console_mutex);
+                std::fflush(stdout);
+            }
+            std::lock_guard<std::mutex> lock(g_file_mutex);
+            if (g_file.is_open()) {
                 g_file.flush();
             }
         }
@@ -190,8 +206,11 @@ namespace terila::log {
                 lock.unlock();
 
                 for (const auto& entry : batch) {
-                    write_now(entry);
+                    write_now(entry, false);
                 }
+                // One flush per batch keeps the crash-safety guarantee without paying a
+                // syscall per line.
+                flush_sinks();
 
                 lock.lock();
             }

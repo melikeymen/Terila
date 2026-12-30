@@ -108,17 +108,20 @@ namespace terila::network {
         // One packet at a time, erased before the next is read: the login handler still
         // parses the buffer from its start instead of from a framed payload, so a window
         // offset cannot be handed to it.
+        // One scratch result for the whole drain: its payload vector keeps its capacity
+        // between packets, so the steady state does not allocate per packet.
+        terila::protocol::PacketResult packet_scratch_{};
         while (!closed_ && !closing_) {
-            auto packet = terila::protocol::read_packet(read_accum_.data(), read_accum_.size());
-            if (!packet.has_value()) {
+            if (!terila::protocol::read_packet_into(
+                    read_accum_.data(), read_accum_.size(), packet_scratch_)) {
                 return;
             }
 
             // The login handler reads the buffer itself while it runs, so the packet is
             // dropped only after it has been handled.
-            handle_packet(packet->id, packet->payload);
+            handle_packet(packet_scratch_.id, packet_scratch_.payload);
             read_accum_.erase(read_accum_.begin(),
-                read_accum_.begin() + static_cast<std::ptrdiff_t>(packet->consumed));
+                read_accum_.begin() + static_cast<std::ptrdiff_t>(packet_scratch_.consumed));
         }
     }
 

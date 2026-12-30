@@ -353,6 +353,7 @@ namespace terila::entity {
             Difficulty difficulty = Difficulty::Normal, bool night = true,
             std::int64_t game_time = -1) {
             hits_.clear();
+            rebuild_player_grid(players);
 
             for (auto& mob : mobs_) {
                 if (mob.dead) {
@@ -455,13 +456,21 @@ namespace terila::entity {
             }
 
             double nearest = -1.0;
-            for (const auto& player : players) {
-                const double dx = mob.x - player.x;
-                const double dz = mob.z - player.z;
-                const double squared = dx * dx + dz * dz;
-                if (nearest < 0.0 || squared < nearest) {
-                    nearest = squared;
-                }
+            bool any_candidate = false;
+            for_each_player_near(mob.x, mob.z, kDiscardScanRange, players,
+                [&](const PlayerPos& player) {
+                    any_candidate = true;
+                    const double dx = mob.x - player.x;
+                    const double dz = mob.z - player.z;
+                    const double squared = dx * dx + dz * dz;
+                    if (nearest < 0.0 || squared < nearest) {
+                        nearest = squared;
+                    }
+                });
+            if (!any_candidate) {
+                // The grid only holds players inside the scan cells; with players online but
+                // none nearby every mob is past the despawn distance.
+                return !players.empty() ? true : false;
             }
             if (nearest < 0.0) {
                 return false;
@@ -863,31 +872,44 @@ namespace terila::entity {
                 return;
             }
             const double limit = static_cast<double>(mob.follow_range) * 1.5;
-            for (const auto& player : players) {
-                if (player.id != mob.target_id || player.creative) {
-                    continue;
-                }
-                if (distance_squared(mob.x, mob.z, player.x, player.z) <= limit * limit) {
-                    return;
-                }
+            bool found = false;
+            for_each_player_near(mob.x, mob.z, limit, players,
+                [&](const PlayerPos& player) {
+                    if (found || player.id != mob.target_id || player.creative) {
+                        return;
+                    }
+                    if (distance_squared(mob.x, mob.z, player.x, player.z) <= limit * limit) {
+                        found = true;
+                    }
+                });
+            if (!found) {
+                mob.target_id = 0;
             }
-            mob.target_id = 0;
         }
 
         void acquire_target(Mob& mob, const std::vector<PlayerPos>& players) {
             if (mob.target_id != 0) {
                 return;
             }
-            for (const auto& player : players) {
-                if (player.creative) {
-                    continue;
-                }
-                if (distance_squared(mob.x, mob.z, player.x, player.z) <=
-                    static_cast<double>(mob.follow_range) * mob.follow_range) {
-                    mob.target_id = player.id;
-                    return;
-                }
-            }
+            // The grid does not preserve the vector's order, so collect the candidates and
+            // keep the lowest index — the same player the linear scan would have picked.
+            std::int32_t best_id = 0;
+            std::size_t best_index = players.size();
+            for_each_player_near(mob.x, mob.z,
+                static_cast<double>(mob.follow_range), players,
+                [&](const PlayerPos& player) {
+                    if (player.creative ||
+                        distance_squared(mob.x, mob.z, player.x, player.z) >
+                            static_cast<double>(mob.follow_range) * mob.follow_range) {
+                        return;
+                    }
+                    const std::size_t index = static_cast<std::size_t>(&player - players.data());
+                    if (index < best_index) {
+                        best_index = index;
+                        best_id = player.id;
+                    }
+                });
+            mob.target_id = best_id;
         }
 
         // Undead in daylight look for a roof instead of standing in the open; with no shade
@@ -1272,17 +1294,79 @@ namespace terila::entity {
 
         // ---------------------------------------------------------------- targeting
 
+        // ---------------------------------------------------------------- player grid
+        // Goal scans ask "which players are near this mob" several times per mob per tick;
+        // a uniform grid turns each O(players) scan into O(1) cell lookups. The grid is
+        // rebuilt once per tick and only read while that tick's walk runs.
+
+        static constexpr double kPlayerGridCell = 128.0;
+        // should_discard compares against a fixed 128 block distance, so its scan range is
+        // the cell size: every player inside 128 blocks is guaranteed to sit in one of the
+        // nine cells around the mob's own.
+        static constexpr double kDiscardScanRange = 128.0;
+
+        static std::uint64_t player_cell_key(double x, double z) {
+            const std::int64_t cx = static_cast<std::int64_t>(std::floor(x / kPlayerGridCell));
+            const std::int64_t cz = static_cast<std::int64_t>(std::floor(z / kPlayerGridCell));
+            return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 32) |
+                static_cast<std::uint32_t>(cz);
+        }
+
+        void rebuild_player_grid(const std::vector<PlayerPos>& players) {
+            player_grid_.clear();
+            if (players.empty()) {
+                return;
+            }
+            player_grid_.reserve(players.size() * 2);
+            for (std::uint32_t index = 0; index < players.size(); ++index) {
+                player_grid_[player_cell_key(players[index].x, players[index].z)]
+                    .push_back(index);
+            }
+        }
+
+        // Calls fn for every player that can be within range of (x, z). Ranges up to the
+        // cell size only need the mob's own cell plus its eight neighbours; anything wider
+        // falls back to the full list so no distant player is ever skipped.
+        template <typename F>
+        void for_each_player_near(double x, double z, double range,
+            const std::vector<PlayerPos>& players, F&& fn) const {
+            if (range > kPlayerGridCell || player_grid_.empty()) {
+                for (const auto& player : players) {
+                    fn(player);
+                }
+                return;
+            }
+            const std::int64_t cx =
+                static_cast<std::int64_t>(std::floor(x / kPlayerGridCell));
+            const std::int64_t cz =
+                static_cast<std::int64_t>(std::floor(z / kPlayerGridCell));
+            for (std::int64_t dz = -1; dz <= 1; ++dz) {
+                for (std::int64_t dx = -1; dx <= 1; ++dx) {
+                    const auto it = player_grid_.find(
+                        (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx + dx)) << 32) |
+                        static_cast<std::uint32_t>(cz + dz));
+                    if (it == player_grid_.end()) {
+                        continue;
+                    }
+                    for (const std::uint32_t index : it->second) {
+                        fn(players[index]);
+                    }
+                }
+            }
+        }
+
         const PlayerPos* nearest_player_within(const Mob& mob,
             const std::vector<PlayerPos>& players, double range) const {
             const PlayerPos* best = nullptr;
             double best_sq = range * range;
-            for (const auto& player : players) {
-                const double dist_sq = distance_squared(mob.x, mob.z, player.x, player.z);
-                if (dist_sq <= best_sq) {
-                    best_sq = dist_sq;
-                    best = &player;
-                }
-            }
+            for_each_player_near(mob.x, mob.z, range, players,
+                [&](const PlayerPos& player) {
+                    const double dist_sq = distance_squared(mob.x, mob.z, player.x, player.z);
+                    if (dist_sq <= best_sq) {
+                        best_sq = dist_sq;
+                        best = &player;
+                    }
+                });
             return best;
         }
 
@@ -1293,20 +1377,22 @@ namespace terila::entity {
             }
             const PlayerPos* best = nullptr;
             double best_sq = static_cast<double>(mob.follow_range) * mob.follow_range;
-            for (const auto& player : players) {
-                // Creative and spectator players are not a target.
-                if (player.creative) {
-                    continue;
-                }
-                if (mob.target_id != 0 && player.id != mob.target_id) {
-                    continue;
-                }
-                const double dist_sq = distance_squared(mob.x, mob.z, player.x, player.z);
-                if (dist_sq <= best_sq) {
-                    best_sq = dist_sq;
-                    best = &player;
-                }
-            }
+            for_each_player_near(mob.x, mob.z,
+                static_cast<double>(mob.follow_range), players,
+                [&](const PlayerPos& player) {
+                    // Creative and spectator players are not a target.
+                    if (player.creative) {
+                        return;
+                    }
+                    if (mob.target_id != 0 && player.id != mob.target_id) {
+                        return;
+                    }
+                    const double dist_sq = distance_squared(mob.x, mob.z, player.x, player.z);
+                    if (dist_sq <= best_sq) {
+                        best_sq = dist_sq;
+                        best = &player;
+                    }
+                });
             return best;
         }
 
@@ -1315,16 +1401,17 @@ namespace terila::entity {
             const std::vector<PlayerPos>& players) const {
             const PlayerPos* best = nullptr;
             double best_sq = kTemptRange * kTemptRange;
-            for (const auto& player : players) {
-                if (player.held_item.empty() || !mob.eats(player.held_item)) {
-                    continue;
-                }
-                const double dist_sq = distance_squared(mob.x, mob.z, player.x, player.z);
-                if (dist_sq <= best_sq) {
-                    best_sq = dist_sq;
-                    best = &player;
-                }
-            }
+            for_each_player_near(mob.x, mob.z, kTemptRange, players,
+                [&](const PlayerPos& player) {
+                    if (player.held_item.empty() || !mob.eats(player.held_item)) {
+                        return;
+                    }
+                    const double dist_sq = distance_squared(mob.x, mob.z, player.x, player.z);
+                    if (dist_sq <= best_sq) {
+                        best_sq = dist_sq;
+                        best = &player;
+                    }
+                });
             return best;
         }
 
@@ -1412,6 +1499,7 @@ namespace terila::entity {
 
         std::vector<Mob> mobs_;
         std::vector<PendingBirth> pending_births_;
+        std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> player_grid_;
         std::unordered_map<std::int32_t, std::size_t> id_index_;
         std::vector<MobHit> hits_;
         GroundResolver ground_resolver_;

@@ -348,18 +348,44 @@ namespace terila::entity {
         // a crowd has no room left around them, no matter what the global count says.
         void count_local(const MobManager& mobs, const std::vector<PlayerPos>& players) {
             local_counts_.assign(players.size(), std::array<std::size_t, 8>{});
-            for (std::size_t index = 0; index < players.size(); ++index) {
+            if (players.empty() || mobs.mobs().empty()) {
+                return;
+            }
+            // Bucket players into kPlayerSpawnRange cells so each mob only tests the players
+            // that can possibly be in range instead of every player on the server.
+            constexpr double kCell = kPlayerSpawnRange;
+            std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> grid;
+            for (std::uint32_t index = 0; index < players.size(); ++index) {
                 const auto& player = players[index];
-                for (const auto& mob : mobs.mobs()) {
-                    if (mob.dead || mob.persistent) {
-                        continue;
+                const std::int64_t cx = static_cast<std::int64_t>(std::floor(player.x / kCell));
+                const std::int64_t cz = static_cast<std::int64_t>(std::floor(player.z / kCell));
+                grid[(static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 32) |
+                     static_cast<std::uint32_t>(cz)].push_back(index);
+            }
+            const double range_sq = kPlayerSpawnRange * kPlayerSpawnRange;
+            for (const auto& mob : mobs.mobs()) {
+                if (mob.dead || mob.persistent) {
+                    continue;
+                }
+                const std::int64_t cx = static_cast<std::int64_t>(std::floor(mob.x / kCell));
+                const std::int64_t cz = static_cast<std::int64_t>(std::floor(mob.z / kCell));
+                for (std::int64_t dz = -1; dz <= 1; ++dz) {
+                    for (std::int64_t dx = -1; dx <= 1; ++dx) {
+                        const auto it = grid.find(
+                            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx + dx)) << 32) |
+                            static_cast<std::uint32_t>(cz + dz));
+                        if (it == grid.end()) {
+                            continue;
+                        }
+                        for (const std::uint32_t index : it->second) {
+                            const auto& player = players[index];
+                            const double ddx = mob.x - player.x;
+                            const double ddz = mob.z - player.z;
+                            if (ddx * ddx + ddz * ddz <= range_sq) {
+                                ++local_counts_[index][static_cast<std::size_t>(mob.category())];
+                            }
+                        }
                     }
-                    const double dx = mob.x - player.x;
-                    const double dz = mob.z - player.z;
-                    if (dx * dx + dz * dz > kPlayerSpawnRange * kPlayerSpawnRange) {
-                        continue;
-                    }
-                    ++local_counts_[index][static_cast<std::size_t>(mob.category())];
                 }
             }
         }

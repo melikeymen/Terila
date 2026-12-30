@@ -25,6 +25,205 @@
 
 namespace terila::world {
 
+    // Open-addressing map for the engine's cell-keyed tables. The hot paths probe these
+    // tables for every neighbour of every scheduled cell, and an unordered_map node hop
+    // per probe is the loop's biggest constant cost; a flat power-of-two table with linear
+    // probing keeps the same API at a fraction of it. Iteration is not provided: the engine
+    // only ever looks cells up, never walks a table.
+    template <typename V>
+    class CellMap {
+    public:
+        struct Slot {
+            std::pair<std::uint64_t, V> entry{};
+            std::uint8_t state = 0; // 0 empty, 1 full, 2 tombstone
+        };
+
+        class iterator {
+        public:
+            iterator() = default;
+            iterator(const CellMap* map, std::size_t index) : map_(map), index_(index) {}
+            bool operator!=(const iterator& other) const {
+                return index_ != other.index_ || map_ != other.map_;
+            }
+            bool operator==(const iterator& other) const { return !(*this != other); }
+            std::pair<std::uint64_t, V>& operator*() const {
+                return map_->slots_[index_].entry;
+            }
+            std::pair<std::uint64_t, V>* operator->() const {
+                return &map_->slots_[index_].entry;
+            }
+            iterator& operator++() {
+                do {
+                    ++index_;
+                } while (index_ < map_->slots_.size() && map_->slots_[index_].state != 1);
+                return *this;
+            }
+            std::size_t index() const { return index_; }
+            const CellMap* map() const { return map_; }
+            std::size_t& index_ref() { return index_; }
+        private:
+            const CellMap* map_ = nullptr;
+            std::size_t index_ = 0;
+        };
+
+        iterator find(std::uint64_t key) const {
+            if (slots_.empty()) {
+                return end();
+            }
+            const std::size_t mask = slots_.size() - 1;
+            std::size_t i = mix(key) & mask;
+            for (;;) {
+                const Slot& slot = slots_[i];
+                if (slot.state == 0) {
+                    return end();
+                }
+                if (slot.state == 1 && slot.entry.first == key) {
+                    return iterator(this, i);
+                }
+                i = (i + 1) & mask;
+            }
+        }
+
+        iterator begin() const {
+            iterator it(this, 0);
+            while (it.index() < slots_.size() && slots_[it.index()].state != 1) {
+                ++it;
+            }
+            return it;
+        }
+
+        iterator end() const { return iterator(this, slots_.size()); }
+
+        V& operator[](std::uint64_t key) {
+            return slot_for(key).entry.second;
+        }
+
+        template <typename... Args>
+        std::pair<iterator, bool> try_emplace(std::uint64_t key, Args&&... args) {
+            Slot& slot = probe(key);
+            if (slot.state == 1) {
+                return { iterator(this, index_of(slot)), false };
+            }
+            slot.entry.first = key;
+            slot.entry.second = V(std::forward<Args>(args)...);
+            slot.state = 1;
+            ++size_;
+            return { iterator(this, index_of(slot)), true };
+        }
+
+        iterator erase(iterator it) {
+            Slot& slot = slots_[it.index()];
+            slot.state = 2;
+            slot.entry.second = V{};
+            --size_;
+            // The caller only ever compares against end() afterwards.
+            return end();
+        }
+
+        std::size_t erase(std::uint64_t key) {
+            const iterator it = find(key);
+            if (it == end()) {
+                return 0;
+            }
+            Slot& slot = slots_[it.index()];
+            slot.state = 2;
+            slot.entry.second = V{};
+            --size_;
+            return 1;
+        }
+
+        bool empty() const { return size_ == 0; }
+        std::size_t size() const { return size_; }
+
+        void clear() {
+            // Keep the capacity: the per-tick tables are cleared constantly and a fresh
+            // allocation each time would cost more than the probes it saves.
+            for (Slot& slot : slots_) {
+                slot = Slot{};
+            }
+            size_ = 0;
+            used_ = 0;
+        }
+
+    private:
+        std::size_t index_of(const Slot& slot) const {
+            return static_cast<std::size_t>(&slot - slots_.data());
+        }
+
+        static std::size_t mix(std::uint64_t key) noexcept {
+            key ^= key >> 33;
+            key *= 0xff51afd7ed558ccdULL;
+            key ^= key >> 33;
+            return static_cast<std::size_t>(key);
+        }
+
+        // Returns the slot holding key, or the first insertable slot for it.
+        Slot& slot_for(std::uint64_t key) {
+            Slot& slot = probe(key);
+            if (slot.state != 1) {
+                slot.entry.first = key;
+                slot.entry.second = V{};
+                slot.state = 1;
+                ++size_;
+            }
+            return slot;
+        }
+
+        // Finds key's slot, or the first empty/tombstone slot on its probe path.
+        Slot& probe(std::uint64_t key) {
+            if (slots_.empty()) {
+                slots_.resize(16);
+            }
+            if ((used_ + 1) * 10 >= slots_.size() * 7) {
+                rehash(slots_.size() * 2);
+            }
+            const std::size_t mask = slots_.size() - 1;
+            std::size_t i = mix(key) & mask;
+            std::size_t first_tomb = slots_.size();
+            for (;;) {
+                Slot& slot = slots_[i];
+                if (slot.state == 0) {
+                    const std::size_t at = first_tomb != slots_.size() ? first_tomb : i;
+                    Slot& target = slots_[at];
+                    if (target.state == 0) {
+                        ++used_;
+                    }
+                    return target;
+                }
+                if (slot.state == 2) {
+                    if (first_tomb == slots_.size()) {
+                        first_tomb = i;
+                    }
+                }
+                else if (slot.entry.first == key) {
+                    return slot;
+                }
+                i = (i + 1) & mask;
+            }
+        }
+
+        void rehash(std::size_t capacity) {
+            std::vector<Slot> old = std::move(slots_);
+            slots_.assign(capacity, Slot{});
+            size_ = 0;
+            used_ = 0;
+            for (Slot& slot : old) {
+                if (slot.state == 1) {
+                    Slot& target = probe(slot.entry.first);
+                    target.entry = std::move(slot.entry);
+                    target.state = 1;
+                    ++size_;
+                }
+            }
+        }
+
+        // Mutable so a const find() can still hand out the slot references the engine's
+        // read-only lookups need; writes still go through the non-const mutators.
+        mutable std::vector<Slot> slots_;
+        std::size_t size_ = 0;
+        std::size_t used_ = 0; // full + tombstones
+    };
+
     // The components the simulation knows. Anything else is a plain block: it carries
     // strong power but is never queued on its own.
     class Redstone {
@@ -736,7 +935,7 @@ namespace terila::world {
                     best = from_state;
                 }
                 if (analog_source_) {
-                    const int analog = analog_source_(pos, state);
+                    const int analog = analog_at(pos, state);
                     if (analog > best) {
                         best = analog > 15 ? 15 : analog;
                     }
@@ -744,6 +943,22 @@ namespace terila::world {
                 return best;
             }
             }
+        }
+
+        // Container analog reads go through a callback that can touch inventory state;
+        // comparators probing the same chest in one tick would pay that lookup repeatedly.
+        // The answer cannot change mid-tick, so a small direct-mapped memo serves it.
+        int analog_at(const BlockPos& pos, std::int32_t state) const {
+            const std::uint64_t key = key_of(pos);
+            constexpr std::size_t kMemoSize = 4096;
+            auto& slot = analog_memo_[static_cast<std::size_t>(key) & (kMemoSize - 1)];
+            if (slot.valid && slot.key == key && slot.state == state &&
+                slot.tick == now_) {
+                return slot.value;
+            }
+            const int value = analog_source_(pos, state);
+            slot = AnalogMemo{ key, state, now_, value, true };
+            return value;
         }
 
         int side_of(int facing, bool left) const {
@@ -1259,7 +1474,7 @@ namespace terila::world {
         // lost its last body is looked at once more so it can start its hold. A plate keeps
         // its signal for its own hold after the load leaves, as the game's plates do.
         void press_plates(const std::vector<EntityPos>& entities) {
-            std::unordered_map<std::uint64_t, BlockPos> occupied;
+            CellMap<BlockPos> occupied;
             plate_load_.clear();
             for (const auto& entity : entities) {
                 const BlockPos cell{ static_cast<int>(std::floor(entity.x)),
@@ -1271,7 +1486,7 @@ namespace terila::world {
                     continue;
                 }
                 const auto key = key_of(cell);
-                occupied.emplace(key, cell);
+                occupied[key] = cell;
                 ++plate_load_[key];
                 if (plate_held_.find(key) == plate_held_.end()) {
                     schedule(cell);
@@ -2012,31 +2227,39 @@ namespace terila::world {
         ChangeSink sink_;
         SoundSink sound_sink_;
         AnalogSource analog_source_;
+        struct AnalogMemo {
+            std::uint64_t key = 0;
+            std::int32_t state = 0;
+            std::int64_t tick = -1;
+            int value = 0;
+            bool valid = false;
+        };
+        mutable std::array<AnalogMemo, 4096> analog_memo_{};
         StateIndex index_;
         RedstoneScheduler scheduler_;
         Stats stats_;
-        std::unordered_map<std::uint64_t, std::int64_t> changed_at_;
-        std::unordered_map<std::uint64_t, std::int64_t> torch_timer_;
-        std::unordered_map<std::uint64_t, std::vector<std::int64_t>> torch_toggles_;
-        std::unordered_map<std::uint64_t, std::int64_t> torch_burnout_;
-        std::unordered_map<std::uint64_t, std::int64_t> button_timer_;
-        std::unordered_map<std::uint64_t, PendingPower> pending_;
-        std::unordered_map<std::uint64_t, std::int64_t> lamp_timer_;
-        std::unordered_map<std::uint64_t, std::int32_t> observer_seen_;
-        std::unordered_map<std::uint64_t, int> watched_facing_;
-        std::unordered_map<std::uint64_t, BlockPos> daylight_seen_;
-        std::unordered_map<std::uint64_t, BlockPos> plate_held_;
-        std::unordered_map<std::uint64_t, int> plate_load_;
-        std::unordered_map<std::uint64_t, std::int64_t> plate_until_;
-        std::unordered_map<std::uint64_t, std::int64_t> pulse_until_;
-        std::unordered_map<std::uint64_t, std::int64_t> target_timer_;
-        std::unordered_map<std::uint64_t, int> comparator_strength_;
+        CellMap<std::int64_t> changed_at_;
+        CellMap<std::int64_t> torch_timer_;
+        CellMap<std::vector<std::int64_t>> torch_toggles_;
+        CellMap<std::int64_t> torch_burnout_;
+        CellMap<std::int64_t> button_timer_;
+        CellMap<PendingPower> pending_;
+        CellMap<std::int64_t> lamp_timer_;
+        CellMap<std::int32_t> observer_seen_;
+        CellMap<int> watched_facing_;
+        CellMap<BlockPos> daylight_seen_;
+        CellMap<BlockPos> plate_held_;
+        CellMap<int> plate_load_;
+        CellMap<std::int64_t> plate_until_;
+        CellMap<std::int64_t> pulse_until_;
+        CellMap<std::int64_t> target_timer_;
+        CellMap<int> comparator_strength_;
         const std::vector<EntityPos>* current_entities_ = nullptr;
         std::int64_t now_ = 0;
         std::int64_t time_of_day_ = 6000;
         bool ticking_ = false;
         mutable int probe_depth_ = 0;
-        mutable std::unordered_map<std::uint64_t, SkyColumn> sky_top_;
+        mutable CellMap<SkyColumn> sky_top_;
         mutable std::array<std::uint64_t, kCellCacheSize> cache_keys_{};
         mutable std::array<std::int32_t, kCellCacheSize> cache_states_{};
         mutable std::array<std::uint32_t, kCellCacheSize> cache_epochs_{};
