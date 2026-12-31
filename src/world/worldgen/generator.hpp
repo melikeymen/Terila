@@ -277,7 +277,7 @@ namespace terila::world::worldgen {
                 int height = 0;
                 bool valid = false;
             };
-            static thread_local std::array<Slot, 8192> slots{};
+            static thread_local std::array<Slot, 32768> slots{};
             const std::uint64_t key = (static_cast<std::uint64_t>(
                 static_cast<std::uint32_t>(x)) << 32) |
                 static_cast<std::uint32_t>(z);

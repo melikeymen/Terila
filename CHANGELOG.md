@@ -34,7 +34,21 @@ All notable changes to Terila, newest first. Format follows
   a flat state list, the solid and sturdy-face tests read a dense tag table instead of a hash
   set, and the decoration pass now looks up the memoized height arrays of all nine ring
   origins before scanning any column, so vein probes outside their origin chunk no longer
-  rescan full terrain columns.
+  rescan full terrain columns. The per-thread memo of surface heights for columns outside
+  the decoration ring now holds 32768 entries, so a full benchmark region keeps its border
+  heights instead of evicting them between chunks.
+
+- The decoration pass resolves the three height arrays of the nine ring chunks once per chunk
+  and reads them directly, so a vein probe on a ring column skips the column cache probe
+  and the memo lookup. The border column cache seeding is no longer done because those
+  ring columns never reach the cache now.
+
+- The decoration overlay is now a flat open-addressed table cleared by an epoch stamp instead of
+  a node map, which removes tens of thousands of node allocations and hash misses per chunk.
+  The vein reach probe reads the ring height arrays in a row-major pass without calling
+  floor_height for every column, and vein cells check the write zone once per column and clamp
+  the y span instead of testing bounds for every block. Square 8 drops from 44.4 to 41.0 ms
+  per chunk in a back-to-back run on the loaded test machine.
 
 ### Fixed
 
