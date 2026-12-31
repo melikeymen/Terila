@@ -340,6 +340,11 @@ namespace terila::world::worldgen {
             }
             build_tag_tables();
             build_features();
+            for (OreFeature& feature : features_) {
+                for (Target& target : feature.targets) {
+                    target.where.finalize();
+                }
+            }
             build_order();
             loaded_ = !features_.empty() && !steps_.empty();
             if (!loaded_) {
@@ -826,14 +831,37 @@ namespace terila::world::worldgen {
 
             Kind kind = Kind::Never;
             std::unordered_set<std::int32_t> states;
+            // The same states as a sorted flat list, filled once after load; the hot match
+            // path scans it instead of hashing every vein cell.
+            std::vector<std::int32_t> flat;
             int min_y = 0;
             int max_y = 0;
             std::vector<Predicate> children;
+
+            void finalize() {
+                flat.assign(states.begin(), states.end());
+                std::sort(flat.begin(), flat.end());
+                states.clear();
+                for (Predicate& child : children) {
+                    child.finalize();
+                }
+            }
 
             bool matches(std::int32_t state, int y) const {
                 switch (kind) {
                 case Kind::Tag:
                 case Kind::Block:
+                    if (!flat.empty()) {
+                        if (flat.size() <= 8) {
+                            for (const std::int32_t value : flat) {
+                                if (value == state) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }
+                        return std::binary_search(flat.begin(), flat.end(), state);
+                    }
                     return states.find(state) != states.end();
                 case Kind::Height:
                     return y >= min_y && y <= max_y;

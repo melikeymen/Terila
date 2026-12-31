@@ -24,6 +24,10 @@ All notable changes to Terila, newest first. Format follows
   already built instead of regenerating it. Square 8 went from 95.4 to about 45 ms per
   chunk on the development machine, roughly 2x faster than the previous pass.
 
+- The ore vein target checks now scan a sorted flat state list built once at load instead
+  of hashing every vein cell in a set, and the decoration pass keeps a small per-thread
+  memo of the surface heights it asks for border columns just outside the chunk ring.
+
 ### Fixed
 
 - `/effect give` and `/effect clear` now ask the server for the effect names, so the effect
