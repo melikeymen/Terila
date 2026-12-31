@@ -256,6 +256,11 @@ namespace terila::world {
         // of a redstone source strength. The server owns the storage, so it hands the
         // engine this lookup.
         using AnalogSource = std::function<int(const BlockPos&, std::int32_t)>;
+        // Whether a chunk column is resident, meaning some player holds it and the world
+        // may tick its redstone. Vanilla only ticks loaded chunks; without this gate a
+        // queued cell in an unloaded column falls back to generated terrain and writes
+        // overlay entries nobody will ever read.
+        using ResidentFn = std::function<bool(std::int32_t, std::int32_t)>;
 
         struct Stats {
             std::uint64_t ticks = 0;
@@ -284,6 +289,7 @@ namespace terila::world {
         void set_change_sink(ChangeSink sink) { sink_ = std::move(sink); }
         void set_sound_sink(SoundSink sink) { sound_sink_ = std::move(sink); }
         void set_analog_source(AnalogSource source) { analog_source_ = std::move(source); }
+        void set_resident(ResidentFn resident) { resident_ = std::move(resident); }
         // The time of day a daylight detector reads, in the clock's own 0..23999 frame.
         void set_time_of_day(std::int64_t ticks) {
             time_of_day_ = ((ticks % 24000) + 24000) % 24000;
@@ -613,6 +619,33 @@ namespace terila::world {
 
         bool inside(const BlockPos& pos) const noexcept {
             return pos.y >= min_y_ && pos.y <= max_y_;
+        }
+
+        // With no residency callback wired (tests, standalone use) every column counts as
+        // live, so the gate only engages where the server provides one.
+        bool resident_at(const BlockPos& pos) const {
+            return !resident_ || resident_(pos.x >> 4, pos.z >> 4);
+        }
+
+        // Drops every per-cell timer a position can hold. Used when a queued cell turns
+        // out to sit in a column nobody ticks any more.
+        void forget_cell(std::uint64_t key) {
+            changed_at_.erase(key);
+            torch_timer_.erase(key);
+            torch_toggles_.erase(key);
+            torch_burnout_.erase(key);
+            button_timer_.erase(key);
+            pending_.erase(key);
+            lamp_timer_.erase(key);
+            observer_seen_.erase(key);
+            watched_facing_.erase(key);
+            daylight_seen_.erase(key);
+            plate_held_.erase(key);
+            plate_load_.erase(key);
+            plate_until_.erase(key);
+            pulse_until_.erase(key);
+            target_timer_.erase(key);
+            comparator_strength_.erase(key);
         }
 
         // Redstone reads the same cells many times per evaluation, so the overlay is asked
@@ -1002,7 +1035,7 @@ namespace terila::world {
         }
 
         void schedule(const BlockPos& pos, int delay) {
-            if (!inside(pos)) {
+            if (!inside(pos) || !resident_at(pos)) {
                 return;
             }
             if (scheduler_.schedule(key_of(pos), pos, now_, ticking_, delay)) {
@@ -1709,6 +1742,13 @@ namespace terila::world {
             if (!inside(pos)) {
                 return;
             }
+            if (!resident_at(pos)) {
+                // The column unloaded while the job waited: drop the evaluation and the
+                // per-cell timers with it, like vanilla dropping scheduled ticks for
+                // chunks nobody ticks. A later block change rebuilds the state.
+                forget_cell(key_of(pos));
+                return;
+            }
             const std::int32_t state = state_at(pos);
             const auto heard = changed_at_.find(key_of(pos));
             const std::int64_t changed_at = heard == changed_at_.end() ? now_ : heard->second;
@@ -2227,6 +2267,7 @@ namespace terila::world {
         ChangeSink sink_;
         SoundSink sound_sink_;
         AnalogSource analog_source_;
+        ResidentFn resident_;
         struct AnalogMemo {
             std::uint64_t key = 0;
             std::int32_t state = 0;
@@ -2238,6 +2279,15 @@ namespace terila::world {
         StateIndex index_;
         RedstoneScheduler scheduler_;
         Stats stats_;
+        // Every delayed behaviour the engine tracks, keyed by cell. All of it is
+        // memory-only: a server restart mid-pulse loses the pending jobs and these
+        // timers, while the block states themselves persist through the world overlay.
+        // Steady-state circuits rebuild on the next block change; only a component
+        // caught mid-delay (a repeater's pending power, a torch's two tick wait, an
+        // observer pulse, a lamp's four tick hold, a button's press) resets to its
+        // last written state. Chunk unload is treated the same way: queued cells in a
+        // column nobody ticks are dropped by the residency gate instead of reading
+        // generated terrain and writing overlay nobody will read.
         CellMap<std::int64_t> changed_at_;
         CellMap<std::int64_t> torch_timer_;
         CellMap<std::vector<std::int64_t>> torch_toggles_;
