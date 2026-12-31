@@ -268,6 +268,32 @@ namespace terila::world::worldgen {
             return density_top(x, z);
         }
 
+        // Surface heights of columns outside the decoration ring: each neighbouring chunk
+        // asks the same border columns again, so keep a small direct-mapped per-thread memo.
+        int decoration_surface_height(std::int32_t x, std::int32_t z) const {
+            struct Slot {
+                std::uint64_t world = 0;
+                std::uint64_t key = 0;
+                int height = 0;
+                bool valid = false;
+            };
+            static thread_local std::array<Slot, 8192> slots{};
+            const std::uint64_t key = (static_cast<std::uint64_t>(
+                static_cast<std::uint32_t>(x)) << 32) |
+                static_cast<std::uint32_t>(z);
+            const std::size_t mask = slots.size() - 1;
+            Slot& entry = slots[static_cast<std::size_t>(
+                (key ^ (key >> 32)) * 0x9E3779B97F4A7C15ull) & mask];
+            if (entry.valid && entry.world == world_id_ && entry.key == key) {
+                return entry.height;
+            }
+            entry.world = world_id_;
+            entry.key = key;
+            entry.height = surface_height(x, z);
+            entry.valid = true;
+            return entry.height;
+        }
+
         int surface_height(std::int32_t x, std::int32_t z) const {
             // The structure pass asks for the ground of every piece that reaches into this
             // chunk, and the pieces repeat those coordinates for each column they cover. The
@@ -799,7 +825,9 @@ namespace terila::world::worldgen {
                             static_cast<std::size_t>(z & 15) * 16 +
                             static_cast<std::size_t>(x & 15)];
                     },
-                    [this](std::int32_t x, std::int32_t z) { return surface_height(x, z); },
+                    [this](std::int32_t x, std::int32_t z) {
+                        return decoration_surface_height(x, z);
+                    },
                     false, &ring, true);
             }
 
