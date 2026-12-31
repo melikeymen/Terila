@@ -36,6 +36,9 @@ join_test() { # <version>
   local probe="$RUNNER_TEMP/probe-$ver"
   local key="$ver"
   mkdir -p "$srv"
+  # find_input_dir() walks up from the server's cwd, so the extracted bundle
+  # has to be reachable as <cwd>/input; a symlink keeps the workspace clean.
+  ln -s "$WS/input" "$srv/input"
   cat > "$srv/server.properties" <<'EOF'
 server-port=25565
 online-mode=false
