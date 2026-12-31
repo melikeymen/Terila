@@ -314,6 +314,14 @@ def main() -> int:
             result = f"timeout after {args.timeout}s"
     finally:
         if proc.poll() is None:
+            if os.name == "posix":
+                # SIGQUIT makes the JVM dump every thread's stack to stdout
+                # before we tear it down — tells us where a stuck client is.
+                try:
+                    os.kill(proc.pid, signal.SIGQUIT)
+                    time.sleep(3)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
             try:
                 if os.name == "posix":
                     os.killpg(proc.pid, signal.SIGTERM)
