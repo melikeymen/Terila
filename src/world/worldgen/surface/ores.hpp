@@ -239,7 +239,7 @@ namespace terila::world::worldgen {
             std::int32_t cx = 0;
             std::int32_t cz = 0;
             std::uint64_t stamp = 0;
-            std::unordered_map<std::uint64_t, std::int32_t> blocks;
+            OreDecoration::Overlay blocks;
         };
 
         void add(std::int32_t state, int size, int count, int rarity, int min_y, int max_y) {
