@@ -545,7 +545,7 @@ namespace terila::world::worldgen {
                 for (int dx = -1; dx <= 1; ++dx) {
                     ensure_heights(pass, (view.cx + dx) * 16, (view.cz + dz) * 16);
                     if (const HeightMemo::Slot* slot = find_origin_heights(view,
-                        (view.cx + dx) * 16, (view.cz + dz) * 16)) {
+                        view.cx + dx, view.cz + dz)) {
                         pass.ring_heights[0][dz + 1][dx + 1] = slot->floor.data();
                         pass.ring_heights[1][dz + 1][dx + 1] = slot->motion.data();
                         pass.ring_heights[2][dz + 1][dx + 1] = slot->no_leaves.data();
@@ -10266,7 +10266,10 @@ namespace terila::world::worldgen {
                         const int ring_x = (xprobe >> 4) - view.cx + 1;
                         if (ring_x >= 0 && ring_x <= 2) {
                             const int* table = pass.ring_heights[0][ring_z][ring_x];
-                            if (table != nullptr && table[row + (xprobe & 15)] >= y_start) {
+                            const int floor = table != nullptr
+                                ? table[row + (xprobe & 15)]
+                                : floor_height(pass, xprobe, zprobe, 0);
+                            if (floor >= y_start) {
                                 reached = true;
                                 break;
                             }
