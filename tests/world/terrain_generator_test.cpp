@@ -1600,6 +1600,72 @@ TEST(BiomeParametersTest, NearestTreeAnswersWhatTheWholeTableScanAnswers) {
     }
 }
 
+// The column memo answers the five climate axes once and only adds the depth gap per
+// query, so the same column asked at several depths must keep agreeing with the scan —
+// including when the depth change flips which depth group wins.
+TEST(BiomeParametersTest, NearestMemoStaysCorrectAcrossDepths) {
+    const auto number_text = [](double value) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.17g", value);
+        return std::string(text);
+    };
+    // Three depth groups keep the table inside the memo's group limit while still letting
+    // the depth of a query move the winning group.
+    static constexpr const char* kDepths[3] = { "0.0", "[-1.0,-0.4]", "[0.4,1.0]" };
+    std::string biomes;
+    for (int entry = 0; entry < 12; ++entry) {
+        const double t = static_cast<double>((entry % 3) - 1) * 0.4;
+        const double h = static_cast<double>((entry % 4) - 1) * 0.3;
+        const double c = static_cast<double>((entry % 2) * 2 - 1) * 0.6;
+        const double e = static_cast<double>(((entry / 2) % 3) - 1) * 0.35;
+        const double w = static_cast<double>((entry % 5) - 2) * 0.25;
+        biomes += "{\"biome\":\"minecraft:memo_biome_" + std::to_string(entry) +
+            "\",\"parameters\":{" +
+            "\"temperature\":[" + number_text(t - 0.2) + "," + number_text(t + 0.2) + "]," +
+            "\"humidity\":[" + number_text(h - 0.2) + "," + number_text(h + 0.2) + "]," +
+            "\"continentalness\":[" + number_text(c - 0.3) + "," + number_text(c + 0.3) + "]," +
+            "\"erosion\":[" + number_text(e - 0.25) + "," + number_text(e + 0.25) + "]," +
+            "\"depth\":" + kDepths[entry % 3] + "," +
+            "\"weirdness\":[" + number_text(w - 0.2) + "," + number_text(w + 0.2) + "]}}";
+        if (entry + 1 < 12) {
+            biomes.push_back(',');
+        }
+    }
+
+    worldgen::BiomeParameters table;
+    ASSERT_TRUE(table.load(
+        "{\"data\":{\"minecraft/overworld\":{\"values\":{\"biomes\":[" + biomes +
+            "]}}}}",
+        "minecraft/overworld"));
+
+    // Fixed five-axis columns; only the depth axis moves. The second nearest() call of a
+    // column is the memo hit the scan must still agree with.
+    static constexpr double kColumns[4][5] = {
+        { -0.4, -0.3, -0.6, -0.35, -0.25 },
+        {  0.4,  0.3,  0.6,  0.35,  0.25 },
+        {  0.0,  0.0,  0.0,  0.0,  0.0 },
+        { -0.8,  0.6, -1.0,  0.7, -0.5 },
+    };
+    static constexpr double kDepthsQuery[] = {
+        -0.95, -0.7, -0.45, -0.2, 0.0, 0.2, 0.45, 0.7, 0.95
+    };
+    for (const auto& column : kColumns) {
+        for (const double depth : kDepthsQuery) {
+            const std::array<double, 6> point = {
+                column[0], column[1], column[2], column[3], depth, column[4]
+            };
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                const std::string* from_tree = table.nearest(point);
+                const std::string* from_scan = table.nearest_by_scan(point);
+                ASSERT_NE(from_tree, nullptr);
+                ASSERT_NE(from_scan, nullptr);
+                ASSERT_EQ(*from_tree, *from_scan)
+                    << "depth " << depth << " repeat " << repeat;
+            }
+        }
+    }
+}
+
 TEST(TerrainGeneratorGpuTest, AutoBackendKeepsTheSameChunk) {
     REQUIRE_VANILLA_DATA();
     worldgen::gpu::set_backend(worldgen::gpu::Backend::Cpu);

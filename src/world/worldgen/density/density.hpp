@@ -222,7 +222,43 @@ namespace terila::world::worldgen {
         std::vector<CacheSlot>* slots = nullptr;
         // An interpolated node blends the eight corners of its cell, and neighbouring blocks
         // share those corners. Keeping the lattice points of the chunk turns that into one
-        // evaluation per grid point instead of eight per block.
+        // evaluation per grid point instead of eight per block. The last cell's corners are
+        // kept apart from the map as well: a column walks eight blocks of one cell in a row.
+        struct LatticeCell {
+            std::uint64_t world = 0;
+            double x0 = 0.0;
+            double y0 = 0.0;
+            double z0 = 0.0;
+            bool valid = false;
+            double corners[8]{};
+        };
+        std::vector<LatticeCell> last_cells;
+        // The standard interpolated cells of a chunk fit a small dense grid per active node:
+        // a cell is a few blocks wide, so the chunk is only a handful of cells across. The
+        // dense grids answer the corners without hashing and cover the common case; a node
+        // whose cells do not line up with the chunk keeps the sparse map below.
+        struct DenseLattice {
+            std::uint64_t world = 0;
+            int world_x0 = 0;
+            int world_z0 = 0;
+            int interp = -1;
+            int nx = 0;
+            int ny = 0;
+            int nz = 0;
+            double cell_x = 0.0;
+            double cell_y = 0.0;
+            double cell_z = 0.0;
+            std::vector<double> values;
+            std::vector<std::uint8_t> computed;
+            bool valid = false;
+        };
+        static constexpr std::size_t kDenseLattices = 6;
+        std::array<DenseLattice, kDenseLattices> dense_lattices{};
+        int dense_next = 0;
+        int chunk_origin_x = 0;
+        int chunk_origin_z = 0;
+        int chunk_origin_y = 0;
+        int chunk_height = 0;
         std::vector<std::unordered_map<std::uint64_t, double>>* lattices = nullptr;
         // The world the lattices were filled for. Their keys are coordinates only, so a
         // thread that generates two dimensions would otherwise answer one of them with the
@@ -253,7 +289,8 @@ namespace terila::world::worldgen {
         }
 
         // Called once per generated chunk: the lattices belong to the chunk's neighbourhood.
-        void begin_chunk(int lattice_count) {
+        void begin_chunk(int lattice_count, int world_x0 = 0, int world_z0 = 0,
+            int world_y0 = 0, int height = 0) {
             if (lattices == nullptr) {
                 lattices = &owned_lattices;
             }
@@ -263,6 +300,10 @@ namespace terila::world::worldgen {
             for (auto& lattice : owned_lattices) {
                 lattice.clear();
             }
+            chunk_origin_x = world_x0;
+            chunk_origin_z = world_z0;
+            chunk_origin_y = world_y0;
+            chunk_height = height;
         }
 
     private:
@@ -352,6 +393,29 @@ namespace terila::world::worldgen {
                 return 0.0;
             }
             return eval(*node, x, y, z, context);
+        }
+
+        // Splits an add of a column-only part and a height-only part, so a caller that asks
+        // the same column at many heights evaluates the column part once. The sum keeps the
+        // order of the add node, so both ways round to the same value.
+        bool split_column_height(const DfPtr& node, DfPtr& column_part, DfPtr& height_part,
+            bool& column_first) const {
+            if (!node || node->kind != DfKind::Add) {
+                return false;
+            }
+            if (column_only(node->a, 0) && height_only(node->b, 0)) {
+                column_part = node->a;
+                height_part = node->b;
+                column_first = true;
+                return true;
+            }
+            if (column_only(node->b, 0) && height_only(node->a, 0)) {
+                column_part = node->b;
+                height_part = node->a;
+                column_first = false;
+                return true;
+            }
+            return false;
         }
 
         // Marks the `cache` nodes that only read the column. Call once after the router has
@@ -945,14 +1009,58 @@ namespace terila::world::worldgen {
             }
         }
 
-        // The shift channels of the game ignore the height, which is what lets a noise node
-        // that only carries them be answered once per column.
+        // Whether the subtree reads only the height. Conservative: an unlisted node counts as
+        // height-dependent, which only costs a split.
+        bool height_only(const DfPtr& node, int depth) const {
+            if (!node) {
+                return true;
+            }
+            if (depth > 64) {
+                return false;
+            }
+            const auto child = [&](const DfPtr& value) {
+                return height_only(value, depth + 1);
+            };
+            switch (node->kind) {
+            case DfKind::Constant:
+            case DfKind::Zero:
+            case DfKind::Y:
+                return true;
+            case DfKind::Gradient:
+                return node->axis == 1;
+            case DfKind::Add:
+            case DfKind::Mul:
+            case DfKind::Min:
+            case DfKind::Max:
+            case DfKind::Sub:
+            case DfKind::Div:
+                return child(node->a) && child(node->b);
+            case DfKind::Negate:
+            case DfKind::Abs:
+            case DfKind::Square:
+            case DfKind::Cube:
+            case DfKind::HalfNegative:
+            case DfKind::QuarterNegative:
+            case DfKind::Squeeze:
+            case DfKind::Clamp:
+                return child(node->a);
+            default:
+                return false;
+            }
+        }
+
+        // The shift channels of the game ignore the height — except Shift itself, which
+        // samples its noise at y * 0.25 — which is what lets a noise node that only carries
+        // the flat channels be answered once per column.
         static bool is_shift_like(const DfPtr& node) {
             if (!node) {
                 return true;
             }
-            return node->kind == DfKind::Shift || node->kind == DfKind::ShiftA ||
-                node->kind == DfKind::ShiftB;
+            // The preset wraps the shift channels in a cache node, so look through it.
+            if (node->kind == DfKind::Cache) {
+                return is_shift_like(node->a);
+            }
+            return node->kind == DfKind::ShiftA || node->kind == DfKind::ShiftB;
         }
 
         static std::uint64_t double_bits(double value) {
@@ -1039,7 +1147,110 @@ namespace terila::world::worldgen {
                 }
                 context.lattice_world = context.world;
             }
-            auto& lattice = (*context.lattices)[static_cast<std::size_t>(node.interp_index)];
+            const auto interp_index = static_cast<std::size_t>(node.interp_index);
+            if (context.last_cells.size() <= interp_index) {
+                context.last_cells.resize(interp_index + 1);
+            }
+            EvalContext::LatticeCell& last = context.last_cells[interp_index];
+            if (last.valid && last.world == context.world && last.x0 == x0 &&
+                last.y0 == y0 && last.z0 == z0) {
+                for (int corner = 0; corner < 8; ++corner) {
+                    corners[corner] = last.corners[corner];
+                }
+                return true;
+            }
+            if (context.chunk_height > 0 && node.cell_xz > 0 && node.cell_height > 0 &&
+                node.cell_z > 0 && node.cell_xz == node.cell_z &&
+                16 % node.cell_xz == 0 && context.chunk_height % node.cell_height == 0 &&
+                context.chunk_origin_x % node.cell_xz == 0 &&
+                context.chunk_origin_z % node.cell_z == 0 &&
+                context.chunk_origin_y % node.cell_height == 0) {
+                const int nx = 16 / node.cell_xz + 1;
+                const int nz = 16 / node.cell_z + 1;
+                const int ny = context.chunk_height / node.cell_height + 1;
+                EvalContext::DenseLattice* dense = nullptr;
+                for (auto& candidate : context.dense_lattices) {
+                    if (candidate.valid && candidate.interp == node.interp_index) {
+                        dense = &candidate;
+                        break;
+                    }
+                }
+                if (dense == nullptr && context.dense_next <
+                    static_cast<int>(EvalContext::kDenseLattices)) {
+                    dense = &context.dense_lattices[
+                        static_cast<std::size_t>(context.dense_next++)];
+                    dense->interp = node.interp_index;
+                    dense->valid = true;
+                }
+                if (dense != nullptr && (dense->world != context.world ||
+                    dense->world_x0 != context.chunk_origin_x ||
+                    dense->world_z0 != context.chunk_origin_z ||
+                    dense->nx != nx || dense->ny != ny || dense->nz != nz)) {
+                    dense->world = context.world;
+                    dense->world_x0 = context.chunk_origin_x;
+                    dense->world_z0 = context.chunk_origin_z;
+                    dense->nx = nx;
+                    dense->ny = ny;
+                    dense->nz = nz;
+                    dense->cell_x = static_cast<double>(node.cell_xz);
+                    dense->cell_y = static_cast<double>(node.cell_height);
+                    dense->cell_z = static_cast<double>(node.cell_z);
+                    dense->values.assign(static_cast<std::size_t>(nx * ny * nz), 0.0);
+                    dense->computed.assign(static_cast<std::size_t>(nx * ny * nz), 0);
+                }
+                if (dense != nullptr) {
+                const int ix = static_cast<int>(
+                    (x0 - static_cast<double>(context.chunk_origin_x)) / dense->cell_x);
+                const int iz = static_cast<int>(
+                    (z0 - static_cast<double>(context.chunk_origin_z)) / dense->cell_z);
+                const int iy = static_cast<int>(
+                    (y0 - static_cast<double>(context.chunk_origin_y)) / dense->cell_y);
+                // All eight corners must live inside the dense grid: the corner indices
+                // are ix+1/iy+1/iz+1, so a cell on the far edge would read past the end
+                // (and X/Z overflow would alias the next row). Edge cells take the sparse
+                // lattice path instead.
+                if (ix >= 0 && ix + 1 < nx && iz >= 0 && iz + 1 < nz &&
+                    iy >= 0 && iy + 1 < ny) {
+                    const int cx = static_cast<int>(node.cell_xz);
+                    const int cy = node.cell_height;
+                    const int cz = node.cell_z;
+                    for (int corner = 0; corner < 8; ++corner) {
+                        const int ox = (corner & 1) != 0 ? 1 : 0;
+                        const int oz = (corner & 2) != 0 ? 1 : 0;
+                        const int oy = (corner & 4) != 0 ? 1 : 0;
+                        const int qx = ix + ox;
+                        const int qy = iy + oy;
+                        const int qz = iz + oz;
+                        const std::size_t at_index =
+                            (static_cast<std::size_t>(qy) * static_cast<std::size_t>(nz) +
+                             static_cast<std::size_t>(qz)) * static_cast<std::size_t>(nx) +
+                            static_cast<std::size_t>(qx);
+                        if (dense->computed[at_index] == 0) {
+                            dense->values[at_index] = eval_of(node.a,
+                                static_cast<double>(context.chunk_origin_x + qx * cx),
+                                static_cast<double>(context.chunk_origin_y + qy * cy),
+                                static_cast<double>(context.chunk_origin_z + qz * cz),
+                                context);
+                            dense->computed[at_index] = 1;
+                        }
+                        corners[corner] = dense->values[at_index];
+                    }
+                    // eval_of above can recurse into another interpolation node and grow
+                    // last_cells, so the reference taken before the recursion is stale.
+                    EvalContext::LatticeCell& fresh = context.last_cells[interp_index];
+                    fresh.world = context.world;
+                    fresh.x0 = x0;
+                    fresh.y0 = y0;
+                    fresh.z0 = z0;
+                    fresh.valid = true;
+                    for (int corner = 0; corner < 8; ++corner) {
+                        fresh.corners[corner] = corners[corner];
+                    }
+                    return true;
+                }
+                }
+            }
+            auto& lattice = (*context.lattices)[interp_index];
             if (lattice.size() > (1u << 18)) {
                 lattice.clear();
             }
@@ -1056,6 +1267,17 @@ namespace terila::world::worldgen {
                 const double value = eval_of(node.a, cx, cy, cz, context);
                 lattice.emplace(key, value);
                 corners[corner] = value;
+            }
+            // Same stale-reference hazard as the dense path: the corner evals above can
+            // resize last_cells through a nested interpolation node.
+            EvalContext::LatticeCell& fresh = context.last_cells[interp_index];
+            fresh.world = context.world;
+            fresh.x0 = x0;
+            fresh.y0 = y0;
+            fresh.z0 = z0;
+            fresh.valid = true;
+            for (int corner = 0; corner < 8; ++corner) {
+                fresh.corners[corner] = corners[corner];
             }
             return true;
         }

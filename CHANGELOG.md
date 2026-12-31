@@ -5,6 +5,20 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Performance
+
+- Overworld chunk generation is about 2.2x faster on the 26.4.1 benchmark: square 8 went
+  from 214.3 to 95.4 ms per chunk and spread 32 from 333.0 to 157.6 ms per chunk on the
+  development machine. The density graph splits the column-only depth part of the terrain
+  shape into a per-column cache, cache nodes without a height input are answered once per
+  column, and interpolated/upscale nodes read a dense corner lattice per chunk with the last
+  queried cell kept per thread. Climate lookups keep a per-column memo for the nearest biome
+  search, biome names resolve to indices and ore biome ids through pointer caches, and the
+  ore pass keeps one small dense table of zoomed biome ids per chunk ring instead of
+  recomputing the zoom for every feature anchor. The block tag tests used by feature bodies
+  now index dense tables, and the decoration pass remembers the three height arrays of an
+  origin across chunks in the ring instead of scanning its 256 columns for every view chunk.
+
 ### Fixed
 
 - `/effect give` and `/effect clear` now ask the server for the effect names, so the effect

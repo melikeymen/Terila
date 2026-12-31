@@ -9,7 +9,7 @@
 
 #include <algorithm>
 #include <array>
-#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +43,8 @@ namespace terila::world::worldgen {
 
     class BiomeParameters {
     public:
+        BiomeParameters() : instance_id_(next_instance_id()) {}
+
         bool load(std::string_view text, std::string_view preset) {
             points_.clear();
             buckets_.clear();
@@ -156,52 +158,51 @@ namespace terila::world::worldgen {
             }
             target[kOffsetAxis] = 0;
 
-            NearestMemo& memo = nearest_memo();
+            ColumnMemo& memo = column_memo();
+            ColumnMemo::Slot& slot = memo.slots[
+                static_cast<std::size_t>(memo_key(0, key_columns)) &
+                (ColumnMemo::kSlots - 1)];
+            if (!slot.holds(instance_id_, generation_, key_columns)) {
+                if (trees_.size() > ColumnMemo::kGroups) {
+                    return nearest_uncached(target, depth);
+                }
+                slot.table = instance_id_;
+                slot.generation = generation_;
+                slot.columns = key_columns;
+                slot.groups = 0;
+                slot.valid = true;
+                for (std::uint32_t group = 0; group < trees_.size(); ++group) {
+                    const Tree& tree = trees_[group];
+                    if (tree.order.empty()) {
+                        continue;
+                    }
+                    ColumnMemo::Answer& answer = slot.answers[slot.groups];
+                    bool hit = false;
+                    search(tree, 0, target, answer.within, answer.index, hit);
+                    if (!hit) {
+                        continue;
+                    }
+                    answer.tree = group;
+                    ++slot.groups;
+                }
+            }
             std::int64_t best_fitness = 0;
             std::uint32_t best_index = 0;
             bool found = false;
-            for (std::size_t group = 0; group < trees_.size(); ++group) {
-                const Tree& tree = trees_[group];
-                if (tree.order.empty()) {
-                    continue;
-                }
-                NearestMemo::Slot& slot = memo.slots[
-                    static_cast<std::size_t>(memo_key(group, key_columns)) &
-                    (NearestMemo::kSlots - 1)];
-                std::int64_t within = 0;
-                std::uint32_t index = 0;
-                bool hit = false;
-                if (slot.holds(this, generation_, group, key_columns)) {
-                    within = slot.fitness;
-                    index = slot.index;
-                    hit = true;
-                }
-                else {
-                    search(tree, 0, target, within, index, hit);
-                    if (hit) {
-                        slot.table = this;
-                        slot.generation = generation_;
-                        slot.group = static_cast<std::uint32_t>(group);
-                        slot.columns = key_columns;
-                        slot.fitness = within;
-                        slot.index = index;
-                        slot.valid = true;
-                    }
-                }
-                if (!hit) {
-                    continue;
-                }
-                // What the group carries beyond the tree's answer: how far its depth range
-                // lies from the query, which is the same distance for every entry of it.
-                const std::int64_t below = tree.depth[0] - depth;
-                const std::int64_t above = depth - tree.depth[1];
+            for (std::uint32_t group = 0; group < slot.groups; ++group) {
+                const ColumnMemo::Answer& answer = slot.answers[group];
+                // How far the group's depth range lies from the query adds the same amount to
+                // every entry of the group, so it is added once here.
+                const std::array<std::int64_t, 2>& range = trees_[answer.tree].depth;
+                const std::int64_t below = range[0] - depth;
+                const std::int64_t above = depth - range[1];
                 const std::int64_t gap = std::max<std::int64_t>(0, std::max(below, above));
-                const std::int64_t total = within + gap * gap;
+                const std::int64_t total = answer.within + gap * gap;
                 if (!found || total < best_fitness ||
-                    (total == best_fitness && index < best_index)) {
+                    (total == best_fitness && answer.index < best_index)) {
                     found = true;
                     best_fitness = total;
-                    best_index = index;
+                    best_index = answer.index;
                 }
             }
             return found ? &points_[best_index].biome : nullptr;
@@ -724,35 +725,73 @@ namespace terila::world::worldgen {
             }
         }
 
-        // The answer of one group for one set of climate columns. The pass that asks about a
-        // column of cells sends the same five columns for every depth of it, so the tree walk
-        // behind the first cell serves all of them.
-        struct NearestMemo {
+        // The answer of every depth group for one set of climate columns. A column keeps its
+        // five climate axes fixed, so the tree walk behind the first height serves every height
+        // of it and a later query only adds the depth gap of each group.
+        struct ColumnMemo {
             static constexpr std::size_t kSlots = 1024;
+            static constexpr std::size_t kGroups = 6;
+
+            struct Answer {
+                std::uint32_t index = 0;
+                std::uint32_t tree = 0;
+                std::int64_t within = 0;
+            };
 
             struct Slot {
-                const BiomeParameters* table = nullptr;
+                // A process-wide id, not the object address: a table destroyed and rebuilt
+                // at the same address would otherwise match a slot written by its
+                // predecessor and serve tree indices from a different table.
+                std::uint64_t table = 0;
                 std::uint64_t generation = 0;
-                std::uint32_t group = 0;
                 std::array<std::int64_t, 5> columns{};
+                std::uint32_t groups = 0;
                 bool valid = false;
-                std::uint32_t index = 0;
-                std::int64_t fitness = 0;
+                Answer answers[kGroups]{};
 
-                bool holds(const BiomeParameters* want_table, std::uint64_t want_generation,
-                    std::size_t want_group, const std::array<std::int64_t, 5>& want) const {
+                bool holds(std::uint64_t want_table, std::uint64_t want_generation,
+                    const std::array<std::int64_t, 5>& want) const {
                     return valid && table == want_table &&
-                        generation == want_generation && group == want_group &&
-                        columns == want;
+                        generation == want_generation && columns == want;
                 }
             };
 
             Slot slots[kSlots]{};
         };
 
-        static NearestMemo& nearest_memo() {
-            static thread_local NearestMemo memo;
+        static ColumnMemo& column_memo() {
+            static thread_local ColumnMemo memo;
             return memo;
+        }
+
+        const std::string* nearest_uncached(const std::array<std::int64_t, kAxes>& target,
+            std::int64_t depth) const {
+            std::int64_t best_fitness = 0;
+            std::uint32_t best_index = 0;
+            bool found = false;
+            for (const Tree& tree : trees_) {
+                if (tree.order.empty()) {
+                    continue;
+                }
+                std::int64_t within = 0;
+                std::uint32_t index = 0;
+                bool hit = false;
+                search(tree, 0, target, within, index, hit);
+                if (!hit) {
+                    continue;
+                }
+                const std::int64_t below = tree.depth[0] - depth;
+                const std::int64_t above = depth - tree.depth[1];
+                const std::int64_t gap = std::max<std::int64_t>(0, std::max(below, above));
+                const std::int64_t total = within + gap * gap;
+                if (!found || total < best_fitness ||
+                    (total == best_fitness && index < best_index)) {
+                    found = true;
+                    best_fitness = total;
+                    best_index = index;
+                }
+            }
+            return found ? &points_[best_index].biome : nullptr;
         }
 
         static std::uint64_t memo_key(std::size_t group,
@@ -775,6 +814,12 @@ namespace terila::world::worldgen {
         std::vector<std::vector<std::uint32_t>> buckets_;
         std::vector<Tree> trees_;
         std::uint64_t generation_ = 0;
+        std::uint64_t instance_id_ = 0;
+
+        static std::uint64_t next_instance_id() {
+            static std::atomic<std::uint64_t> counter{ 0 };
+            return ++counter;
+        }
         // The width covers the whole climate range with a margin: a box that spills past the
         // edge is still found by the clamped bucket.
         int buckets_per_axis_ = 24;
