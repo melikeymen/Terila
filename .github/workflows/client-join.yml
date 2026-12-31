@@ -1,0 +1,213 @@
+name: Vanilla client join
+
+# Starts the real server for each protocol target, then launches the matching vanilla
+# Minecraft client straight into it. The probe downloads the client, its libraries and
+# its assets, joins with --quickPlayMultiplayer and watches the server log for
+# "joined the game". When the join fails the client log and the newest crash report
+# are uploaded as artifacts.
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+# Read-only token: the job checks out the repo and never writes back.
+permissions:
+  contents: read
+
+env:
+  EXTRACTOR_REPOSITORY: "https://github.com/melikeymen/terila-data-extractor.git"
+
+jobs:
+  join:
+    name: ${{ matrix.version }} vanilla client
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "26.3"
+            extractor_ref: "1.0.0-beta.1+26.3"
+          - version: "26.4"
+            extractor_ref: "1.1.0-rc"
+          - version: "26.4.1"
+            extractor_ref: "1.2.0-rc"
+
+    env:
+      MINECRAFT_VERSION: ${{ matrix.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The extracted data only depends on the extractor release, so it is cached per
+      # (minecraft version, extractor ref). The key is exact on purpose: no
+      # restore-keys fallback, so a stale extractor output is never reused and each
+      # version keeps a single entry for its newest extractor tag.
+      - name: Restore the extracted game data
+        id: game-input
+        uses: actions/cache/restore@v4
+        with:
+          path: input/${{ matrix.version }}
+          key: game-input-${{ matrix.version }}-${{ matrix.extractor_ref }}
+
+      # Same data production as update-status: the extractor tag decides which release
+      # is extracted and the output lands in that release's own input directory.
+      - name: Extract the game data into input/${{ matrix.version }}
+        if: steps.game-input.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "${{ matrix.extractor_ref }}" \
+            "$EXTRACTOR_REPOSITORY" "$RUNNER_TEMP/extractor"
+          cd "$RUNNER_TEMP/extractor"
+          ./gradlew --no-daemon extractAll
+          mkdir -p "$GITHUB_WORKSPACE/input"
+          mv build/extractor_output "$GITHUB_WORKSPACE/input/${{ matrix.version }}"
+
+      - name: Save the extracted game data
+        if: steps.game-input.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: input/${{ matrix.version }}
+          key: game-input-${{ matrix.version }}-${{ matrix.extractor_ref }}
+
+      - name: Configure and build terila
+        shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug \
+            -DINTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DTERILA_MC_TARGET=${{ matrix.version }} -S .
+          cmake --build build --parallel 4 --target terila
+
+      - name: Write the server configuration
+        shell: bash
+        run: |
+          cat > server.properties <<'EOF'
+          server-port=25565
+          online-mode=false
+          network-encryption=false
+          view-distance=4
+          simulation-distance=4
+          level-seed=42
+          level-type=normal
+          max-players=5
+          gamemode=1
+          log-level=info
+          EOF
+          echo "eula=true" > eula.txt
+
+      - name: Start the server
+        shell: bash
+        run: |
+          ./build/terila > server.log 2>&1 &
+          echo $! > server.pid
+          for i in $(seq 1 120); do
+            if grep -q "listening on" server.log; then
+              echo "server is up"
+              exit 0
+            fi
+            if ! kill -0 "$(cat server.pid)" 2>/dev/null; then
+              echo "server exited during startup" >&2
+              cat server.log >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "server did not start listening" >&2
+          cat server.log >&2
+          exit 1
+
+      # The runner has no GPU: Xvfb gives the client a display and Mesa's llvmpipe
+      # provides the OpenGL 3.2+ context LWJGL needs.
+      - name: Install the headless GL stack
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libgl1-mesa-dri libegl-mesa0 libglx-mesa0 libglib2.0-0 libx11-6 libxrandr2 libxrender1 libxtst6 libxi6 libxcursor1 libxinerama1 libxfixes3 mesa-utils libgl1-mesa-dev mesa-vulkan-drivers libvulkan1 vulkan-tools
+
+      # Diagnostic: glxinfo -B proves llvmpipe direct rendering works and the full
+      # dump shows the FBConfigs SDL matches against; vulkaninfo shows whether
+      # lavapipe offers a usable WSI surface for the Vulkan backend.
+      - name: Check the GL and Vulkan stacks
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             bash -c 'glxinfo -B; echo "=== visuals ==="; glxinfo | grep -A40 -i "visual" | head -60'
+          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             vulkaninfo --summary | head -40 || true
+
+      # Replicates SDL's glXChooseFBConfig query for the client's GL window so
+      # the failing attribute is visible instead of guessed.
+      - name: Probe the GLX FBConfig match
+        run: |
+          gcc tools/ci/glx_probe.c -o "$RUNNER_TEMP/glx_probe" -lGL -lX11
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             "$RUNNER_TEMP/glx_probe"
+
+      - name: Join with the vanilla client
+        shell: bash
+        id: probe
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          # SDL3's GLX path requests an sRGB-capable FBConfig that llvmpipe on
+          # Xvfb cannot provide (glx_probe shows 0 matches), and a 32-bit
+          # Xvfb screen leaves SDL with no video device at all. Try SDL's
+          # offscreen driver with Mesa's surfaceless EGL platform instead —
+          # no X server involved — and keep the xvfb path as a fallback.
+          status=0
+          SDL_VIDEODRIVER=offscreen EGL_PLATFORM=surfaceless \
+            python tools/ci/vanilla_client_probe.py \
+            --version "${{ matrix.version }}" \
+            --host 127.0.0.1 --port 25565 \
+            --server-log server.log \
+            --workdir "$RUNNER_TEMP/probe" \
+            --timeout 900 || status=$?
+          if [ $status -ne 0 ]; then
+            # The fallback reuses the same workdir and would overwrite these.
+            cp "$RUNNER_TEMP/probe/client-stdout.log" \
+               "$RUNNER_TEMP/client-offscreen-stdout.log" 2>/dev/null || true
+            cp "$RUNNER_TEMP/probe/crash-report.txt" \
+               "$RUNNER_TEMP/client-offscreen-crash.txt" 2>/dev/null || true
+            cp "$RUNNER_TEMP/probe/client-latest.log" \
+               "$RUNNER_TEMP/client-offscreen-latest.log" 2>/dev/null || true
+          fi
+          if [ $status -eq 0 ]; then
+            exit 0
+          fi
+          SDL_VIDEODRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 \
+            python tools/ci/vanilla_client_probe.py \
+            --version "${{ matrix.version }}" \
+            --host 127.0.0.1 --port 25565 \
+            --server-log server.log \
+            --workdir "$RUNNER_TEMP/probe" \
+            --timeout 300 --xvfb --xvfb-depth 24
+
+      - name: Stop the server
+        if: always()
+        shell: bash
+        run: |
+          kill "$(cat server.pid)" 2>/dev/null || pkill -f "build/terila" 2>/dev/null || true
+
+      - name: Upload the join report and crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanilla-join-${{ matrix.version }}
+          path: |
+            ${{ github.workspace }}/server.log
+            ${{ runner.temp }}/probe/crash-report.txt
+            ${{ runner.temp }}/probe/client-latest.log
+            ${{ runner.temp }}/probe/client-stdout.log
+            ${{ runner.temp }}/client-offscreen-stdout.log
+            ${{ runner.temp }}/client-offscreen-crash.txt
+            ${{ runner.temp }}/client-offscreen-latest.log
+          if-no-files-found: ignore
