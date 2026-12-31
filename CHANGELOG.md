@@ -28,6 +28,14 @@ All notable changes to Terila, newest first. Format follows
   of hashing every vein cell in a set, and the decoration pass keeps a small per-thread
   memo of the surface heights it asks for border columns just outside the chunk ring.
 
+- The ore pass no longer runs the target rule tree for every vein cell: ore features whose
+  targets are plain block or tag rules get a sorted state-to-output table built once at load,
+  applied to both veins and scattered ore. Block predicates from placement modifiers also use
+  a flat state list, the solid and sturdy-face tests read a dense tag table instead of a hash
+  set, and the decoration pass now looks up the memoized height arrays of all nine ring
+  origins before scanning any column, so vein probes outside their origin chunk no longer
+  rescan full terrain columns.
+
 ### Fixed
 
 - `/effect give` and `/effect clear` now ask the server for the effect names, so the effect

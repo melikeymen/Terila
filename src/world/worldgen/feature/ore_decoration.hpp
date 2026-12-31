@@ -341,9 +341,7 @@ namespace terila::world::worldgen {
             build_tag_tables();
             build_features();
             for (OreFeature& feature : features_) {
-                for (Target& target : feature.targets) {
-                    target.where.finalize();
-                }
+                build_simple_targets(feature);
             }
             build_order();
             loaded_ = !features_.empty() && !steps_.empty();
@@ -378,11 +376,17 @@ namespace terila::world::worldgen {
             pass.no_leaves_heights.resize(256);
             pass.floor_tag = &floor_tag_;
             pass.no_leaves_tag = &no_leaves_tag_;
+            pass.floor_dense = &floor_dense_;
             static thread_local RegionTable region_storage;
             region_storage.clear();
             pass.region = &region_storage;
             for (auto& cache : pass.height_cache) {
                 cache.assign(4096, std::make_pair(0ull, 0));
+            }
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    ensure_heights(pass, (view.cx + dx) * 16, (view.cz + dz) * 16);
+                }
             }
 
             // Features can write past their own chunk, so blocks from a surrounding
@@ -406,6 +410,7 @@ namespace terila::world::worldgen {
             pass.overlay = &overlay;
             pass.floor_tag = &floor_tag_;
             pass.no_leaves_tag = &no_leaves_tag_;
+            pass.floor_dense = &floor_dense_;
             pass.origin_x = view.cx * 16;
             pass.origin_z = view.cz * 16;
             for (const FreezeFeature& feature : freezes_) {
@@ -438,6 +443,7 @@ namespace terila::world::worldgen {
             bool run_freeze = true;
             const std::unordered_set<std::int32_t>* floor_tag = nullptr;
             const std::unordered_set<std::int32_t>* no_leaves_tag = nullptr;
+            const std::vector<std::uint8_t>* floor_dense = nullptr;
             std::array<std::vector<std::pair<std::uint64_t, int>>, 3> height_cache;
             // Writes from every origin in the ring, including the cells of neighbouring
             // chunks that a later origin can read again.
@@ -824,6 +830,18 @@ namespace terila::world::worldgen {
             }
         }
 
+        static bool flat_contains(const std::vector<std::int32_t>& flat, std::int32_t value) {
+            if (flat.size() <= 8) {
+                for (const std::int32_t entry : flat) {
+                    if (entry == value) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            return std::binary_search(flat.begin(), flat.end(), value);
+        }
+
         // One rule of a target: the game tests the block a vein is about to replace against a
         // small tree of predicates rather than against a single block.
         struct Predicate {
@@ -852,15 +870,7 @@ namespace terila::world::worldgen {
                 case Kind::Tag:
                 case Kind::Block:
                     if (!flat.empty()) {
-                        if (flat.size() <= 8) {
-                            for (const std::int32_t value : flat) {
-                                if (value == state) {
-                                    return true;
-                                }
-                            }
-                            return false;
-                        }
-                        return std::binary_search(flat.begin(), flat.end(), state);
+                        return flat_contains(flat, state);
                     }
                     return states.find(state) != states.end();
                 case Kind::Height:
@@ -904,6 +914,9 @@ namespace terila::world::worldgen {
 
             Kind kind = Kind::Never;
             std::unordered_set<std::int32_t> states;
+            // Sorted copy of the states, built once after load so a match scans a flat
+            // range instead of hashing the cell state.
+            std::vector<std::int32_t> flat;
             int dx = 0;
             int dy = 0;
             int dz = 0;
@@ -911,6 +924,17 @@ namespace terila::world::worldgen {
 
             bool matches(const Pass& pass, int x, int y, int z) const;
         };
+
+        static bool floor_state(const Pass& pass, std::int32_t state) {
+            if (state < 0) {
+                return false;
+            }
+            if (pass.floor_dense != nullptr && !pass.floor_dense->empty()) {
+                return static_cast<std::size_t>(state) < pass.floor_dense->size() &&
+                    (*pass.floor_dense)[static_cast<std::size_t>(state)] != 0;
+            }
+            return pass.floor_tag != nullptr && pass.floor_tag->find(state) != pass.floor_tag->end();
+        }
 
         // One placement modifier. The order the data lists them in is the order the game runs
         // them, and every one of them may draw from the feature's stream.
@@ -1050,6 +1074,9 @@ namespace terila::world::worldgen {
             float discard = 0.0f;
             bool scattered = false;
             std::vector<Target> targets;
+            // When every target is a plain block or tag rule, this sorted table maps a block
+            // state straight to the vein's output state, keeping the target order for ties.
+            std::vector<std::pair<std::int32_t, std::int32_t>> simple;
             std::vector<Modifier> modifiers;
             std::vector<std::uint8_t> biomes;
         };
@@ -2144,6 +2171,8 @@ namespace terila::world::worldgen {
             else if (type == "minecraft:inside_world_bounds") {
                 predicate.kind = BlockPredicate::Kind::InsideWorldBounds;
             }
+            predicate.flat.assign(predicate.states.begin(), predicate.states.end());
+            std::sort(predicate.flat.begin(), predicate.flat.end());
             return predicate;
         }
 
@@ -3961,6 +3990,40 @@ namespace terila::world::worldgen {
             return !feature.targets.empty();
         }
 
+        // Finalizes the target predicates and builds the flat state table when every rule is
+        // a plain block or tag test.
+        static void build_simple_targets(OreFeature& feature) {
+            bool simple = !feature.targets.empty();
+            for (Target& target : feature.targets) {
+                target.where.finalize();
+                if ((target.where.kind != Predicate::Kind::Tag &&
+                    target.where.kind != Predicate::Kind::Block) ||
+                    target.where.flat.empty()) {
+                    simple = false;
+                }
+            }
+            feature.simple.clear();
+            if (!simple) {
+                return;
+            }
+            for (const Target& target : feature.targets) {
+                for (const std::int32_t state : target.where.flat) {
+                    feature.simple.emplace_back(state, target.state);
+                }
+            }
+            std::stable_sort(feature.simple.begin(), feature.simple.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
+
+        static std::int32_t simple_target(const OreFeature& feature, std::int32_t state) {
+            const auto& simple = feature.simple;
+            const auto it = std::lower_bound(simple.begin(), simple.end(), state,
+                [](const std::pair<std::int32_t, std::int32_t>& entry, std::int32_t value) {
+                    return entry.first < value;
+                });
+            return it != simple.end() && it->first == state ? it->second : -1;
+        }
+
         // The sequence feature: a non-empty list of inline placed features. Only ore,
         // scattered ore and single block components are grown here; a sequence with any other
         // component is rejected whole so the remaining components never run out of step.
@@ -3999,6 +4062,7 @@ namespace terila::world::worldgen {
                     if (!parse_ore_feature(*target, feature.name, step.ore)) {
                         return false;
                     }
+                    build_simple_targets(step.ore);
                 }
                 else if (type == "minecraft:lake") {
                     step.kind = SequenceStep::Kind::Lake;
@@ -6166,34 +6230,49 @@ namespace terila::world::worldgen {
             int height = view.min_y - 1;
             const int chunk_x = x >> 4;
             const int chunk_z = z >> 4;
-            const std::int32_t* ring_blocks = nullptr;
+            bool resolved = false;
             if (view.terrain_ring != nullptr && std::abs(chunk_x - view.cx) <= 1 &&
                 std::abs(chunk_z - view.cz) <= 1) {
-                ring_blocks = view.terrain_ring->blocks[
-                    chunk_z - view.cz + 1][chunk_x - view.cx + 1];
-            }
-            if ((ring_blocks != nullptr || view.terrain_at) &&
-                std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1) {
-                const bool fluids = kind_index != 0;
-                const bool no_leaves = kind_index == 2 && !no_leaves_tag_.empty();
-                for (int y = view.world_top - 1; y >= view.min_y; --y) {
-                    const std::int32_t state = ring_blocks != nullptr
-                        ? ring_blocks[static_cast<std::size_t>(y - view.min_y) * 256 +
-                            static_cast<std::size_t>(z & 15) * 16 +
-                            static_cast<std::size_t>(x & 15)]
-                        : view.terrain_at(x, y, z);
-                    if (state < 0) {
-                        continue;
-                    }
-                    if ((no_leaves ? no_leaves_tag_contains(state) : floor_tag_contains(state)) ||
-                        (fluids && (state == view.water || state == view.lava))) {
-                        height = y;
-                        break;
-                    }
+                if (const HeightMemo::Slot* slot = find_origin_heights(view, chunk_x,
+                    chunk_z)) {
+                    const std::size_t index = static_cast<std::size_t>(z & 15) * 16 +
+                        static_cast<std::size_t>(x & 15);
+                    const int* table = kind_index == 1 ? slot->motion.data()
+                        : kind_index == 2 ? slot->no_leaves.data() : slot->floor.data();
+                    height = table[index];
+                    resolved = true;
                 }
             }
-            else if (view.column_top) {
-                height = view.column_top(x, z);
+            if (!resolved) {
+                const std::int32_t* ring_blocks = nullptr;
+                if (view.terrain_ring != nullptr && std::abs(chunk_x - view.cx) <= 1 &&
+                    std::abs(chunk_z - view.cz) <= 1) {
+                    ring_blocks = view.terrain_ring->blocks[
+                        chunk_z - view.cz + 1][chunk_x - view.cx + 1];
+                }
+                if ((ring_blocks != nullptr || view.terrain_at) &&
+                    std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1) {
+                    const bool fluids = kind_index != 0;
+                    const bool no_leaves = kind_index == 2 && !no_leaves_tag_.empty();
+                    for (int y = view.world_top - 1; y >= view.min_y; --y) {
+                        const std::int32_t state = ring_blocks != nullptr
+                            ? ring_blocks[static_cast<std::size_t>(y - view.min_y) * 256 +
+                                static_cast<std::size_t>(z & 15) * 16 +
+                                static_cast<std::size_t>(x & 15)]
+                            : view.terrain_at(x, y, z);
+                        if (state < 0) {
+                            continue;
+                        }
+                        if ((no_leaves ? no_leaves_tag_contains(state) : floor_tag_contains(state)) ||
+                            (fluids && (state == view.water || state == view.lava))) {
+                            height = y;
+                            break;
+                        }
+                    }
+                }
+                else if (view.column_top) {
+                    height = view.column_top(x, z);
+                }
             }
             for (std::size_t probe = 0; probe <= mask; ++probe) {
                 auto& entry = cache[(slot + probe) & mask];
@@ -9447,6 +9526,21 @@ namespace terila::world::worldgen {
                 const int py = y + dy;
                 const int pz = z + dz;
                 const std::int32_t state = current(pass, px, py, pz);
+                if (!feature.simple.empty()) {
+                    const std::int32_t replacement = simple_target(feature, state);
+                    if (replacement >= 0) {
+                        bool skip_air_check = true;
+                        if (feature.discard > 0.0f) {
+                            skip_air_check = feature.discard < 1.0f &&
+                                random.next_legacy_float() >= feature.discard;
+                        }
+                        if ((skip_air_check || !touches_air(pass, px, py, pz)) &&
+                            writable(pass, px, py, pz)) {
+                            write(pass, px, py, pz, replacement);
+                        }
+                    }
+                    continue;
+                }
                 for (const Target& target : feature.targets) {
                     if (!target.where.matches(state, py)) {
                         continue;
@@ -10155,6 +10249,26 @@ namespace terila::world::worldgen {
                 return false;
             }
             const std::int32_t state = current(pass, x, y, z);
+            if (!feature.simple.empty()) {
+                const std::int32_t replacement = simple_target(feature, state);
+                if (replacement < 0) {
+                    return false;
+                }
+                bool skip_air_check = true;
+                if (feature.discard > 0.0f) {
+                    if (feature.discard >= 1.0f) {
+                        skip_air_check = false;
+                    }
+                    else {
+                        skip_air_check = random.next_legacy_float() >= feature.discard;
+                    }
+                }
+                if (!skip_air_check && touches_air(pass, x, y, z)) {
+                    return false;
+                }
+                write(pass, x, y, z, replacement);
+                return true;
+            }
             for (const Target& target : feature.targets) {
                 if (!target.where.matches(state, y)) {
                     continue;
@@ -10198,6 +10312,31 @@ namespace terila::world::worldgen {
         static HeightMemo& thread_height_memo() {
             static thread_local HeightMemo memo;
             return memo;
+        }
+
+        const HeightMemo::Slot* find_origin_heights(const DecorationView& view, int chunk_x,
+            int chunk_z) const {
+            if (view.terrain_ring == nullptr) {
+                return nullptr;
+            }
+            const std::int32_t origin_x = chunk_x * 16;
+            const std::int32_t origin_z = chunk_z * 16;
+            const HeightMemo& memo = thread_height_memo();
+            for (const HeightMemo::Slot& slot : memo.slots) {
+                if (slot.valid && slot.salt == view.ring_salt &&
+                    slot.origin_x == origin_x && slot.origin_z == origin_z) {
+                    return &slot;
+                }
+            }
+            return nullptr;
+        }
+
+        void ensure_heights(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
+            if (load_heights(pass, origin_x, origin_z)) {
+                return;
+            }
+            fill_heights(pass, origin_x, origin_z);
+            store_heights(pass, origin_x, origin_z);
         }
 
         bool load_heights(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
@@ -10527,8 +10666,13 @@ namespace terila::world::worldgen {
         switch (kind) {
         case Kind::Block:
         case Kind::Fluid:
-        case Kind::Tag:
-            return states.find(OreDecoration::current(pass, px, py, pz)) != states.end();
+        case Kind::Tag: {
+            const std::int32_t state = OreDecoration::current(pass, px, py, pz);
+            if (!flat.empty()) {
+                return flat_contains(flat, state);
+            }
+            return states.find(state) != states.end();
+        }
         case Kind::Always:
             return true;
         case Kind::InsideWorldBounds:
@@ -10543,8 +10687,7 @@ namespace terila::world::worldgen {
             // A block without collision, such as glow lichen or a plant, is not solid. The
             // motion-blocking tag of the terrain stands in for collision where the pass has
             // no block shapes.
-            return pass.floor_tag == nullptr ||
-                pass.floor_tag->find(state) != pass.floor_tag->end();
+            return pass.floor_tag == nullptr || floor_state(pass, state);
         }
         case Kind::SturdyFace: {
             const std::int32_t state = OreDecoration::current(pass, px, py, pz);
@@ -10552,8 +10695,7 @@ namespace terila::world::worldgen {
                 state == pass.view->lava) {
                 return false;
             }
-            return pass.floor_tag != nullptr &&
-                pass.floor_tag->find(state) != pass.floor_tag->end();
+            return pass.floor_tag != nullptr && floor_state(pass, state);
         }
         case Kind::All:
             for (const auto& child : children) {
