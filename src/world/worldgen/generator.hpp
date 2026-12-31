@@ -1186,7 +1186,7 @@ namespace terila::world::worldgen {
         // generated (or was just generated) has one: a lone block read samples its own cell
         // instead of paying for a whole chunk, which is what the game does as well.
         struct GridCache {
-            static constexpr int kSlots = 9;
+            static constexpr int kSlots = 32;
 
             struct Slot {
                 std::uint64_t world = 0;
@@ -1416,7 +1416,7 @@ namespace terila::world::worldgen {
         // rooted in a neighbour chunk can scan the cave it grows in. The cache also serves
         // the neighbour when its own turn to generate comes, paying the fill and carve once.
         struct TerrainCache {
-            static constexpr int kSlots = 16;
+            static constexpr int kSlots = 128;
 
             struct Slot {
                 std::uint64_t world = 0;

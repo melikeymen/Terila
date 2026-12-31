@@ -19,6 +19,11 @@ All notable changes to Terila, newest first. Format follows
   now index dense tables, and the decoration pass remembers the three height arrays of an
   origin across chunks in the ring instead of scanning its 256 columns for every view chunk.
 
+- The terrain and density grid caches now keep 128 terrain chunks and 32 grids per worker
+  instead of 16 and 9, so a chunk decorating its 3 by 3 ring reuses the neighbour terrain
+  already built instead of regenerating it. Square 8 went from 95.4 to about 45 ms per
+  chunk on the development machine, roughly 2x faster than the previous pass.
+
 ### Fixed
 
 - `/effect give` and `/effect clear` now ask the server for the effect names, so the effect
