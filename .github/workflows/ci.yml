@@ -1,0 +1,111 @@
+name: build & test
+
+# One job per platform+compiler runs every Minecraft version sequentially in
+# a shared build directory: ccache carries unchanged objects between
+# versions, each version is tested and (on Linux) joined by the vanilla
+# client against the just-built binary, and any failure fails the job
+# immediately.
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EXTRACTOR_REPOSITORY: "https://github.com/melikeymen/terila-data-extractor.git"
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            label: g++
+          - os: ubuntu-latest
+            cc: clang
+            cxx: clang++
+            label: clang++
+          - os: windows-latest
+            cc: cl
+            cxx: cl
+            label: cl
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
+        with:
+          python-version: "3.12"
+
+      # All three extractor releases feed one cache entry; a ref bump
+      # invalidates the bundle and re-extracts everything.
+      - name: Restore the extracted game data
+        id: game-input
+        uses: actions/cache/restore@v4
+        with:
+          path: input
+          key: game-input-bundle-263-1.0.0-beta.1+26.3-264-1.1.0-rc-2641-1.2.0-rc
+
+      - name: Extract the game data
+        if: steps.game-input.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -e
+          for spec in "26.3 1.0.0-beta.1+26.3" "26.4 1.1.0-rc" "26.4.1 1.2.0-rc"; do
+            set -- $spec
+            ver="$1"; ref="$2"
+            if [ -f "input/$ver/_meta.json" ]; then continue; fi
+            git clone --depth 1 --branch "$ref" \
+              "$EXTRACTOR_REPOSITORY" "$RUNNER_TEMP/extractor-$ver"
+            (cd "$RUNNER_TEMP/extractor-$ver" && ./gradlew --no-daemon extractAll)
+            mkdir -p input
+            mv "$RUNNER_TEMP/extractor-$ver/build/extractor_output" "input/$ver"
+          done
+
+      - name: Save the extracted game data
+        if: steps.game-input.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: input
+          key: game-input-bundle-263-1.0.0-beta.1+26.3-264-1.1.0-rc-2641-1.2.0-rc
+
+      # ccache makes the 2nd/3rd version builds cheap: the compile define
+      # change rebuilds every TU, but identical preprocessed output hits.
+      # The Mesa/Xvfb stack serves the vanilla client's GL fallback path.
+      - name: Install ccache and the headless GL stack
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ccache xvfb libgl1 libgl1-mesa-dri \
+            libegl-mesa0 libegl1 libegl-dev libglvnd0 libglx0 libopengl0 libglx-mesa0 libglib2.0-0 libx11-6 libxrandr2 \
+            libxrender1 libxtst6 libxi6 libxcursor1 libxinerama1 libxfixes3 \
+            mesa-vulkan-drivers libvulkan1
+
+      - name: Run the version matrix
+        shell: bash
+        run: bash tools/ci/platform_matrix.sh ${{ matrix.os == 'windows-latest' && 'windows' || 'ubuntu' }} ${{ matrix.cc }} ${{ matrix.cxx }} "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/join-logs"
+
+      - name: Upload join logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: join-logs-${{ matrix.os }}-${{ matrix.label }}
+          path: join-logs/
+          if-no-files-found: ignore
