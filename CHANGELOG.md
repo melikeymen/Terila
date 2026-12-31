@@ -5,6 +5,14 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The redstone lamp off delay is verified against the vanilla `RedstoneLampBlock`
+  scheduled tick: the lamp still takes four ticks to go dark after losing power,
+  matching the `scheduleTick(..., 4)` the game uses, and the scheduled turn-off
+  re-checks the signal so a lamp powered again inside the window stays lit. A new
+  timing-exact test covers the hold restarting when power returns mid-window.
+
 ## [v0.27.0] — 2026-12-31
 
 ### Performance
