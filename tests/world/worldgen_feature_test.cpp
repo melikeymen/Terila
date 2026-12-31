@@ -70,6 +70,15 @@ namespace {
         GTEST_SKIP() << "input/ with the worldgen data is missing";  \
     }
 
+    // The exact-count snapshots were captured on the 26.4.1 vanilla data.
+    // Later releases added the ice cave features and earlier ones lack them,
+    // and the feature registry order feeds the decoration stream, so the same
+    // seed legitimately decorates differently on other targets.
+#define REQUIRE_WORLDGEN_SNAPSHOT()                                  \
+    if (!TERILA_MC_IS(26, 4, 1)) {                                   \
+        GTEST_SKIP() << "snapshot counts are captured on 26.4.1 data"; \
+    }
+
     const terila::data::RegistryData& registry() {
         static terila::data::RegistryData data;
         static const bool loaded = [] {
@@ -364,6 +373,7 @@ TEST(PatchVegetationOrderTest, KeepsInsertionOrderInsideABucket) {
 
 TEST(PatchVegetationTest, MossFloorGrowsTheWeightedPlants) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int lush_caves = decoration.decoration.biome_id("minecraft:lush_caves");
     ASSERT_GE(lush_caves, 0);
@@ -481,6 +491,7 @@ TEST(PatchVegetationTest, MossCeilingHangsCaveVines) {
 
 TEST(PatchVegetationTest, PaleGardenPatchGrowsPaleMossVegetation) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int pale_garden = decoration.decoration.biome_id("minecraft:pale_garden");
     ASSERT_GE(pale_garden, 0);
@@ -554,6 +565,7 @@ TEST(PatchVegetationTest, ClayPoolFloodsItsEnclosedColumns) {
 
 TEST(OreDecorationTest, StoneCarriesTheOverworldOreVeins) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int plains = decoration.decoration.biome_id("minecraft:plains");
     ASSERT_GE(plains, 0);
@@ -784,6 +796,7 @@ TEST(WaterFeatureTest, DisksPaintTheOceanFloor) {
 
 TEST(NetherOreTest, NetherrackCarriesTheNetherOreVeins) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int wastes = decoration.decoration.biome_id("minecraft:nether_wastes");
     ASSERT_GE(wastes, 0);
@@ -902,6 +915,7 @@ TEST(WaterFeatureTest, SwampGrowsItsSeagrassMix) {
 
 TEST(OreDecorationTest, DeepslateCarriesTheDeepOreVariants) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int plains = decoration.decoration.biome_id("minecraft:plains");
     ASSERT_GE(plains, 0);
@@ -1341,6 +1355,7 @@ TEST(PatchVegetationTest, PaleMossPatchSkipsBedrockFloor) {
 
 TEST(PatchVegetationTest, CaveVinesHangInContiguousChains) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int lush_caves = decoration.decoration.biome_id("minecraft:lush_caves");
     ASSERT_GE(lush_caves, 0);
@@ -1657,6 +1672,7 @@ TEST(WaterFeatureTest, MangroveGrassDiskMakesGrassOnDryMud) {
 
 TEST(WaterFeatureTest, MangroveGrassDiskFallsBackToDirtUnderWater) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int mangrove = decoration.decoration.biome_id("minecraft:mangrove_swamp");
     ASSERT_GE(mangrove, 0);
@@ -2432,6 +2448,7 @@ TEST(OverworldFeatureTest, PointedDripstoneGrowsFromCaveFloor) {
 
 TEST(OverworldFeatureTest, IceCaveOreSequencePlacesCoalOre) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int biome = decoration.decoration.biome_id("minecraft:ice_caves");
     ASSERT_GE(biome, 0);
@@ -2479,6 +2496,7 @@ TEST(OverworldFeatureTest, DesertFossilPlacesBoneBlocks) {
 
 TEST(OverworldFeatureTest, IcicleClusterGrowsFromPackedIceCeiling) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int biome = decoration.decoration.biome_id("minecraft:ice_caves");
     ASSERT_GE(biome, 0);
@@ -2514,6 +2532,7 @@ TEST(OverworldFeatureTest, IcicleClusterGrowsFromPackedIceCeiling) {
 
 TEST(OverworldFeatureTest, LargeDripstoneFillsCaveWithDripstone) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int biome = decoration.decoration.biome_id("minecraft:dripstone_caves");
     ASSERT_GE(biome, 0);
@@ -2601,6 +2620,7 @@ TEST(WaterFeatureTest, IcebergRisesAboveTheSeaSurface) {
 
 TEST(OverworldFeatureTest, CrevasseCutsBrittleIceIntoStone) {
     REQUIRE_WORLDGEN_DATA();
+    REQUIRE_WORLDGEN_SNAPSHOT();
     Decoration decoration = make_decoration(12345);
     const int biome = decoration.decoration.biome_id("minecraft:ice_caves");
     ASSERT_GE(biome, 0);
