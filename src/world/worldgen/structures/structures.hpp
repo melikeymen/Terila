@@ -176,9 +176,12 @@ namespace terila::world::worldgen {
                         biomes.push_back(id);
                     }
                 }
-                if (!biome_names.empty() && biomes.empty()) {
-                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is left "
-                        "out", kind.id);
+                if (biomes.empty()) {
+                    // No resolved biome means either the data names biomes this build
+                    // does not know or the structure has no biome list at all; either
+                    // way an empty set must not fall through to "every biome".
+                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is "
+                        "left out", kind.id);
                     continue;
                 }
                 const int weight = member_weight(kind.set_id, kind.id);
@@ -218,9 +221,9 @@ namespace terila::world::worldgen {
                         biomes.push_back(id);
                     }
                 }
-                if (!spec.biome_names.empty() && biomes.empty()) {
-                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is left "
-                        "out", spec.id);
+                if (biomes.empty()) {
+                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is "
+                        "left out", spec.id);
                     continue;
                 }
                 jigsaws_.emplace_back(spec, spread, std::move(biomes), resolve, rotate_);
@@ -248,9 +251,9 @@ namespace terila::world::worldgen {
                         biomes.push_back(id);
                     }
                 }
-                if (!spec.biome_names.empty() && biomes.empty()) {
-                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is left "
-                        "out", spec.id);
+                if (biomes.empty()) {
+                    LOG_WARN(Chunk, "worldgen: no biome of {} resolves, the structure is "
+                        "left out", spec.id);
                     continue;
                 }
                 const int weight = member_weight(spec.set_id, spec.id);
