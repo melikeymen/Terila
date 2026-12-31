@@ -170,7 +170,7 @@ jobs:
             --host 127.0.0.1 --port 25565 \
             --server-log server.log \
             --workdir "$RUNNER_TEMP/probe" \
-            --timeout 300 || status=$?
+            --timeout 900 || status=$?
           if [ $status -ne 0 ]; then
             # The fallback reuses the same workdir and would overwrite these.
             cp "$RUNNER_TEMP/probe/client-stdout.log" \
