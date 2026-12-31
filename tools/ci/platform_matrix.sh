@@ -1,47 +1,40 @@
 #!/usr/bin/env bash
-# Runs the whole CI matrix for one platform inside a single job.
+# Runs every Minecraft version for ONE compiler inside a single job:
 #
-#   platform_matrix.sh <ubuntu|windows> <results-dir> <workspace>
+#   platform_matrix.sh <ubuntu|windows> <c-compiler> <cxx-compiler> <workspace> <join-logs-dir>
 #
-# For every compiler and every Minecraft version it configures, builds,
-# tests and (Linux only) joins with the vanilla client — sequentially, in
-# the same per-compiler build directory, so ccache and unchanged objects
-# carry over between versions. Each variant's outcome is written to
-# <results-dir>/<version>__<compiler>__<os>.txt for the status jobs.
-set -uo pipefail
+# Versions build sequentially in the same build directory so ccache carries
+# unchanged objects between them. Any failure aborts the script immediately
+# (set -e) — the job fails fast instead of reporting partial matrices.
+# On Linux each version also joins with the vanilla client against the
+# just-built binary.
+set -euo pipefail
 
 OS="$1"
-RESULTS="$2"
-WS="$3"
+CC="$2"
+CXX="$3"
+WS="$4"
+JOINLOGS="$5"
 VERSIONS="26.3 26.4 26.4.1"
-mkdir -p "$RESULTS"
+BUILD="$WS/build"
+mkdir -p "$JOINLOGS"
 
-if [ "$OS" = "ubuntu" ]; then
-  OSNAME="ubuntu-latest"
-  # dir-name : C compiler : CXX compiler : status-check label
-  PAIRS="gcc:gcc:g++:g++ clang:clang:clang++:clang++"
-else
-  OSNAME="windows-latest"
-  PAIRS="cl:cl:cl:cl"
-fi
-
-fail=0
-
-run_ctest() { # <build-dir>
+run_ctest() {
   if [ "$OS" = "windows" ]; then
-    ctest --test-dir "$1" --build-config Debug --output-on-failure
+    ctest --test-dir "$BUILD" --build-config Debug --output-on-failure
   else
-    ctest --test-dir "$1" --output-on-failure
+    ctest --test-dir "$BUILD" --output-on-failure
   fi
 }
 
 # Starts the just-built server in a private directory (so world/config
-# state never leaks between variants), waits for the listen line, runs the
+# state never leaks between versions), waits for the listen line, runs the
 # vanilla client probe and always stops the server again.
-join_test() { # <version> <terila-binary> <key>
-  local ver="$1" bin="$2" key="$3"
-  local srv="$RUNNER_TEMP/serve-$key"
+join_test() { # <version>
+  local ver="$1"
+  local srv="$RUNNER_TEMP/serve-$ver"
   local probe="$RUNNER_TEMP/probe-$ver"
+  local key="$ver"
   mkdir -p "$srv"
   cat > "$srv/server.properties" <<'EOF'
 server-port=25565
@@ -56,7 +49,7 @@ gamemode=1
 log-level=info
 EOF
   echo "eula=true" > "$srv/eula.txt"
-  (cd "$srv" && "$bin" > server.log 2>&1 & echo $! > server.pid)
+  (cd "$srv" && "$BUILD/terila" > server.log 2>&1 & echo $! > server.pid)
 
   local up=0
   for _ in $(seq 1 120); do
@@ -85,66 +78,42 @@ EOF
     --server-log "$srv/server.log" \
     --workdir "$probe" --timeout 900 || status=$?
   if [ "$status" -ne 0 ]; then
-    mkdir -p "$RESULTS/$key.join"
-    cp "$probe/client-stdout.log" "$RESULTS/$key.join/client-offscreen-stdout.log" 2>/dev/null || true
-    cp "$probe/crash-report.txt" "$RESULTS/$key.join/client-offscreen-crash.txt" 2>/dev/null || true
-    cp "$probe/client-latest.log" "$RESULTS/$key.join/client-offscreen-latest.log" 2>/dev/null || true
-    cp "$srv/server.log" "$RESULTS/$key.join/server.log" 2>/dev/null || true
+    mkdir -p "$JOINLOGS/$key"
+    cp "$probe/client-stdout.log" "$JOINLOGS/$key/client-offscreen-stdout.log" 2>/dev/null || true
+    cp "$probe/crash-report.txt" "$JOINLOGS/$key/client-offscreen-crash.txt" 2>/dev/null || true
+    cp "$probe/client-latest.log" "$JOINLOGS/$key/client-offscreen-latest.log" 2>/dev/null || true
+    cp "$srv/server.log" "$JOINLOGS/$key/server.log" 2>/dev/null || true
     SDL_VIDEODRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 \
       python "$WS/tools/ci/vanilla_client_probe.py" \
       --version "$ver" --host 127.0.0.1 --port 25565 \
       --server-log "$srv/server.log" \
       --workdir "$probe" --timeout 300 || status=$?
-    cp "$probe/client-stdout.log" "$RESULTS/$key.join/client-xvfb-stdout.log" 2>/dev/null || true
+    cp "$probe/client-stdout.log" "$JOINLOGS/$key/client-xvfb-stdout.log" 2>/dev/null || true
+    cp "$srv/server.log" "$JOINLOGS/$key/server.log" 2>/dev/null || true
   fi
 
   kill "$(cat "$srv/server.pid" 2>/dev/null)" 2>/dev/null || true
   sleep 1
-  pkill -f "serve-$key" 2>/dev/null || true
   return "$status"
 }
 
-for spec in $PAIRS; do
-  IFS=: read -r bdir cc cxx label <<< "$spec"
-  builddir="$WS/build/$bdir"
-  for ver in $VERSIONS; do
-    key="${ver}__${label}__${OSNAME}"
-    echo "================ $key ================"
-    vfail=0
+cfg_args=(-DCMAKE_BUILD_TYPE=Debug -DINTERPROCEDURAL_OPTIMIZATION=OFF
+          -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX")
+if [ "$OS" = "ubuntu" ]; then
+  cfg_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache
+             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+fi
 
-    cfg_args=(-DCMAKE_BUILD_TYPE=Debug -DINTERPROCEDURAL_OPTIMIZATION=OFF
-              -DTERILA_MC_TARGET="$ver"
-              -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx")
-    if [ "$OS" = "ubuntu" ]; then
-      cfg_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache
-                 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
-    fi
-
-    if ! cmake -B "$builddir" "${cfg_args[@]}" -S "$WS"; then
-      vfail=1
-    else
-      if [ "$OS" = "windows" ]; then
-        cmake --build "$builddir" --config Debug --parallel 3 || vfail=1
-      else
-        cmake --build "$builddir" --parallel 3 || vfail=1
-      fi
-    fi
-
-    if [ "$vfail" -eq 0 ] && ! run_ctest "$builddir"; then
-      vfail=1
-    fi
-
-    if [ "$vfail" -eq 0 ] && [ "$OS" = "ubuntu" ]; then
-      join_test "$ver" "$builddir/terila" "$key" || vfail=1
-    fi
-
-    if [ "$vfail" -eq 0 ]; then
-      echo "success" > "$RESULTS/$key.txt"
-    else
-      echo "failure" > "$RESULTS/$key.txt"
-      fail=1
-    fi
-  done
+for ver in $VERSIONS; do
+  echo "================ $ver ($CC/$CXX) ================"
+  cmake -B "$BUILD" "${cfg_args[@]}" -DTERILA_MC_TARGET="$ver" -S "$WS"
+  if [ "$OS" = "windows" ]; then
+    cmake --build "$BUILD" --config Debug --parallel 3
+  else
+    cmake --build "$BUILD" --parallel 3
+  fi
+  run_ctest
+  if [ "$OS" = "ubuntu" ]; then
+    join_test "$ver"
+  fi
 done
-
-exit "$fail"
