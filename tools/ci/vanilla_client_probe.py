@@ -133,6 +133,10 @@ def prepare_client(vjson: dict, work: Path) -> dict:
     for d in (client_dir, libs_dir, natives_dir, assets_dir, game_dir):
         d.mkdir(parents=True, exist_ok=True)
 
+    # A fresh game dir triggers the accessibility onboarding screen, which
+    # waits for clicks forever and keeps quickPlay from ever connecting.
+    (game_dir / "options.txt").write_text("onboardAccessibility:false\n")
+
     dl = vjson["downloads"]["client"]
     client_jar = fetch(dl["url"], client_dir / f"client-{version}.jar", dl["sha1"])
 
