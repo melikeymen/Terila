@@ -148,7 +148,7 @@ jobs:
       # the failing attribute is visible instead of guessed.
       - name: Probe the GLX FBConfig match
         run: |
-          gcc tools/ci/glx_probe.c -o "$RUNNER_TEMP/glx_probe" -lGL
+          gcc tools/ci/glx_probe.c -o "$RUNNER_TEMP/glx_probe" -lGL -lX11
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX +render"             "$RUNNER_TEMP/glx_probe"
 
       - name: Join with the vanilla client
