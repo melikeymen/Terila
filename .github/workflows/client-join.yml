@@ -163,13 +163,26 @@ jobs:
           # Xvfb screen leaves SDL with no video device at all. Try SDL's
           # offscreen driver with Mesa's surfaceless EGL platform instead —
           # no X server involved — and keep the xvfb path as a fallback.
+          status=0
           SDL_VIDEODRIVER=offscreen EGL_PLATFORM=surfaceless \
             python tools/ci/vanilla_client_probe.py \
             --version "${{ matrix.version }}" \
             --host 127.0.0.1 --port 25565 \
             --server-log server.log \
             --workdir "$RUNNER_TEMP/probe" \
-            --timeout 300 || \
+            --timeout 300 || status=$?
+          if [ $status -ne 0 ]; then
+            # The fallback reuses the same workdir and would overwrite these.
+            cp "$RUNNER_TEMP/probe/client-stdout.log" \
+               "$RUNNER_TEMP/client-offscreen-stdout.log" 2>/dev/null || true
+            cp "$RUNNER_TEMP/probe/crash-report.txt" \
+               "$RUNNER_TEMP/client-offscreen-crash.txt" 2>/dev/null || true
+            cp "$RUNNER_TEMP/probe/client-latest.log" \
+               "$RUNNER_TEMP/client-offscreen-latest.log" 2>/dev/null || true
+          fi
+          if [ $status -eq 0 ]; then
+            exit 0
+          fi
           SDL_VIDEODRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 \
             python tools/ci/vanilla_client_probe.py \
             --version "${{ matrix.version }}" \
@@ -194,4 +207,7 @@ jobs:
             ${{ runner.temp }}/probe/crash-report.txt
             ${{ runner.temp }}/probe/client-latest.log
             ${{ runner.temp }}/probe/client-stdout.log
+            ${{ runner.temp }}/client-offscreen-stdout.log
+            ${{ runner.temp }}/client-offscreen-crash.txt
+            ${{ runner.temp }}/client-offscreen-latest.log
           if-no-files-found: ignore
