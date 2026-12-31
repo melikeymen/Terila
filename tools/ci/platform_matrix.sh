@@ -52,7 +52,11 @@ gamemode=1
 log-level=info
 EOF
   echo "eula=true" > "$srv/eula.txt"
-  (cd "$srv" && "$BUILD/terila" > server.log 2>&1 & echo $! > server.pid)
+  # The cd must live inside the backgrounded subshell: `cmd & echo $!` otherwise
+  # records the pid in the caller's cwd and the liveness check below reads a
+  # pid file that was never written where it looks.
+  (cd "$srv" && exec "$BUILD/terila" > server.log 2>&1) &
+  echo $! > "$srv/server.pid"
 
   local up=0
   for _ in $(seq 1 120); do
