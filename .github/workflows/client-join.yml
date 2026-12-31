@@ -157,12 +157,20 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
+          # SDL3's GLX path needs an ARGB visual, which a 24-bit Xvfb screen
+          # does not expose; try 32-bit first and fall back to 24.
           python tools/ci/vanilla_client_probe.py \
             --version "${{ matrix.version }}" \
             --host 127.0.0.1 --port 25565 \
             --server-log server.log \
             --workdir "$RUNNER_TEMP/probe" \
-            --timeout 300 --xvfb
+            --timeout 300 --xvfb --xvfb-depth 32 || \
+          python tools/ci/vanilla_client_probe.py \
+            --version "${{ matrix.version }}" \
+            --host 127.0.0.1 --port 25565 \
+            --server-log server.log \
+            --workdir "$RUNNER_TEMP/probe" \
+            --timeout 300 --xvfb --xvfb-depth 24
 
       - name: Stop the server
         if: always()

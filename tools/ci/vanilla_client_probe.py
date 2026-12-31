@@ -209,10 +209,11 @@ def prepare_client(vjson: dict, work: Path) -> dict:
 
 
 def launch_client(info: dict, host: str, port: int, work: Path,
-                  java: str, xvfb: bool) -> subprocess.Popen:
+                  java: str, xvfb: bool, xvfb_depth: int = 24) -> subprocess.Popen:
     cp = os.pathsep.join(str(p) for p in info["classpath"])
     uuid_str = str(uuid.uuid4())
-    cmd = (["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 +extension GLX +render"]
+    cmd = (["xvfb-run", "-a", "-s",
+            f"-screen 0 1280x720x{xvfb_depth} +extension GLX +render"]
            if xvfb else []) + [
         java,
         "-Xmx4G",
@@ -275,6 +276,8 @@ def main() -> int:
     ap.add_argument("--java", default=shutil.which("java") or "java")
     ap.add_argument("--xvfb", action="store_true",
                     help="wrap the client in xvfb-run for headless Linux runners")
+    ap.add_argument("--xvfb-depth", type=int, default=24,
+                    help="Xvfb screen depth; 32 exposes ARGB visuals SDL3 needs for GLX")
     args = ap.parse_args()
 
     work = args.workdir
@@ -282,7 +285,8 @@ def main() -> int:
     cache = work / "cache"
     info = prepare_client(load_version(args.version, cache), work)
 
-    proc = launch_client(info, args.host, args.port, work, args.java, args.xvfb)
+    proc = launch_client(info, args.host, args.port, work, args.java,
+                         args.xvfb, args.xvfb_depth)
     report = {"version": info["version"], "host": args.host, "port": args.port,
               "joined": False, "reason": "", "seconds": 0.0}
     start = time.time()
