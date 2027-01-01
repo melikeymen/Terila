@@ -7,6 +7,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Performance
 
+- Ore feature placement now answers its zoomed biome queries without rebuilding the eight
+  corner fiddle offsets for every anchor. The offsets live in the chunk ring table beside the
+  dense biome ids, and a small block cache keeps the answer across neighbouring chunk
+  generations that decorate the same origin again. In alternating runs, square 8 went from
+  49.2-51.5 to 48.2-50.5 ms per chunk, and the fastest round went from 3.10-3.25 to
+  3.04-3.12 seconds.
+
 - The geode shell now samples its two noise octaves over the whole block cube at once.
   The lattice floor changes only a few times per axis inside the cube, so the corner hashes
   are prepared once instead of being recomputed for each shell cell. In a back-to-back run,
