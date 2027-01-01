@@ -1313,6 +1313,36 @@ TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {
     EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
 }
 
+TEST(RedstoneTest, ALampRestartsItsFourTickHoldWhenPowerReturns) {
+    // Vanilla schedules a tick four game ticks out and re-checks the signal when it
+    // fires, so a lamp that is powered again inside the window stays lit and a later
+    // power loss starts a fresh four tick hold.
+    Sim sim;
+    sim.set(0, 0, 0, kLeverOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    ASSERT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    // Power leaves, returns two ticks later and leaves again: the lamp stays lit
+    // through the first window and the second loss gets its own four ticks.
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.ticks(2);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.ticks(3);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+}
+
 TEST(RedstoneTest, DustDoesNotJoinAPlainBlock) {
     Sim sim;
     sim.set(0, 5, 0, kWireBase + 0);
