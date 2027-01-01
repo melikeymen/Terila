@@ -62,6 +62,31 @@ All notable changes to Terila, newest first. Format follows
   the byte ceiling). Existing config files keep working because missing keys use the
   defaults, with LZ4 on.
 
+### Changed
+
+- Privileged commands now require an entry in the per-world `ops.json` permission store
+  at `world/<name>/ops.json`, with capability levels 0 Everyone, 1 Helper, 2 Operator
+  and 3 Owner. Previously every joined player ran commands as Owner because no
+  permission store existed, so `stop`, `fill`, `plugins`, `give` and `kick` were
+  reachable by anyone who could connect. `/op <targets> [level]` and
+  `/deop <targets>` are Owner only (`/deop` refuses to remove the last remaining
+  Owner), and `/ops` lists the store, readable by Operator. Hand edits apply without a
+  restart: the store reloads when the file changes at the next command dispatch, and a
+  deleted file empties the store.
+
+- **Breaking change:** an existing world with no `ops.json` starts with nobody op. The
+  first admin has to bootstrap through the file: stop the server, add an entry, start
+  it again. That stays the only way to grant the first Owner until the stdin console
+  lands (#322).
+
+### Security
+
+- The permission store fails closed: a missing file grants nobody, and a malformed file
+  warns and grants nobody, so a broken file costs privileges instead of granting them.
+  Capability is derived from the uuid the server resolved at login, never from one a
+  client claims, and saves are atomic, so a crash never leaves a half-written
+  `ops.json`.
+
 ## [v0.27.0] — 2026-12-31
 
 ### Performance
