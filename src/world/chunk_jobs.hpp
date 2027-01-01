@@ -44,6 +44,14 @@ namespace terila::world {
         // True when the worker already asked the region about this column, which tells the
         // caller not to put that read back on the io thread.
         bool store_checked = false;
+        // A column the region holds with edits or incomplete light cannot be streamed as
+        // stored bytes: the caller still has to decode it, diff it against the generated
+        // baseline in `chunk` and maybe relight. The worker carries the bytes it already
+        // read plus the flags that decide which of those steps run, so the io thread does
+        // not read the region a second time.
+        std::vector<std::byte> stored;
+        bool stored_edited = false;
+        bool stored_light_full = false;
     };
 
     class ChunkJobs {

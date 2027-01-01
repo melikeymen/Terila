@@ -2,6 +2,7 @@
 
 #include "world/chunk_jobs.hpp"
 #include "world/trf/trf_store.hpp"
+#include "world/world_context.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -9,7 +10,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -58,6 +61,29 @@ namespace {
         return out;
     }
 
+    // The edited-column path generates a baseline on the worker, so the shared generator
+    // has to be ready. A flat world needs no input/ data, which keeps this test runnable
+    // on a checkout that does not carry the extracted release.
+    void ensure_flat_world() {
+        auto& generator = world::WorldContext::shared().generator(
+            world::DimensionKind::Overworld);
+        if (generator.ready()) {
+            return;
+        }
+        const auto block = [](std::string_view name) -> std::optional<std::int32_t> {
+            if (name == "minecraft:air")         return 0;
+            if (name == "minecraft:bedrock")     return 7;
+            if (name == "minecraft:dirt")        return 1;
+            if (name == "minecraft:grass_block") return 2;
+            return std::nullopt;
+        };
+        const auto biome = [](std::string_view name) -> std::optional<std::int32_t> {
+            return name == "minecraft:plains" ? std::optional<std::int32_t>{ 1 }
+                : std::nullopt;
+        };
+        EXPECT_TRUE(generator.init(world::WorldType::Flat, -64, 24, 42, block, biome));
+    }
+
 } // namespace
 
 TEST(ChunkJobsTest, AStoredColumnComesBackWithoutGeneratingIt) {
@@ -80,6 +106,34 @@ TEST(ChunkJobsTest, AStoredColumnComesBackWithoutGeneratingIt) {
     // worker answered from the region instead of spending the seed on it.
     EXPECT_TRUE(prepared.chunk.sections.empty());
     EXPECT_EQ(prepared.encoded, wire_bytes(payload));
+}
+
+TEST(ChunkJobsTest, AnEditedColumnCarriesItsStoredBytesForTheIoThread) {
+    ensure_flat_world();
+    TempDir dir;
+    trf::WorldIdentity identity;
+    identity.seed = 13;
+    trf::ChunkStore store(dir.path(), identity);
+
+    const auto payload = payload_bytes(384);
+    ASSERT_TRUE(store.save_chunk(1, 2, std::span<const std::byte>(payload),
+        trf::chunk_flags(true, true, true)).has_value());
+
+    auto& jobs = world::ChunkJobs::shared();
+    auto pending = jobs.prepare_column(world::DimensionKind::Overworld, &store, 1, 2, false);
+    const auto prepared = pending.get();
+
+    // An edited column is not the generator's answer: regenerating it would stream a
+    // pristine chunk over the player's changes. The worker hands the stored bytes and
+    // the generated baseline to the io thread, which decodes, diffs and relights —
+    // instead of reading the region a second time.
+    EXPECT_TRUE(prepared.store_checked);
+    EXPECT_EQ(prepared.stored, payload);
+    EXPECT_TRUE(prepared.stored_edited);
+    EXPECT_TRUE(prepared.stored_light_full);
+    EXPECT_TRUE(prepared.encoded.empty());
+    EXPECT_NE(prepared.source, world::ColumnSource::Stored);
+    EXPECT_FALSE(prepared.chunk.sections.empty());
 }
 
 TEST(ChunkJobsTest, TheRegionIsReadOnAWorkerThread) {

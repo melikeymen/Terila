@@ -216,6 +216,57 @@ namespace terila::network {
 
         auto& cache = terila::world::WorldContext::shared().chunks(dimension_);
 
+        // A stored column that is not the generator's pristine answer — it carries edits
+        // or light the current rules did not compute — is decoded, diffed against the
+        // generated baseline so the overlay learns its edits, and relit when the save
+        // predates the light rules. Both the io thread's own store read and a worker that
+        // already fetched the bytes run this same path.
+        auto serve_stored = [&](const std::vector<std::byte>& bytes, bool edited,
+            bool light_full) -> std::optional<std::vector<std::uint8_t>> {
+            const auto decode_started = std::chrono::steady_clock::now();
+            auto decoded = terila::world::decode::decode(
+                reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(),
+                terrain_->section_count());
+            stages.decode += since(decode_started);
+            if (!decoded) {
+                return std::nullopt;
+            }
+            // The baseline is the generated chunk the overlay is diffed against; a worker
+            // that carried the stored bytes generated it already, so take() only pays for
+            // one when the io thread read the region itself.
+            auto taken = take();
+            auto generated = std::move(taken.chunk);
+            const auto overlay_started = std::chrono::steady_clock::now();
+            apply_loaded_chunk(*decoded, generated);
+            stages.overlay += since(overlay_started);
+
+            // A save made before the light rules knew about placed light sources carries
+            // light from the old rules, so a lamp in it streams back dark. Lighting the
+            // column again once rewrites it with the flag set: the cost is one relight per
+            // edited column, not one per visit.
+            if (!light_full && edited) {
+                const auto relight_started = std::chrono::steady_clock::now();
+                relight_chunk(*decoded);
+                stages.relight += since(relight_started);
+                const auto encode_started = std::chrono::steady_clock::now();
+                auto out = terila::world::encode::encode(*decoded);
+                stages.encode += since(encode_started);
+                cache.put(std::move(generated), out);
+                queue_persist(cx, cz, out, true, dimension_);
+                LOG_DEBUG(Chunk,
+                    "chunk ({}, {}) relit from a save older than the light rules", cx, cz);
+                return out;
+            }
+
+            // The stored slot was written after an edit, so its light already matches its
+            // blocks; it streams back verbatim either way.
+            auto out = std::vector<std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(bytes.data()),
+                reinterpret_cast<const std::uint8_t*>(bytes.data()) + bytes.size());
+            cache.put(std::move(generated), out);
+            return out;
+        };
+
         // A save still waiting its turn is the newest copy of this column. Loading the
         // region instead would hand back the version from before the last edit, and those
         // old blocks would then be recorded as edits of their own.
@@ -240,6 +291,18 @@ namespace terila::network {
         if (prepared && prepared->source == terila::world::ColumnSource::Stored) {
             LOG_TRACE(Chunk, "chunk ({}, {}) streamed from the region", cx, cz);
             return std::move(prepared->encoded);
+        }
+
+        // The worker already read an edited or not fully lit column: the same decode,
+        // diff and relight a store hit takes, minus the region read itself. A decode that
+        // fails leaves the generated baseline in `prepared` for the fallthrough below.
+        if (prepared && !prepared->stored.empty()) {
+            if (auto out = serve_stored(prepared->stored, prepared->stored_edited,
+                    prepared->stored_light_full)) {
+                LOG_TRACE(Chunk, "chunk ({}, {}) served from the region", cx, cz);
+                return std::move(*out);
+            }
+            LOG_WARN(Chunk, "trf decode ({}, {}) failed, regenerating", cx, cz);
         }
 
         // A worker that asked the region and found nothing usable leaves the load here only
@@ -288,46 +351,9 @@ namespace terila::network {
                         cx, cz);
                 }
                 else {
-                    const auto decode_started = std::chrono::steady_clock::now();
-                    auto decoded = terila::world::decode::decode(
-                        reinterpret_cast<const std::uint8_t*>(stored.data()),
-                        stored.size(), terrain_->section_count());
-                    stages.decode += since(decode_started);
-                    if (decoded) {
-                        // The baseline is the generated chunk the overlay is diffed against;
-                        // it is needed again below for the cache, so it is generated once.
-                        auto taken = take();
-                        auto generated = std::move(taken.chunk);
-                        const auto overlay_started = std::chrono::steady_clock::now();
-                        apply_loaded_chunk(*decoded, generated);
-                        stages.overlay += since(overlay_started);
-
-                        // A save made before the light rules knew about placed light sources
-                        // carries light from the old rules, so a lamp in it streams back dark.
-                        // Lighting the column again once rewrites it with the flag set: the
-                        // cost is one relight per edited column, not one per visit.
-                        if (!loaded->light_full && loaded->edited) {
-                            const auto relight_started = std::chrono::steady_clock::now();
-                            relight_chunk(*decoded);
-                            stages.relight += since(relight_started);
-                            const auto encode_started = std::chrono::steady_clock::now();
-                            auto out = terila::world::encode::encode(*decoded);
-                            stages.encode += since(encode_started);
-                            cache.put(std::move(generated), out);
-                            queue_persist(cx, cz, out, true, dimension_);
-                            LOG_DEBUG(Chunk,
-                                "chunk ({}, {}) relit from a save older than the light rules",
-                                cx, cz);
-                            return out;
-                        }
-
-                        // The stored slot was written after an edit, so its light already
-                        // matches its blocks; it streams back verbatim either way.
-                        auto out = std::vector<std::uint8_t>(
-                            reinterpret_cast<const std::uint8_t*>(stored.data()),
-                            reinterpret_cast<const std::uint8_t*>(stored.data()) + stored.size());
-                        cache.put(std::move(generated), out);
-                        return out;
+                    if (auto out = serve_stored(stored, loaded->edited,
+                            loaded->light_full)) {
+                        return std::move(*out);
                     }
                     LOG_WARN(Chunk, "trf decode ({}, {}) failed, regenerating", cx, cz);
                 }

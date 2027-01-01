@@ -201,3 +201,50 @@ signal → tripwire/target → (defer: dispensers, TNT, rails, sculk, nether).
 - **Bench regression:** benches must not regress >10% after Phase 2.
 - **Manual checklist** for the client: lever→lamp, torch tower, repeater lock,
   observer clock, sticky flying machine — before calling Phase 1 done.
+
+---
+
+## E. Known divergence: update order
+
+Vanilla redstone does **not** have a single global queue. `Level.updateNeighborsAt`
+and the tick scheduler produce the infamous *locational* update order (the
+alternative order can be enabled in vanilla's options and changes outcomes in
+edge-case circuits). Wire updates propagate in a position-dependent scan order,
+so two circuits that race — a repeater feeding dust that also feeds a comparator,
+an observer pulse crossing a wire update, a piston moving a block mid-evaluation
+— resolve differently depending on *where* they sit in the world.
+
+Terila uses one global FIFO-ish queue (`RedstoneScheduler`, due-tick buckets).
+Every queued cell is evaluated in the order its jobs come due, regardless of
+position. This is deterministic — the same build always behaves the same way —
+but it is a *different* deterministic order than vanilla's.
+
+### Circuits where the difference is observable
+
+- **Racing paths of different lengths.** Vanilla's locational order can let a
+  "wrong-side" wire win a race that Terila resolves the other way, e.g. a pulse
+  that should arrive via dust before a repeater tick vs. after it.
+- **Observer vs. wire updates.** A block change notifies observers and wire
+  neighbours in vanilla's fixed sub-order; Terila queues them as independent
+  jobs, so an observer pulse and a wire propagation that overlap in vanilla can
+  interleave differently here.
+- **Piston moves during evaluation.** Vanilla resolves a push against the
+  locational order of the cells it touches; Terila's resolver runs as one group
+  job, so a piston crossing another circuit's update frontier settles at a
+  different point in the tick.
+- **Same-tick retriggers.** Edge cases where two signals reach a component in
+  the same tick (torch burnout boundary, repeater lock release) depend on which
+  notification is processed first; vanilla's order is positional, Terila's is
+  queue order.
+
+### Triage guidance
+
+If a circuit "works in vanilla but not here" (or vice versa) and every
+component's delay, strength and orientation check out, suspect update order
+before suspecting a component bug. The practical workaround for player builds
+is the same one vanilla players use for order-sensitive circuits: add explicit
+delays (repeaters) so the intended winner does not depend on engine ordering.
+
+Deliberately **not** replicating vanilla's locational order: it is expensive,
+fragile across versions, and buys correctness only for circuits that already
+depend on undocumented engine internals.

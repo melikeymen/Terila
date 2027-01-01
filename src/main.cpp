@@ -1413,6 +1413,19 @@ int main() {
             terila::world::BlockWorld::chunk_key(pos.x >> 4, pos.z >> 4));
         });
 
+    // Redstone only ticks columns a player actually holds, like vanilla's ticking
+    // chunks: without the gate a queued cell in an unloaded column reads generated
+    // terrain and writes overlay entries nobody will ever read.
+    redstone.set_resident([&players](std::int32_t cx, std::int32_t cz) {
+        for (const auto& player : players) {
+            const auto conn = player.lock();
+            if (conn && conn->simulates_here() && conn->holds_chunk(cx, cz)) {
+                return true;
+            }
+        }
+        return false;
+        });
+
     redstone.set_change_sink([&](const terila::world::BlockPos& pos, std::int32_t state) {
         for (const auto& player : players) {
             const auto conn = player.lock();

@@ -14,6 +14,27 @@ All notable changes to Terila, newest first. Format follows
   the same byte budget and drops most of the hundreds of megabytes the old uncompressed
   entries kept.
 
+### Fixed
+
+- Redstone queued cells are now gated on chunk residency: the engine only
+  schedules and evaluates positions inside a column some player actually holds,
+  like vanilla's ticking chunks. A job whose column unloads mid-delay is dropped
+  with its timers instead of reading generated terrain and writing overlay
+  entries nobody reads; all redstone timers stay memory-only, so a restart
+  mid-pulse still loses them (documented in the engine).
+
+- The redstone lamp off delay is verified against the vanilla `RedstoneLampBlock`
+  scheduled tick: the lamp still takes four ticks to go dark after losing power,
+  matching the `scheduleTick(..., 4)` the game uses, and the scheduled turn-off
+  re-checks the signal so a lamp powered again inside the window stays lit. A new
+  timing-exact test covers the hold restarting when power returns mid-window.
+
+- Edited and not-fully-lit chunks no longer regenerate on restart: the chunk worker now
+  carries the stored column bytes it already read to the io thread, which decodes, diffs
+  them against the generated baseline and relights what needs it, instead of streaming a
+  pristine regenerated column over the player's changes. The region is also no longer read
+  a second time for the same column.
+
 ### Added
 
 - `configs/terila.config` has a `[cache]` section: `compression=lz4|none` selects the cache

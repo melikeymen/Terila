@@ -1313,6 +1313,36 @@ TEST(RedstoneTest, ALampGoesDarkFourTicksAfterThePowerLeaves) {
     EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
 }
 
+TEST(RedstoneTest, ALampRestartsItsFourTickHoldWhenPowerReturns) {
+    // Vanilla schedules a tick four game ticks out and re-checks the signal when it
+    // fires, so a lamp that is powered again inside the window stays lit and a later
+    // power loss starts a fresh four tick hold.
+    Sim sim;
+    sim.set(0, 0, 0, kLeverOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    ASSERT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    // Power leaves, returns two ticks later and leaves again: the lamp stays lit
+    // through the first window and the second loss gets its own four ticks.
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.ticks(2);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.ticks(3);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    sim.ticks(1);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOff);
+}
+
 TEST(RedstoneTest, DustDoesNotJoinAPlainBlock) {
     Sim sim;
     sim.set(0, 5, 0, kWireBase + 0);
@@ -2550,4 +2580,55 @@ TEST(RedstonePistonResolverTest, DestroysPoppedBlocksInsteadOfMovingThem) {
     };
     world::PistonResolver stiff(index, kAir, -64, 319, extended);
     EXPECT_FALSE(stiff.resolve_push({ 0, 0, 0 }, world::kDirEast, move));
+}
+
+TEST(RedstoneTest, ACellInAnUnloadedColumnIsNotTicked) {
+    // Vanilla only ticks loaded chunks: a queued cell in a column nobody holds must
+    // not read generated terrain or write overlay entries, and its timers drop with it.
+    Sim sim;
+    sim.redstone.set_resident([](std::int32_t cx, std::int32_t cz) {
+        return cx == 0 && cz == 0;
+        });
+
+    // x = 64..65 sits in chunk (4, 0), which the callback reports as not resident.
+    sim.set(64, 0, 0, kLeverOff);
+    sim.set(65, 0, 0, kLampOff);
+    sim.changed(64, 0, 0);
+    sim.settle();
+    ASSERT_TRUE(sim.use(64, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(65, 0, 0), kLampOff);
+    EXPECT_EQ(sim.redstone.pending(), 0u);
+
+    // The same circuit inside a resident column ticks normally.
+    sim.set(0, 0, 0, kLeverOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+}
+
+TEST(RedstoneTest, AJobWhoseColumnUnloadsMidDelayIsDropped) {
+    // A lamp armed for its four tick hold keeps the state it had when the column
+    // left; the queued turn-off is dropped instead of writing into unloaded space.
+    Sim sim;
+    bool live = true;
+    sim.redstone.set_resident([&live](std::int32_t, std::int32_t) { return live; });
+    sim.set(0, 0, 0, kLeverOff);
+    sim.set(1, 0, 0, kLampOff);
+    sim.changed(0, 0, 0);
+    sim.settle();
+
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.settle();
+    ASSERT_EQ(sim.at(1, 0, 0), kLampOn);
+
+    ASSERT_TRUE(sim.use(0, 0, 0));
+    sim.ticks(1);
+    live = false;
+    sim.ticks(10);
+    EXPECT_EQ(sim.at(1, 0, 0), kLampOn);
+    EXPECT_EQ(sim.redstone.pending(), 0u);
 }

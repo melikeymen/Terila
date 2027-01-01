@@ -107,6 +107,23 @@ namespace terila::world {
                     LOG_DEBUG(Chunk, "stored column ({}, {}) uses an older wire layout, "
                         "regenerating", cx, cz);
                 }
+                else if (loaded->present && !loaded->tombstone &&
+                    (loaded->edited || !loaded->light_full)) {
+                    // The stored column carries edits or light the current rules did not
+                    // compute, so it is not the generator's answer: the caller decodes it,
+                    // diffs it against the generated baseline and relights what needs it.
+                    // Hand over the bytes this worker already read instead of generating a
+                    // pristine column that would overwrite them, plus the baseline the diff
+                    // needs so the io thread does not generate either.
+                    prepared.stored = std::move(stored);
+                    prepared.stored_edited = loaded->edited;
+                    prepared.stored_light_full = loaded->light_full;
+                    prepared.chunk = WorldContext::shared().generator(kind).generate(cx, cz);
+                    if (kind == DimensionKind::Overworld) {
+                        VillageBook::shared().note_chunk(prepared.chunk);
+                    }
+                    return prepared;
+                }
             }
 
             prepared.chunk = WorldContext::shared().generator(kind).generate(cx, cz);
