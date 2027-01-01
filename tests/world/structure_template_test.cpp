@@ -1538,6 +1538,34 @@ namespace {
         EXPECT_TRUE(nether.portals().empty());
     }
 
+    TEST(TemplateStructureTest, AStructureWithNoResolvableBiomeIsLeftOut) {
+        if (!input_available()) {
+            GTEST_SKIP() << "input/ is not next to the build tree";
+        }
+        using terila::world::DimensionKind;
+        using terila::world::worldgen::Structures;
+        const auto any_block = [](std::string_view) -> std::optional<std::int32_t> {
+            return 5;
+        };
+        // A resolver that knows no biome at all: every structure's biome list comes
+        // back empty, and an empty list must never mean "spawn everywhere".
+        const auto no_biome = [](std::string_view) { return -1; };
+        Structures world;
+        EXPECT_FALSE(world.init(1337, any_block, no_biome,
+            terila::world::worldgen::built_structures(), {}, {}, true,
+            DimensionKind::Overworld)) << "no structure may register without a biome";
+        EXPECT_TRUE(world.portals().empty());
+        EXPECT_TRUE(world.wrecks().empty());
+        EXPECT_TRUE(world.jigsaws().empty());
+        EXPECT_TRUE(world.igloos().empty());
+        EXPECT_TRUE(world.ocean_ruins().empty());
+        EXPECT_TRUE(world.swamp_huts().empty());
+        EXPECT_TRUE(world.buried_treasures().empty());
+        EXPECT_TRUE(world.desert_pyramids().empty());
+        EXPECT_TRUE(world.jungle_temples().empty());
+        EXPECT_TRUE(world.empty());
+    }
+
     TEST(TemplateStructureTest, BuriedTreasureFollowsTheDataSpreadAndWorksUnderWater) {
         if (!input_available()) {
             GTEST_SKIP() << "input/ is not next to the build tree";
