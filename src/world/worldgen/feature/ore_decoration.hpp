@@ -9401,6 +9401,219 @@ namespace terila::world::worldgen {
                     amplitude * second_.get(x * kFrequency * kSecondScale,
                         y * kFrequency * kSecondScale, z * kFrequency * kSecondScale);
             }
+
+            // The geode shell asks for the same noise over a small block cube. Within that
+            // cube the lattice floor changes only a few times per axis, so the corner
+            // hashes repeat while the relative position changes every block. Precompute the
+            // axis terms and the corner hashes once, then evaluate the same lattice formula
+            // per cell without walking the permutation table again.
+            struct AxisCache {
+                std::vector<int> floor;
+                std::vector<float> relative;
+                std::vector<float> smooth;
+                std::vector<int> bucket;
+                std::vector<int> bucket_floor;
+            };
+
+            static double wrap(double value) {
+                constexpr double kHalf = 1.6777216e7;
+                constexpr double kPeriod = 3.3554432e7;
+                if (value >= -kHalf && value < kHalf) {
+                    return value;
+                }
+                return value - std::floor(value / kPeriod + 0.5) * kPeriod;
+            }
+
+            static float smoothstep(float value) {
+                return value * value * value * (value * (value * 6.0f - 15.0f) + 10.0f);
+            }
+
+            static float grad_dot(int hash, float x, float y, float z) {
+                static constexpr int kGradients[16][3] = {
+                    { 1, 1, 0 }, { -1, 1, 0 }, { 1, -1, 0 }, { -1, -1, 0 },
+                    { 1, 0, 1 }, { -1, 0, 1 }, { 1, 0, -1 }, { -1, 0, -1 },
+                    { 0, 1, 1 }, { 0, -1, 1 }, { 0, 1, -1 }, { 0, -1, -1 },
+                    { 1, 1, 0 }, { 0, -1, 1 }, { -1, 1, 0 }, { 0, -1, -1 },
+                };
+                const int index = hash & 15;
+                return static_cast<float>(kGradients[index][0]) * x +
+                    static_cast<float>(kGradients[index][1]) * y +
+                    static_cast<float>(kGradients[index][2]) * z;
+            }
+
+            static float lerp(float alpha, float first, float second) {
+                return first + alpha * (second - first);
+            }
+
+            static float lerp3(float alpha_x, float alpha_y, float alpha_z, float x000,
+                float x100, float x010, float x110, float x001, float x101, float x011,
+                float x111) {
+                return lerp(alpha_z,
+                    lerp(alpha_y, lerp(alpha_x, x000, x100), lerp(alpha_x, x010, x110)),
+                    lerp(alpha_y, lerp(alpha_x, x001, x101), lerp(alpha_x, x011, x111)));
+            }
+
+            static AxisCache prepare_axis(const std::vector<double>& inputs, double offset) {
+                AxisCache axis;
+                const std::size_t count = inputs.size();
+                axis.floor.resize(count);
+                axis.relative.resize(count);
+                axis.smooth.resize(count);
+                axis.bucket.resize(count);
+                for (std::size_t i = 0; i < count; ++i) {
+                    const double value = wrap(inputs[i]) + offset;
+                    const int floor_value = static_cast<int>(std::floor(value));
+                    const float relative = static_cast<float>(
+                        value - static_cast<double>(floor_value));
+                    axis.floor[i] = floor_value;
+                    axis.relative[i] = relative;
+                    axis.smooth[i] = smoothstep(relative);
+                    int bucket = 0;
+                    while (bucket < static_cast<int>(axis.bucket_floor.size()) &&
+                        axis.bucket_floor[static_cast<std::size_t>(bucket)] != floor_value) {
+                        ++bucket;
+                    }
+                    if (bucket == static_cast<int>(axis.bucket_floor.size())) {
+                        axis.bucket_floor.push_back(floor_value);
+                    }
+                    axis.bucket[i] = bucket;
+                }
+                return axis;
+            }
+
+            static void fill_octave(const Perlin& noise, const std::vector<double>& xs,
+                const std::vector<double>& ys, const std::vector<double>& zs,
+                std::vector<float>& out) {
+                const int nx = static_cast<int>(xs.size());
+                const int ny = static_cast<int>(ys.size());
+                const int nz = static_cast<int>(zs.size());
+                const AxisCache x_axis = prepare_axis(xs, noise.offset_x());
+                const AxisCache y_axis = prepare_axis(ys, noise.offset_y());
+                const AxisCache z_axis = prepare_axis(zs, noise.offset_z());
+                const auto& perms = noise.permutations();
+                const auto permute = [&perms](int value) {
+                    return static_cast<int>(perms[static_cast<std::size_t>(value & 0xFF)]);
+                };
+                const int z_buckets = static_cast<int>(z_axis.bucket_floor.size());
+                std::vector<std::uint8_t> hashes(static_cast<std::size_t>(nx) *
+                    static_cast<std::size_t>(ny) * static_cast<std::size_t>(z_buckets) * 8);
+                for (int iy = 0; iy < ny; ++iy) {
+                    const int floor_y = y_axis.floor[static_cast<std::size_t>(iy)];
+                    for (int ix = 0; ix < nx; ++ix) {
+                        const int floor_x = x_axis.floor[static_cast<std::size_t>(ix)];
+                        const int x0 = permute(floor_x);
+                        const int x1 = permute(floor_x + 1);
+                        const int xy00 = permute(x0 + floor_y);
+                        const int xy01 = permute(x0 + floor_y + 1);
+                        const int xy10 = permute(x1 + floor_y);
+                        const int xy11 = permute(x1 + floor_y + 1);
+                        for (int bucket = 0; bucket < z_buckets; ++bucket) {
+                            const int floor_z = z_axis.bucket_floor[static_cast<std::size_t>(bucket)];
+                            std::uint8_t* h = &hashes[((static_cast<std::size_t>(iy) *
+                                static_cast<std::size_t>(nx) + static_cast<std::size_t>(ix)) *
+                                static_cast<std::size_t>(z_buckets) +
+                                static_cast<std::size_t>(bucket)) * 8];
+                            h[0] = static_cast<std::uint8_t>(permute(xy00 + floor_z));
+                            h[1] = static_cast<std::uint8_t>(permute(xy10 + floor_z));
+                            h[2] = static_cast<std::uint8_t>(permute(xy01 + floor_z));
+                            h[3] = static_cast<std::uint8_t>(permute(xy11 + floor_z));
+                            h[4] = static_cast<std::uint8_t>(permute(xy00 + floor_z + 1));
+                            h[5] = static_cast<std::uint8_t>(permute(xy10 + floor_z + 1));
+                            h[6] = static_cast<std::uint8_t>(permute(xy01 + floor_z + 1));
+                            h[7] = static_cast<std::uint8_t>(permute(xy11 + floor_z + 1));
+                        }
+                    }
+                }
+                out.resize(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
+                    static_cast<std::size_t>(nz));
+                for (int iz = 0; iz < nz; ++iz) {
+                    const int z_bucket = z_axis.bucket[static_cast<std::size_t>(iz)];
+                    const float relative_z = z_axis.relative[static_cast<std::size_t>(iz)];
+                    const float alpha_z = z_axis.smooth[static_cast<std::size_t>(iz)];
+                    for (int iy = 0; iy < ny; ++iy) {
+                        const float relative_y = y_axis.relative[static_cast<std::size_t>(iy)];
+                        const float alpha_y = y_axis.smooth[static_cast<std::size_t>(iy)];
+                        for (int ix = 0; ix < nx; ++ix) {
+                            const float relative_x = x_axis.relative[static_cast<std::size_t>(ix)];
+                            const float alpha_x = x_axis.smooth[static_cast<std::size_t>(ix)];
+                            const std::uint8_t* h = &hashes[((static_cast<std::size_t>(iy) *
+                                static_cast<std::size_t>(nx) + static_cast<std::size_t>(ix)) *
+                                static_cast<std::size_t>(z_buckets) +
+                                static_cast<std::size_t>(z_bucket)) * 8];
+                            const float d000 = grad_dot(h[0], relative_x, relative_y,
+                                relative_z);
+                            const float d100 = grad_dot(h[1], relative_x - 1.0f,
+                                relative_y, relative_z);
+                            const float d010 = grad_dot(h[2], relative_x,
+                                relative_y - 1.0f, relative_z);
+                            const float d110 = grad_dot(h[3], relative_x - 1.0f,
+                                relative_y - 1.0f, relative_z);
+                            const float d001 = grad_dot(h[4], relative_x, relative_y,
+                                relative_z - 1.0f);
+                            const float d101 = grad_dot(h[5], relative_x - 1.0f,
+                                relative_y, relative_z - 1.0f);
+                            const float d011 = grad_dot(h[6], relative_x,
+                                relative_y - 1.0f, relative_z - 1.0f);
+                            const float d111 = grad_dot(h[7], relative_x - 1.0f,
+                                relative_y - 1.0f, relative_z - 1.0f);
+                            out[(static_cast<std::size_t>(iz) * static_cast<std::size_t>(ny) +
+                                static_cast<std::size_t>(iy)) * static_cast<std::size_t>(nx) +
+                                static_cast<std::size_t>(ix)] = lerp3(alpha_x, alpha_y,
+                                alpha_z, d000, d100, d010, d110, d001, d101, d011, d111);
+                        }
+                    }
+                }
+            }
+
+            void sample_box(int min_x, int min_y, int min_z, int nx, int ny, int nz,
+                std::vector<float>& out) const {
+                static constexpr double kFrequency = 0.0625;
+                static constexpr double kSecondScale = 1.0181268882175227;
+                std::vector<double> xs(static_cast<std::size_t>(nx));
+                std::vector<double> ys(static_cast<std::size_t>(ny));
+                std::vector<double> zs(static_cast<std::size_t>(nz));
+                for (int i = 0; i < nx; ++i) {
+                    xs[static_cast<std::size_t>(i)] =
+                        static_cast<double>(min_x + i) * kFrequency;
+                }
+                for (int i = 0; i < ny; ++i) {
+                    ys[static_cast<std::size_t>(i)] =
+                        static_cast<double>(min_y + i) * kFrequency;
+                }
+                for (int i = 0; i < nz; ++i) {
+                    zs[static_cast<std::size_t>(i)] =
+                        static_cast<double>(min_z + i) * kFrequency;
+                }
+                fill_octave(first_, xs, ys, zs, out);
+                const std::vector<double> scaled_x = [&xs] {
+                    std::vector<double> values(xs.size());
+                    for (std::size_t i = 0; i < xs.size(); ++i) {
+                        values[i] = xs[i] * kSecondScale;
+                    }
+                    return values;
+                }();
+                const std::vector<double> scaled_y = [&ys] {
+                    std::vector<double> values(ys.size());
+                    for (std::size_t i = 0; i < ys.size(); ++i) {
+                        values[i] = ys[i] * kSecondScale;
+                    }
+                    return values;
+                }();
+                const std::vector<double> scaled_z = [&zs] {
+                    std::vector<double> values(zs.size());
+                    for (std::size_t i = 0; i < zs.size(); ++i) {
+                        values[i] = zs[i] * kSecondScale;
+                    }
+                    return values;
+                }();
+                std::vector<float> second;
+                fill_octave(second_, scaled_x, scaled_y, scaled_z, second);
+                const float amplitude = static_cast<float>(
+                    0.5 * 0.3333333333333333 / 0.2);
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    out[i] = amplitude * out[i] + amplitude * second[i];
+                }
+            }
         };
 
         static int geode_distance(int x, int y, int z, int px, int py, int pz) {
@@ -9521,12 +9734,17 @@ namespace terila::world::worldgen {
             const int max_y = y + feature.max_gen_offset;
             const int min_z = z + feature.min_gen_offset;
             const int max_z = z + feature.max_gen_offset;
+            const int nx = max_x - min_x + 1;
+            const int ny = max_y - min_y + 1;
+            const int nz = max_z - min_z + 1;
+            std::vector<float> noise;
+            geode_noise_.sample_box(min_x, min_y, min_z, nx, ny, nz, noise);
+            std::size_t noise_index = 0;
             for (int pz = min_z; pz <= max_z; ++pz) {
                 for (int py = min_y; py <= max_y; ++py) {
                     for (int px = min_x; px <= max_x; ++px) {
                         const double noise_offset = static_cast<double>(
-                            geode_noise_.get(static_cast<double>(px), static_cast<double>(py),
-                                static_cast<double>(pz))) * feature.noise_multiplier;
+                            noise[noise_index++]) * feature.noise_multiplier;
                         double shell = 0.0;
                         for (const auto& point : points) {
                             shell += geode_inv_sqrt(
