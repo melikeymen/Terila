@@ -2122,7 +2122,7 @@ namespace terila::world::worldgen {
         // direct mapped and carries the world it was filled from, so two generators on one
         // thread never answer each other's columns.
         struct ClimateCache {
-            static constexpr int kSlots = 1024;
+            static constexpr int kSlots = 4096;
 
             struct Slot {
                 std::uint64_t key = ~0ull;

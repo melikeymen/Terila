@@ -7,6 +7,18 @@ All notable changes to Terila, newest first. Format follows
 
 ### Performance
 
+- The geode shell now samples its two noise octaves over the whole block cube at once.
+  The lattice floor changes only a few times per axis inside the cube, so the corner hashes
+  are prepared once instead of being recomputed for each shell cell. In a back-to-back run,
+  square 8 went from 48.4-49.0 to 47.8-48.8 ms per chunk.
+
+- World generation reuses climate samples across the whole chunk ring, stores the decoration
+  write overlay in one small table per chunk instead of one large shared table, replaces the
+  geode shell square roots with a lookup table, and rejects above-surface veins from the ring
+  maximum floor height before probing columns. In a back-to-back run on the loaded test
+  machine, square 8 went from 52.4 to 47.5-49.1 ms per chunk and spread 32 went from 204.5 to
+  195.6-202.6 ms per chunk.
+
 - The chunk cache now packs cached columns with LZ4 and accounts for the real heap of each
   entry instead of only the chunk struct and the wire payload. A compressed entry keeps the
   packed block arrays, the packed payload and the light arrays the spawner reads; a light

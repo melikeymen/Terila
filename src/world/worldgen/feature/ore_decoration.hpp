@@ -536,10 +536,15 @@ namespace terila::world::worldgen {
             pass.no_leaves_tag = &no_leaves_tag_;
             pass.floor_dense = &floor_dense_;
             static thread_local RegionTable region_storage;
-            region_storage.clear();
+            region_storage.clear(view.cx, view.cz, view.min_y);
             pass.region = &region_storage;
             for (auto& cache : pass.height_cache) {
                 cache.assign(4096, std::make_pair(0ull, 0));
+            }
+            for (int dz = 0; dz < 3; ++dz) {
+                for (int dx = 0; dx < 3; ++dx) {
+                    pass.ring_max_floor[dz][dx] = std::numeric_limits<int>::max();
+                }
             }
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {
@@ -549,6 +554,11 @@ namespace terila::world::worldgen {
                         pass.ring_heights[0][dz + 1][dx + 1] = slot->floor.data();
                         pass.ring_heights[1][dz + 1][dx + 1] = slot->motion.data();
                         pass.ring_heights[2][dz + 1][dx + 1] = slot->no_leaves.data();
+                        int max_floor = std::numeric_limits<int>::min();
+                        for (const int floor : slot->floor) {
+                            max_floor = std::max(max_floor, floor);
+                        }
+                        pass.ring_max_floor[dz + 1][dx + 1] = max_floor;
                     }
                 }
             }
@@ -612,112 +622,152 @@ namespace terila::world::worldgen {
             // Height arrays of the nine chunks around the view, resolved once per pass so a
             // ring column skips the cache probe and the memo search.
             const int* ring_heights[3][3][3]{};
+            // Upper bound of the floor height inside each ring chunk; a vein whose whole
+            // column box lies in the ring can reject before probing a single column.
+            int ring_max_floor[3][3]{};
             // Writes from every origin in the ring, including the cells of neighbouring
             // chunks that a later origin can read again.
             RegionTable* region = nullptr;
         };
 
-        // The cells the origins write in neighbouring chunks. Every write of the ring lands
-        // here, so it is an open-addressed table with a generation stamp instead of a node
-        // map: clear is a stamp bump and a probe touches one cache line.
+        // The cells the origins write in neighbouring chunks, split per chunk so a probe
+        // stays in a small table close to the cache. Clear is a stamp bump per chunk.
         class RegionTable {
         public:
-            bool get(std::uint64_t key, std::int32_t& value) const {
-                if (slots_.empty()) {
+            bool get(int x, int y, int z, std::int32_t& value) const {
+                const int tx = (x >> 4) - cx_ + 2;
+                const int tz = (z >> 4) - cz_ + 2;
+                if (static_cast<unsigned>(tx) >= 5 || static_cast<unsigned>(tz) >= 5) {
                     return false;
                 }
-                const std::size_t mask = slots_.size() - 1;
-                std::size_t slot = hash(key) & mask;
-                for (std::size_t probe = 0; probe <= mask; ++probe) {
-                    const Slot& entry = slots_[(slot + probe) & mask];
-                    if (entry.stamp != epoch_) {
-                        return false;
-                    }
-                    if (entry.key == key) {
-                        value = entry.value;
-                        return true;
-                    }
+                const Chunk& chunk = chunks_[static_cast<std::size_t>(tx * 5 + tz)];
+                if (chunk.slots.empty()) {
+                    return false;
                 }
-                return false;
+                return chunk.get(make_key(x, y, z), value);
             }
 
-            void set(std::uint64_t key, std::int32_t value) {
-                if (slots_.empty() || (count_ + 1) * 10 >= slots_.size() * 7) {
-                    grow();
+            void set(int x, int y, int z, std::int32_t value) {
+                const int tx = (x >> 4) - cx_ + 2;
+                const int tz = (z >> 4) - cz_ + 2;
+                if (static_cast<unsigned>(tx) >= 5 || static_cast<unsigned>(tz) >= 5) {
+                    return;
                 }
-                const std::size_t mask = slots_.size() - 1;
-                std::size_t slot = hash(key) & mask;
-                for (std::size_t probe = 0; probe <= mask; ++probe) {
-                    Slot& entry = slots_[(slot + probe) & mask];
-                    if (entry.stamp != epoch_) {
-                        entry.stamp = epoch_;
-                        entry.key = key;
-                        entry.value = value;
-                        ++count_;
-                        return;
-                    }
-                    if (entry.key == key) {
-                        entry.value = value;
-                        return;
-                    }
+                chunks_[static_cast<std::size_t>(tx * 5 + tz)].set(make_key(x, y, z), value);
+            }
+
+            void clear(int cx, int cz, int min_y) {
+                cx_ = cx;
+                cz_ = cz;
+                min_y_ = min_y;
+                for (Chunk& chunk : chunks_) {
+                    chunk.clear();
                 }
             }
 
-            void clear() {
-                if (++epoch_ == 0) {
-                    for (Slot& entry : slots_) {
-                        entry.stamp = 0;
-                    }
-                    epoch_ = 1;
+            std::size_t size() const {
+                std::size_t total = 0;
+                for (const Chunk& chunk : chunks_) {
+                    total += chunk.count;
                 }
-                count_ = 0;
+                return total;
             }
-
-            std::size_t size() const { return count_; }
 
         private:
             struct Slot {
-                std::uint64_t key = 0;
+                std::uint32_t key = 0;
                 std::int32_t value = 0;
                 std::uint32_t stamp = 0;
             };
 
-            static std::size_t hash(std::uint64_t key) {
-                const std::uint64_t mixed = (key ^ (key >> 32)) * 0x9E3779B97F4A7C15ull;
-                return static_cast<std::size_t>(mixed ^ (mixed >> 32));
-            }
+            struct Chunk {
+                std::vector<Slot> slots;
+                std::uint32_t epoch = 0;
+                std::size_t count = 0;
 
-            void grow() {
-                const std::size_t next = slots_.empty() ? 8192 : slots_.size() * 2;
-                std::vector<Slot> old = std::move(slots_);
-                slots_.assign(next, Slot{});
-                epoch_ = 1;
-                count_ = 0;
-                for (const Slot& entry : old) {
-                    if (entry.stamp != 0) {
-                        insert_raw(entry.key, entry.value);
+                static std::size_t hash(std::uint32_t key) {
+                    std::uint32_t mixed = key * 0x9E3779B1u;
+                    mixed ^= mixed >> 16;
+                    return static_cast<std::size_t>(mixed);
+                }
+
+                bool get(std::uint32_t key, std::int32_t& value) const {
+                    const std::size_t mask = slots.size() - 1;
+                    std::size_t slot = hash(key) & mask;
+                    for (std::size_t probe = 0; probe <= mask; ++probe) {
+                        const Slot& entry = slots[(slot + probe) & mask];
+                        if (entry.stamp != epoch) {
+                            return false;
+                        }
+                        if (entry.key == key) {
+                            value = entry.value;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+
+                void set(std::uint32_t key, std::int32_t value) {
+                    if (slots.empty() || (count + 1) * 10 >= slots.size() * 7) {
+                        grow();
+                    }
+                    insert(key, value);
+                }
+
+                void clear() {
+                    if (++epoch == 0) {
+                        for (Slot& entry : slots) {
+                            entry.stamp = 0;
+                        }
+                        epoch = 1;
+                    }
+                    count = 0;
+                }
+
+            private:
+                void insert(std::uint32_t key, std::int32_t value) {
+                    const std::size_t mask = slots.size() - 1;
+                    std::size_t slot = hash(key) & mask;
+                    for (std::size_t probe = 0; probe <= mask; ++probe) {
+                        Slot& entry = slots[(slot + probe) & mask];
+                        if (entry.stamp != epoch) {
+                            entry.stamp = epoch;
+                            entry.key = key;
+                            entry.value = value;
+                            ++count;
+                            return;
+                        }
+                        if (entry.key == key) {
+                            entry.value = value;
+                            return;
+                        }
                     }
                 }
-            }
 
-            void insert_raw(std::uint64_t key, std::int32_t value) {
-                const std::size_t mask = slots_.size() - 1;
-                std::size_t slot = hash(key) & mask;
-                for (std::size_t probe = 0; probe <= mask; ++probe) {
-                    Slot& entry = slots_[(slot + probe) & mask];
-                    if (entry.stamp != epoch_) {
-                        entry.stamp = epoch_;
-                        entry.key = key;
-                        entry.value = value;
-                        ++count_;
-                        return;
+                void grow() {
+                    const std::size_t next = slots.empty() ? 1024 : slots.size() * 2;
+                    std::vector<Slot> old = std::move(slots);
+                    const std::uint32_t old_epoch = epoch;
+                    slots.assign(next, Slot{});
+                    epoch = 1;
+                    count = 0;
+                    for (const Slot& entry : old) {
+                        if (entry.stamp == old_epoch) {
+                            insert(entry.key, entry.value);
+                        }
                     }
                 }
+            };
+
+            std::uint32_t make_key(int x, int y, int z) const {
+                return (static_cast<std::uint32_t>(y - min_y_) << 8) |
+                    static_cast<std::uint32_t>((z & 15) << 4 | (x & 15));
             }
 
-            std::vector<Slot> slots_;
-            std::uint32_t epoch_ = 0;
-            std::size_t count_ = 0;
+            std::array<Chunk, 25> chunks_;
+            int cx_ = 0;
+            int cz_ = 0;
+            int min_y_ = 0;
         };
 
         // Every step of the decoration order for one chunk origin, seeded the way the game
@@ -9351,16 +9401,243 @@ namespace terila::world::worldgen {
                     amplitude * second_.get(x * kFrequency * kSecondScale,
                         y * kFrequency * kSecondScale, z * kFrequency * kSecondScale);
             }
+
+            // The geode shell asks for the same noise over a small block cube. Within that
+            // cube the lattice floor changes only a few times per axis, so the corner
+            // hashes repeat while the relative position changes every block. Precompute the
+            // axis terms and the corner hashes once, then evaluate the same lattice formula
+            // per cell without walking the permutation table again.
+            struct AxisCache {
+                std::vector<int> floor;
+                std::vector<float> relative;
+                std::vector<float> smooth;
+                std::vector<int> bucket;
+                std::vector<int> bucket_floor;
+            };
+
+            static double wrap(double value) {
+                constexpr double kHalf = 1.6777216e7;
+                constexpr double kPeriod = 3.3554432e7;
+                if (value >= -kHalf && value < kHalf) {
+                    return value;
+                }
+                return value - std::floor(value / kPeriod + 0.5) * kPeriod;
+            }
+
+            static float smoothstep(float value) {
+                return value * value * value * (value * (value * 6.0f - 15.0f) + 10.0f);
+            }
+
+            static float grad_dot(int hash, float x, float y, float z) {
+                static constexpr int kGradients[16][3] = {
+                    { 1, 1, 0 }, { -1, 1, 0 }, { 1, -1, 0 }, { -1, -1, 0 },
+                    { 1, 0, 1 }, { -1, 0, 1 }, { 1, 0, -1 }, { -1, 0, -1 },
+                    { 0, 1, 1 }, { 0, -1, 1 }, { 0, 1, -1 }, { 0, -1, -1 },
+                    { 1, 1, 0 }, { 0, -1, 1 }, { -1, 1, 0 }, { 0, -1, -1 },
+                };
+                const int index = hash & 15;
+                return static_cast<float>(kGradients[index][0]) * x +
+                    static_cast<float>(kGradients[index][1]) * y +
+                    static_cast<float>(kGradients[index][2]) * z;
+            }
+
+            static float lerp(float alpha, float first, float second) {
+                return first + alpha * (second - first);
+            }
+
+            static float lerp3(float alpha_x, float alpha_y, float alpha_z, float x000,
+                float x100, float x010, float x110, float x001, float x101, float x011,
+                float x111) {
+                return lerp(alpha_z,
+                    lerp(alpha_y, lerp(alpha_x, x000, x100), lerp(alpha_x, x010, x110)),
+                    lerp(alpha_y, lerp(alpha_x, x001, x101), lerp(alpha_x, x011, x111)));
+            }
+
+            static AxisCache prepare_axis(const std::vector<double>& inputs, double offset) {
+                AxisCache axis;
+                const std::size_t count = inputs.size();
+                axis.floor.resize(count);
+                axis.relative.resize(count);
+                axis.smooth.resize(count);
+                axis.bucket.resize(count);
+                for (std::size_t i = 0; i < count; ++i) {
+                    const double value = wrap(inputs[i]) + offset;
+                    const int floor_value = static_cast<int>(std::floor(value));
+                    const float relative = static_cast<float>(
+                        value - static_cast<double>(floor_value));
+                    axis.floor[i] = floor_value;
+                    axis.relative[i] = relative;
+                    axis.smooth[i] = smoothstep(relative);
+                    int bucket = 0;
+                    while (bucket < static_cast<int>(axis.bucket_floor.size()) &&
+                        axis.bucket_floor[static_cast<std::size_t>(bucket)] != floor_value) {
+                        ++bucket;
+                    }
+                    if (bucket == static_cast<int>(axis.bucket_floor.size())) {
+                        axis.bucket_floor.push_back(floor_value);
+                    }
+                    axis.bucket[i] = bucket;
+                }
+                return axis;
+            }
+
+            static void fill_octave(const Perlin& noise, const std::vector<double>& xs,
+                const std::vector<double>& ys, const std::vector<double>& zs,
+                std::vector<float>& out) {
+                const int nx = static_cast<int>(xs.size());
+                const int ny = static_cast<int>(ys.size());
+                const int nz = static_cast<int>(zs.size());
+                const AxisCache x_axis = prepare_axis(xs, noise.offset_x());
+                const AxisCache y_axis = prepare_axis(ys, noise.offset_y());
+                const AxisCache z_axis = prepare_axis(zs, noise.offset_z());
+                const auto& perms = noise.permutations();
+                const auto permute = [&perms](int value) {
+                    return static_cast<int>(perms[static_cast<std::size_t>(value & 0xFF)]);
+                };
+                const int z_buckets = static_cast<int>(z_axis.bucket_floor.size());
+                std::vector<std::uint8_t> hashes(static_cast<std::size_t>(nx) *
+                    static_cast<std::size_t>(ny) * static_cast<std::size_t>(z_buckets) * 8);
+                for (int iy = 0; iy < ny; ++iy) {
+                    const int floor_y = y_axis.floor[static_cast<std::size_t>(iy)];
+                    for (int ix = 0; ix < nx; ++ix) {
+                        const int floor_x = x_axis.floor[static_cast<std::size_t>(ix)];
+                        const int x0 = permute(floor_x);
+                        const int x1 = permute(floor_x + 1);
+                        const int xy00 = permute(x0 + floor_y);
+                        const int xy01 = permute(x0 + floor_y + 1);
+                        const int xy10 = permute(x1 + floor_y);
+                        const int xy11 = permute(x1 + floor_y + 1);
+                        for (int bucket = 0; bucket < z_buckets; ++bucket) {
+                            const int floor_z = z_axis.bucket_floor[static_cast<std::size_t>(bucket)];
+                            std::uint8_t* h = &hashes[((static_cast<std::size_t>(iy) *
+                                static_cast<std::size_t>(nx) + static_cast<std::size_t>(ix)) *
+                                static_cast<std::size_t>(z_buckets) +
+                                static_cast<std::size_t>(bucket)) * 8];
+                            h[0] = static_cast<std::uint8_t>(permute(xy00 + floor_z));
+                            h[1] = static_cast<std::uint8_t>(permute(xy10 + floor_z));
+                            h[2] = static_cast<std::uint8_t>(permute(xy01 + floor_z));
+                            h[3] = static_cast<std::uint8_t>(permute(xy11 + floor_z));
+                            h[4] = static_cast<std::uint8_t>(permute(xy00 + floor_z + 1));
+                            h[5] = static_cast<std::uint8_t>(permute(xy10 + floor_z + 1));
+                            h[6] = static_cast<std::uint8_t>(permute(xy01 + floor_z + 1));
+                            h[7] = static_cast<std::uint8_t>(permute(xy11 + floor_z + 1));
+                        }
+                    }
+                }
+                out.resize(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
+                    static_cast<std::size_t>(nz));
+                for (int iz = 0; iz < nz; ++iz) {
+                    const int z_bucket = z_axis.bucket[static_cast<std::size_t>(iz)];
+                    const float relative_z = z_axis.relative[static_cast<std::size_t>(iz)];
+                    const float alpha_z = z_axis.smooth[static_cast<std::size_t>(iz)];
+                    for (int iy = 0; iy < ny; ++iy) {
+                        const float relative_y = y_axis.relative[static_cast<std::size_t>(iy)];
+                        const float alpha_y = y_axis.smooth[static_cast<std::size_t>(iy)];
+                        for (int ix = 0; ix < nx; ++ix) {
+                            const float relative_x = x_axis.relative[static_cast<std::size_t>(ix)];
+                            const float alpha_x = x_axis.smooth[static_cast<std::size_t>(ix)];
+                            const std::uint8_t* h = &hashes[((static_cast<std::size_t>(iy) *
+                                static_cast<std::size_t>(nx) + static_cast<std::size_t>(ix)) *
+                                static_cast<std::size_t>(z_buckets) +
+                                static_cast<std::size_t>(z_bucket)) * 8];
+                            const float d000 = grad_dot(h[0], relative_x, relative_y,
+                                relative_z);
+                            const float d100 = grad_dot(h[1], relative_x - 1.0f,
+                                relative_y, relative_z);
+                            const float d010 = grad_dot(h[2], relative_x,
+                                relative_y - 1.0f, relative_z);
+                            const float d110 = grad_dot(h[3], relative_x - 1.0f,
+                                relative_y - 1.0f, relative_z);
+                            const float d001 = grad_dot(h[4], relative_x, relative_y,
+                                relative_z - 1.0f);
+                            const float d101 = grad_dot(h[5], relative_x - 1.0f,
+                                relative_y, relative_z - 1.0f);
+                            const float d011 = grad_dot(h[6], relative_x,
+                                relative_y - 1.0f, relative_z - 1.0f);
+                            const float d111 = grad_dot(h[7], relative_x - 1.0f,
+                                relative_y - 1.0f, relative_z - 1.0f);
+                            out[(static_cast<std::size_t>(iz) * static_cast<std::size_t>(ny) +
+                                static_cast<std::size_t>(iy)) * static_cast<std::size_t>(nx) +
+                                static_cast<std::size_t>(ix)] = lerp3(alpha_x, alpha_y,
+                                alpha_z, d000, d100, d010, d110, d001, d101, d011, d111);
+                        }
+                    }
+                }
+            }
+
+            void sample_box(int min_x, int min_y, int min_z, int nx, int ny, int nz,
+                std::vector<float>& out) const {
+                static constexpr double kFrequency = 0.0625;
+                static constexpr double kSecondScale = 1.0181268882175227;
+                std::vector<double> xs(static_cast<std::size_t>(nx));
+                std::vector<double> ys(static_cast<std::size_t>(ny));
+                std::vector<double> zs(static_cast<std::size_t>(nz));
+                for (int i = 0; i < nx; ++i) {
+                    xs[static_cast<std::size_t>(i)] =
+                        static_cast<double>(min_x + i) * kFrequency;
+                }
+                for (int i = 0; i < ny; ++i) {
+                    ys[static_cast<std::size_t>(i)] =
+                        static_cast<double>(min_y + i) * kFrequency;
+                }
+                for (int i = 0; i < nz; ++i) {
+                    zs[static_cast<std::size_t>(i)] =
+                        static_cast<double>(min_z + i) * kFrequency;
+                }
+                fill_octave(first_, xs, ys, zs, out);
+                const std::vector<double> scaled_x = [&xs] {
+                    std::vector<double> values(xs.size());
+                    for (std::size_t i = 0; i < xs.size(); ++i) {
+                        values[i] = xs[i] * kSecondScale;
+                    }
+                    return values;
+                }();
+                const std::vector<double> scaled_y = [&ys] {
+                    std::vector<double> values(ys.size());
+                    for (std::size_t i = 0; i < ys.size(); ++i) {
+                        values[i] = ys[i] * kSecondScale;
+                    }
+                    return values;
+                }();
+                const std::vector<double> scaled_z = [&zs] {
+                    std::vector<double> values(zs.size());
+                    for (std::size_t i = 0; i < zs.size(); ++i) {
+                        values[i] = zs[i] * kSecondScale;
+                    }
+                    return values;
+                }();
+                std::vector<float> second;
+                fill_octave(second_, scaled_x, scaled_y, scaled_z, second);
+                const float amplitude = static_cast<float>(
+                    0.5 * 0.3333333333333333 / 0.2);
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    out[i] = amplitude * out[i] + amplitude * second[i];
+                }
+            }
         };
 
-        static double geode_distance(int x, int y, int z, int px, int py, int pz) {
-            const double dx = static_cast<double>(x - px);
-            const double dy = static_cast<double>(y - py);
-            const double dz = static_cast<double>(z - pz);
+        static int geode_distance(int x, int y, int z, int px, int py, int pz) {
+            const int dx = x - px;
+            const int dy = y - py;
+            const int dz = z - pz;
             return dx * dx + dy * dy + dz * dz;
         }
 
-        static double geode_inv_sqrt(double value) { return 1.0 / std::sqrt(value); }
+        static double geode_inv_sqrt(int value) {
+            static constexpr int kTableSize = 4096;
+            static const std::array<double, kTableSize> table = [] {
+                std::array<double, kTableSize> values{};
+                for (int i = 0; i < kTableSize; ++i) {
+                    values[static_cast<std::size_t>(i)] =
+                        1.0 / std::sqrt(static_cast<double>(i));
+                }
+                return values;
+            }();
+            if (value >= 0 && value < kTableSize) {
+                return table[static_cast<std::size_t>(value)];
+            }
+            return 1.0 / std::sqrt(static_cast<double>(value));
+        }
 
         // Writes one geode cell when the block there is not in the cannot-replace set. The
         // write zone of the origin still bounds it.
@@ -9457,17 +9734,22 @@ namespace terila::world::worldgen {
             const int max_y = y + feature.max_gen_offset;
             const int min_z = z + feature.min_gen_offset;
             const int max_z = z + feature.max_gen_offset;
+            const int nx = max_x - min_x + 1;
+            const int ny = max_y - min_y + 1;
+            const int nz = max_z - min_z + 1;
+            std::vector<float> noise;
+            geode_noise_.sample_box(min_x, min_y, min_z, nx, ny, nz, noise);
+            std::size_t noise_index = 0;
             for (int pz = min_z; pz <= max_z; ++pz) {
                 for (int py = min_y; py <= max_y; ++py) {
                     for (int px = min_x; px <= max_x; ++px) {
                         const double noise_offset = static_cast<double>(
-                            geode_noise_.get(static_cast<double>(px), static_cast<double>(py),
-                                static_cast<double>(pz))) * feature.noise_multiplier;
+                            noise[noise_index++]) * feature.noise_multiplier;
                         double shell = 0.0;
                         for (const auto& point : points) {
                             shell += geode_inv_sqrt(
                                 geode_distance(px, py, pz, point.x, point.y, point.z) +
-                                static_cast<double>(point.offset)) + noise_offset;
+                                point.offset) + noise_offset;
                         }
                         if (shell < outer_crust) {
                             continue;
@@ -9480,8 +9762,7 @@ namespace terila::world::worldgen {
                             for (const auto& point : crack_points) {
                                 crack += geode_inv_sqrt(
                                     geode_distance(px, py, pz, point.x, point.y, point.z) +
-                                    static_cast<double>(feature.crack_point_offset)) +
-                                    noise_offset;
+                                    feature.crack_point_offset) + noise_offset;
                             }
                             if (generate_crack && crack >= crack_size) {
                                 geode_set(pass, feature, px, py, pz, view.air);
@@ -10258,6 +10539,28 @@ namespace terila::world::worldgen {
             bool reached = false;
             const int x_end = x_start + size_xz - 1;
             const int z_end = z_start + size_xz - 1;
+            if (view.terrain_ring != nullptr) {
+                bool in_ring = true;
+                int max_floor = std::numeric_limits<int>::min();
+                for (int cz = z_start >> 4; cz <= (z_end >> 4) && in_ring; ++cz) {
+                    const int ring_z = cz - view.cz + 1;
+                    if (ring_z < 0 || ring_z > 2) {
+                        in_ring = false;
+                        break;
+                    }
+                    for (int cx = x_start >> 4; cx <= (x_end >> 4); ++cx) {
+                        const int ring_x = cx - view.cx + 1;
+                        if (ring_x < 0 || ring_x > 2) {
+                            in_ring = false;
+                            break;
+                        }
+                        max_floor = std::max(max_floor, pass.ring_max_floor[ring_z][ring_x]);
+                    }
+                }
+                if (in_ring && y_start > max_floor) {
+                    return false;
+                }
+            }
             for (int zprobe = z_start; zprobe <= z_end && !reached; ++zprobe) {
                 const int ring_z = (zprobe >> 4) - view.cz + 1;
                 if (view.terrain_ring != nullptr && ring_z >= 0 && ring_z <= 2) {
@@ -10742,7 +11045,7 @@ namespace terila::world::worldgen {
             }
             if (std::abs(chunk_x - view.cx) <= 2 && std::abs(chunk_z - view.cz) <= 2) {
                 std::int32_t placed = 0;
-                if (pass.region->get(region_key(x, y, z), placed)) {
+                if (pass.region->get(x, y, z, placed)) {
                     return placed;
                 }
             }
@@ -10787,13 +11090,7 @@ namespace terila::world::worldgen {
                 (*pass.overlay)[pack(x, y, z)] = state;
                 return;
             }
-            pass.region->set(region_key(x, y, z), state);
-        }
-
-        static std::uint64_t region_key(int x, int y, int z) {
-            return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x) & 0x3FFFFFFu) << 38) |
-                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(z) & 0x3FFFFFFu) << 12) |
-                static_cast<std::uint64_t>(static_cast<std::uint32_t>(y + 1024) & 0xFFFu);
+            pass.region->set(x, y, z, state);
         }
 
         static std::uint64_t pack(int x, int y, int z) {
