@@ -207,6 +207,12 @@ namespace terila::network {
         bool simulates_here() const {
             return dimension_ == terila::world::DimensionKind::Overworld;
         }
+        // Whether this player currently holds the column: it is inside his view and its
+        // chunks were already streamed. The redstone residency gate asks this so queued
+        // cells in columns nobody ticks stop costing terrain reads and overlay writes.
+        bool holds_chunk(std::int32_t cx, std::int32_t cz) const {
+            return sent_chunks_.count(chunk_key(cx, cz)) != 0;
+        }
         void persist_chunk_edits(std::int32_t cx, std::int32_t cz);
         // The same save, built on a worker: a block change is the hot path and a handler must
         // not generate, relight and encode a column for every other player on the io thread.

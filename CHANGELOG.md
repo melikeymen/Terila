@@ -7,6 +7,13 @@ All notable changes to Terila, newest first. Format follows
 
 ### Fixed
 
+- Redstone queued cells are now gated on chunk residency: the engine only
+  schedules and evaluates positions inside a column some player actually holds,
+  like vanilla's ticking chunks. A job whose column unloads mid-delay is dropped
+  with its timers instead of reading generated terrain and writing overlay
+  entries nobody reads; all redstone timers stay memory-only, so a restart
+  mid-pulse still loses them (documented in the engine).
+
 - The redstone lamp off delay is verified against the vanilla `RedstoneLampBlock`
   scheduled tick: the lamp still takes four ticks to go dark after losing power,
   matching the `scheduleTick(..., 4)` the game uses, and the scheduled turn-off
