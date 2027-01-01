@@ -536,10 +536,15 @@ namespace terila::world::worldgen {
             pass.no_leaves_tag = &no_leaves_tag_;
             pass.floor_dense = &floor_dense_;
             static thread_local RegionTable region_storage;
-            region_storage.clear();
+            region_storage.clear(view.cx, view.cz, view.min_y);
             pass.region = &region_storage;
             for (auto& cache : pass.height_cache) {
                 cache.assign(4096, std::make_pair(0ull, 0));
+            }
+            for (int dz = 0; dz < 3; ++dz) {
+                for (int dx = 0; dx < 3; ++dx) {
+                    pass.ring_max_floor[dz][dx] = std::numeric_limits<int>::max();
+                }
             }
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {
@@ -549,6 +554,11 @@ namespace terila::world::worldgen {
                         pass.ring_heights[0][dz + 1][dx + 1] = slot->floor.data();
                         pass.ring_heights[1][dz + 1][dx + 1] = slot->motion.data();
                         pass.ring_heights[2][dz + 1][dx + 1] = slot->no_leaves.data();
+                        int max_floor = std::numeric_limits<int>::min();
+                        for (const int floor : slot->floor) {
+                            max_floor = std::max(max_floor, floor);
+                        }
+                        pass.ring_max_floor[dz + 1][dx + 1] = max_floor;
                     }
                 }
             }
@@ -612,112 +622,152 @@ namespace terila::world::worldgen {
             // Height arrays of the nine chunks around the view, resolved once per pass so a
             // ring column skips the cache probe and the memo search.
             const int* ring_heights[3][3][3]{};
+            // Upper bound of the floor height inside each ring chunk; a vein whose whole
+            // column box lies in the ring can reject before probing a single column.
+            int ring_max_floor[3][3]{};
             // Writes from every origin in the ring, including the cells of neighbouring
             // chunks that a later origin can read again.
             RegionTable* region = nullptr;
         };
 
-        // The cells the origins write in neighbouring chunks. Every write of the ring lands
-        // here, so it is an open-addressed table with a generation stamp instead of a node
-        // map: clear is a stamp bump and a probe touches one cache line.
+        // The cells the origins write in neighbouring chunks, split per chunk so a probe
+        // stays in a small table close to the cache. Clear is a stamp bump per chunk.
         class RegionTable {
         public:
-            bool get(std::uint64_t key, std::int32_t& value) const {
-                if (slots_.empty()) {
+            bool get(int x, int y, int z, std::int32_t& value) const {
+                const int tx = (x >> 4) - cx_ + 2;
+                const int tz = (z >> 4) - cz_ + 2;
+                if (static_cast<unsigned>(tx) >= 5 || static_cast<unsigned>(tz) >= 5) {
                     return false;
                 }
-                const std::size_t mask = slots_.size() - 1;
-                std::size_t slot = hash(key) & mask;
-                for (std::size_t probe = 0; probe <= mask; ++probe) {
-                    const Slot& entry = slots_[(slot + probe) & mask];
-                    if (entry.stamp != epoch_) {
-                        return false;
-                    }
-                    if (entry.key == key) {
-                        value = entry.value;
-                        return true;
-                    }
+                const Chunk& chunk = chunks_[static_cast<std::size_t>(tx * 5 + tz)];
+                if (chunk.slots.empty()) {
+                    return false;
                 }
-                return false;
+                return chunk.get(make_key(x, y, z), value);
             }
 
-            void set(std::uint64_t key, std::int32_t value) {
-                if (slots_.empty() || (count_ + 1) * 10 >= slots_.size() * 7) {
-                    grow();
+            void set(int x, int y, int z, std::int32_t value) {
+                const int tx = (x >> 4) - cx_ + 2;
+                const int tz = (z >> 4) - cz_ + 2;
+                if (static_cast<unsigned>(tx) >= 5 || static_cast<unsigned>(tz) >= 5) {
+                    return;
                 }
-                const std::size_t mask = slots_.size() - 1;
-                std::size_t slot = hash(key) & mask;
-                for (std::size_t probe = 0; probe <= mask; ++probe) {
-                    Slot& entry = slots_[(slot + probe) & mask];
-                    if (entry.stamp != epoch_) {
-                        entry.stamp = epoch_;
-                        entry.key = key;
-                        entry.value = value;
-                        ++count_;
-                        return;
-                    }
-                    if (entry.key == key) {
-                        entry.value = value;
-                        return;
-                    }
+                chunks_[static_cast<std::size_t>(tx * 5 + tz)].set(make_key(x, y, z), value);
+            }
+
+            void clear(int cx, int cz, int min_y) {
+                cx_ = cx;
+                cz_ = cz;
+                min_y_ = min_y;
+                for (Chunk& chunk : chunks_) {
+                    chunk.clear();
                 }
             }
 
-            void clear() {
-                if (++epoch_ == 0) {
-                    for (Slot& entry : slots_) {
-                        entry.stamp = 0;
-                    }
-                    epoch_ = 1;
+            std::size_t size() const {
+                std::size_t total = 0;
+                for (const Chunk& chunk : chunks_) {
+                    total += chunk.count;
                 }
-                count_ = 0;
+                return total;
             }
-
-            std::size_t size() const { return count_; }
 
         private:
             struct Slot {
-                std::uint64_t key = 0;
+                std::uint32_t key = 0;
                 std::int32_t value = 0;
                 std::uint32_t stamp = 0;
             };
 
-            static std::size_t hash(std::uint64_t key) {
-                const std::uint64_t mixed = (key ^ (key >> 32)) * 0x9E3779B97F4A7C15ull;
-                return static_cast<std::size_t>(mixed ^ (mixed >> 32));
-            }
+            struct Chunk {
+                std::vector<Slot> slots;
+                std::uint32_t epoch = 0;
+                std::size_t count = 0;
 
-            void grow() {
-                const std::size_t next = slots_.empty() ? 8192 : slots_.size() * 2;
-                std::vector<Slot> old = std::move(slots_);
-                slots_.assign(next, Slot{});
-                epoch_ = 1;
-                count_ = 0;
-                for (const Slot& entry : old) {
-                    if (entry.stamp != 0) {
-                        insert_raw(entry.key, entry.value);
+                static std::size_t hash(std::uint32_t key) {
+                    std::uint32_t mixed = key * 0x9E3779B1u;
+                    mixed ^= mixed >> 16;
+                    return static_cast<std::size_t>(mixed);
+                }
+
+                bool get(std::uint32_t key, std::int32_t& value) const {
+                    const std::size_t mask = slots.size() - 1;
+                    std::size_t slot = hash(key) & mask;
+                    for (std::size_t probe = 0; probe <= mask; ++probe) {
+                        const Slot& entry = slots[(slot + probe) & mask];
+                        if (entry.stamp != epoch) {
+                            return false;
+                        }
+                        if (entry.key == key) {
+                            value = entry.value;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+
+                void set(std::uint32_t key, std::int32_t value) {
+                    if (slots.empty() || (count + 1) * 10 >= slots.size() * 7) {
+                        grow();
+                    }
+                    insert(key, value);
+                }
+
+                void clear() {
+                    if (++epoch == 0) {
+                        for (Slot& entry : slots) {
+                            entry.stamp = 0;
+                        }
+                        epoch = 1;
+                    }
+                    count = 0;
+                }
+
+            private:
+                void insert(std::uint32_t key, std::int32_t value) {
+                    const std::size_t mask = slots.size() - 1;
+                    std::size_t slot = hash(key) & mask;
+                    for (std::size_t probe = 0; probe <= mask; ++probe) {
+                        Slot& entry = slots[(slot + probe) & mask];
+                        if (entry.stamp != epoch) {
+                            entry.stamp = epoch;
+                            entry.key = key;
+                            entry.value = value;
+                            ++count;
+                            return;
+                        }
+                        if (entry.key == key) {
+                            entry.value = value;
+                            return;
+                        }
                     }
                 }
-            }
 
-            void insert_raw(std::uint64_t key, std::int32_t value) {
-                const std::size_t mask = slots_.size() - 1;
-                std::size_t slot = hash(key) & mask;
-                for (std::size_t probe = 0; probe <= mask; ++probe) {
-                    Slot& entry = slots_[(slot + probe) & mask];
-                    if (entry.stamp != epoch_) {
-                        entry.stamp = epoch_;
-                        entry.key = key;
-                        entry.value = value;
-                        ++count_;
-                        return;
+                void grow() {
+                    const std::size_t next = slots.empty() ? 1024 : slots.size() * 2;
+                    std::vector<Slot> old = std::move(slots);
+                    const std::uint32_t old_epoch = epoch;
+                    slots.assign(next, Slot{});
+                    epoch = 1;
+                    count = 0;
+                    for (const Slot& entry : old) {
+                        if (entry.stamp == old_epoch) {
+                            insert(entry.key, entry.value);
+                        }
                     }
                 }
+            };
+
+            std::uint32_t make_key(int x, int y, int z) const {
+                return (static_cast<std::uint32_t>(y - min_y_) << 8) |
+                    static_cast<std::uint32_t>((z & 15) << 4 | (x & 15));
             }
 
-            std::vector<Slot> slots_;
-            std::uint32_t epoch_ = 0;
-            std::size_t count_ = 0;
+            std::array<Chunk, 25> chunks_;
+            int cx_ = 0;
+            int cz_ = 0;
+            int min_y_ = 0;
         };
 
         // Every step of the decoration order for one chunk origin, seeded the way the game
@@ -9353,14 +9403,28 @@ namespace terila::world::worldgen {
             }
         };
 
-        static double geode_distance(int x, int y, int z, int px, int py, int pz) {
-            const double dx = static_cast<double>(x - px);
-            const double dy = static_cast<double>(y - py);
-            const double dz = static_cast<double>(z - pz);
+        static int geode_distance(int x, int y, int z, int px, int py, int pz) {
+            const int dx = x - px;
+            const int dy = y - py;
+            const int dz = z - pz;
             return dx * dx + dy * dy + dz * dz;
         }
 
-        static double geode_inv_sqrt(double value) { return 1.0 / std::sqrt(value); }
+        static double geode_inv_sqrt(int value) {
+            static constexpr int kTableSize = 4096;
+            static const std::array<double, kTableSize> table = [] {
+                std::array<double, kTableSize> values{};
+                for (int i = 0; i < kTableSize; ++i) {
+                    values[static_cast<std::size_t>(i)] =
+                        1.0 / std::sqrt(static_cast<double>(i));
+                }
+                return values;
+            }();
+            if (value >= 0 && value < kTableSize) {
+                return table[static_cast<std::size_t>(value)];
+            }
+            return 1.0 / std::sqrt(static_cast<double>(value));
+        }
 
         // Writes one geode cell when the block there is not in the cannot-replace set. The
         // write zone of the origin still bounds it.
@@ -9467,7 +9531,7 @@ namespace terila::world::worldgen {
                         for (const auto& point : points) {
                             shell += geode_inv_sqrt(
                                 geode_distance(px, py, pz, point.x, point.y, point.z) +
-                                static_cast<double>(point.offset)) + noise_offset;
+                                point.offset) + noise_offset;
                         }
                         if (shell < outer_crust) {
                             continue;
@@ -9480,8 +9544,7 @@ namespace terila::world::worldgen {
                             for (const auto& point : crack_points) {
                                 crack += geode_inv_sqrt(
                                     geode_distance(px, py, pz, point.x, point.y, point.z) +
-                                    static_cast<double>(feature.crack_point_offset)) +
-                                    noise_offset;
+                                    feature.crack_point_offset) + noise_offset;
                             }
                             if (generate_crack && crack >= crack_size) {
                                 geode_set(pass, feature, px, py, pz, view.air);
@@ -10258,6 +10321,28 @@ namespace terila::world::worldgen {
             bool reached = false;
             const int x_end = x_start + size_xz - 1;
             const int z_end = z_start + size_xz - 1;
+            if (view.terrain_ring != nullptr) {
+                bool in_ring = true;
+                int max_floor = std::numeric_limits<int>::min();
+                for (int cz = z_start >> 4; cz <= (z_end >> 4) && in_ring; ++cz) {
+                    const int ring_z = cz - view.cz + 1;
+                    if (ring_z < 0 || ring_z > 2) {
+                        in_ring = false;
+                        break;
+                    }
+                    for (int cx = x_start >> 4; cx <= (x_end >> 4); ++cx) {
+                        const int ring_x = cx - view.cx + 1;
+                        if (ring_x < 0 || ring_x > 2) {
+                            in_ring = false;
+                            break;
+                        }
+                        max_floor = std::max(max_floor, pass.ring_max_floor[ring_z][ring_x]);
+                    }
+                }
+                if (in_ring && y_start > max_floor) {
+                    return false;
+                }
+            }
             for (int zprobe = z_start; zprobe <= z_end && !reached; ++zprobe) {
                 const int ring_z = (zprobe >> 4) - view.cz + 1;
                 if (view.terrain_ring != nullptr && ring_z >= 0 && ring_z <= 2) {
@@ -10742,7 +10827,7 @@ namespace terila::world::worldgen {
             }
             if (std::abs(chunk_x - view.cx) <= 2 && std::abs(chunk_z - view.cz) <= 2) {
                 std::int32_t placed = 0;
-                if (pass.region->get(region_key(x, y, z), placed)) {
+                if (pass.region->get(x, y, z, placed)) {
                     return placed;
                 }
             }
@@ -10787,13 +10872,7 @@ namespace terila::world::worldgen {
                 (*pass.overlay)[pack(x, y, z)] = state;
                 return;
             }
-            pass.region->set(region_key(x, y, z), state);
-        }
-
-        static std::uint64_t region_key(int x, int y, int z) {
-            return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x) & 0x3FFFFFFu) << 38) |
-                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(z) & 0x3FFFFFFu) << 12) |
-                static_cast<std::uint64_t>(static_cast<std::uint32_t>(y + 1024) & 0xFFFu);
+            pass.region->set(x, y, z, state);
         }
 
         static std::uint64_t pack(int x, int y, int z) {
