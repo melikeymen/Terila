@@ -190,6 +190,8 @@ target_sources(terila PRIVATE
     "src/commands/node.hpp"
     "src/commands/registry.hpp"
     "src/commands/registry.cpp"
+    "src/permissions/op_store.hpp"
+    "src/permissions/op_store.cpp"
     "src/commands/commands/time.cpp"
     "src/commands/commands/give.cpp"
     "src/commands/commands/enchant.cpp"
@@ -588,6 +590,24 @@ target_include_directories(nbt_tests PRIVATE
     "${googletest_SOURCE_DIR}/googletest/include"
 )
 target_link_libraries(nbt_tests PRIVATE GTest::gtest_main)
+
+add_executable(permissions_tests
+    "tests/permissions/op_store_test.cpp"
+    "src/permissions/op_store.cpp"
+    "src/log/logger.cpp")
+if(MSVC)
+    target_compile_options(permissions_tests PRIVATE /utf-8)
+endif()
+if(WIN32)
+    target_compile_definitions(permissions_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+target_include_directories(permissions_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${googletest_SOURCE_DIR}/googletest/include"
+)
+target_link_libraries(permissions_tests PRIVATE GTest::gtest_main simdjson::simdjson)
+terila_copy_runtime(permissions_tests)
+add_test(NAME permissions_tests COMMAND permissions_tests)
 
 if(MSVC)
     target_compile_options(protocol_tests PRIVATE /utf-8)
@@ -1027,6 +1047,8 @@ add_executable(all_tests
     "tests/commands/selector_test.cpp"
     "tests/commands/dispatch_test.cpp"
     "tests/nbt/nbt_tests.cpp"
+    "tests/permissions/op_store_test.cpp"
+    "src/permissions/op_store.cpp"
     "tests/plugin/plugin_host_test.cpp"
     "tests/plugin/sdk_test.cpp"
     "tests/world/block_break_test.cpp"
@@ -1140,7 +1162,7 @@ terila_copy_runtime(all_tests)
 
 # The suites check behaviour, not the console: one harness turns the log filter off before
 # the first case runs, so a warning a case provokes on purpose cannot bury its result.
-foreach(test_target protocol_tests nbt_tests chunk_tests plugin_tests trf_tests all_tests
+foreach(test_target protocol_tests nbt_tests permissions_tests chunk_tests plugin_tests trf_tests all_tests
         worldgen_tests)
     target_sources(${test_target} PRIVATE "tests/support/quiet_logging.cpp")
     target_link_libraries(${test_target} PRIVATE terila_simd)
