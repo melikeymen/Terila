@@ -20,6 +20,12 @@ All notable changes to Terila, newest first. Format follows
   re-checks the signal so a lamp powered again inside the window stays lit. A new
   timing-exact test covers the hold restarting when power returns mid-window.
 
+- Edited and not-fully-lit chunks no longer regenerate on restart: the chunk worker now
+  carries the stored column bytes it already read to the io thread, which decodes, diffs
+  them against the generated baseline and relights what needs it, instead of streaming a
+  pristine regenerated column over the player's changes. The region is also no longer read
+  a second time for the same column.
+
 ## [v0.27.0] — 2026-12-31
 
 ### Performance
