@@ -232,7 +232,7 @@ namespace terila::network {
         // copy. Serving them first is what keeps a chunk load from re-running the light
         // engine (and regenerating its eight neighbours) for a column that was already lit.
         if (const auto* cached = cache.find(cx, cz); cached != nullptr) {
-            return cached->encoded;
+            return cached->copy_encoded();
         }
 
         // The worker read this column's stored bytes already, so there is nothing left to
@@ -492,7 +492,7 @@ namespace terila::network {
             }
             if (const auto* cached =
                 terila::world::WorldContext::shared().chunks(dimension_).find(cx, cz)) {
-                return neighbours.emplace(key, cached->chunk).first->second;
+                return neighbours.emplace(key, cached->copy_chunk()).first->second;
             }
             return neighbours.emplace(key, terrain_->generate(cx, cz)).first->second;
         };

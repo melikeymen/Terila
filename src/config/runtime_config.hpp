@@ -42,6 +42,24 @@ namespace terila::config {
         return WorldgenBackend::Cpu;
     }
 
+    // How cached columns are kept in memory. Lz4 stores the block arrays and the wire
+    // payload compressed, which trades some hit latency for a much smaller cache.
+    enum class CacheCompression {
+        None,
+        Lz4,
+    };
+
+    inline constexpr const char* cache_compression_name(CacheCompression mode) noexcept {
+        return mode == CacheCompression::Lz4 ? "lz4" : "none";
+    }
+
+    inline CacheCompression parse_cache_compression(std::string_view text) noexcept {
+        if (text == "lz4" || text == "on" || text == "true" || text == "1") {
+            return CacheCompression::Lz4;
+        }
+        return CacheCompression::None;
+    }
+
     struct RuntimeConfig {
         // Ceiling for the memory the server keeps around, in MiB. 0 disables the ceiling,
         // which leaves the caches on their sizing default.
@@ -58,6 +76,12 @@ namespace terila::config {
 
         // Where the chunk density field is evaluated. Cpu keeps everything on the workers.
         WorldgenBackend worldgen_backend = WorldgenBackend::Cpu;
+
+        // Chunk cache tuning. A zero byte ceiling or column count derives its value from
+        // the memory budget; compression defaults to Lz4 so a fresh config is memory-lean.
+        std::size_t cache_max_mb = 0;
+        std::size_t cache_columns = 0;
+        CacheCompression cache_compression = CacheCompression::Lz4;
 
         // What the caches may actually spend: the ceiling minus the reserve.
         std::size_t usable_memory_mb() const noexcept;
@@ -102,6 +126,10 @@ namespace terila::config {
         inline constexpr std::size_t kMaxMemoryMb = std::size_t{ 1 } << 20;
         inline constexpr unsigned kMinThreads = 1;
         inline constexpr unsigned kMaxThreads = 64;
+        inline constexpr std::size_t kMaxCacheColumns = 65536;
+        // LZ4 cuts a cached column to roughly a quarter of its raw estimate, so the count
+        // fit uses that ratio while the byte ceiling still tracks the real total.
+        inline constexpr std::size_t kCompressedEstimateDivisor = 4;
 
         // The budget used when the ceiling is disabled: the same 2 GiB a first start writes.
         inline constexpr std::size_t kSizingDefaultMb = 2048;
@@ -127,6 +155,13 @@ namespace terila::config {
             }
             config.max_threads = std::clamp(config.max_threads, kMinThreads, kMaxThreads);
             config.min_threads = std::min(config.min_threads, config.max_threads);
+            if (config.cache_max_mb != 0) {
+                config.cache_max_mb = std::clamp(config.cache_max_mb, std::size_t{ 1 },
+                    kMaxMemoryMb);
+            }
+            if (config.cache_columns != 0) {
+                config.cache_columns = std::min(config.cache_columns, kMaxCacheColumns);
+            }
         }
 
     } // namespace detail
@@ -145,19 +180,26 @@ namespace terila::config {
         return std::clamp(derived, low, high);
     }
 
-    inline std::size_t chunk_cache_capacity(const RuntimeConfig& config, int sections) {
-        const std::size_t per_dimension =
-            std::max<std::size_t>(1, config.usable_memory_mb() / detail::kCacheShares);
-        const std::size_t bytes_per_chunk =
-            static_cast<std::size_t>(std::max(sections, 1)) * 4096 * sizeof(std::int32_t) +
-            detail::kEncodedBytesEstimate;
-        const std::size_t fit = (per_dimension * 1024 * 1024) / bytes_per_chunk;
-        return std::clamp<std::size_t>(fit, 128, 8192);
+    inline std::size_t chunk_cache_max_bytes(const RuntimeConfig& config) {
+        const std::size_t megabytes = config.cache_max_mb != 0
+            ? config.cache_max_mb
+            : std::max<std::size_t>(1, config.usable_memory_mb() / detail::kCacheShares);
+        return megabytes * 1024 * 1024;
     }
 
-    inline std::size_t chunk_cache_max_bytes(const RuntimeConfig& config) {
-        return std::max<std::size_t>(1, config.usable_memory_mb() / detail::kCacheShares) *
-            1024 * 1024;
+    inline std::size_t chunk_cache_capacity(const RuntimeConfig& config, int sections) {
+        if (config.cache_columns != 0) {
+            return std::min(config.cache_columns, detail::kMaxCacheColumns);
+        }
+        std::size_t bytes_per_chunk =
+            static_cast<std::size_t>(std::max(sections, 1)) * 4096 * sizeof(std::int32_t) +
+            detail::kEncodedBytesEstimate;
+        if (config.cache_compression == CacheCompression::Lz4) {
+            bytes_per_chunk = std::max<std::size_t>(
+                1, bytes_per_chunk / detail::kCompressedEstimateDivisor);
+        }
+        const std::size_t fit = chunk_cache_max_bytes(config) / bytes_per_chunk;
+        return std::clamp<std::size_t>(fit, 128, 65536);
     }
 
 } // namespace terila::config

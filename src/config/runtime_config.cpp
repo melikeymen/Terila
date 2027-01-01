@@ -94,7 +94,21 @@ namespace terila::config {
             "# 'gpu' sends the field of each chunk to an OpenCL device, and 'auto' uses the\n"
             "# device when one can run the kernel and the CPU otherwise. The device and the\n"
             "# CPU produce the same field; the setting only decides where it is computed.\n"
-            "backend=" << worldgen_backend_name(config.worldgen_backend) << "\n";
+            "backend=" << worldgen_backend_name(config.worldgen_backend) << "\n"
+            "\n"
+            "[cache]\n"
+            "# How cached columns are stored in memory. 'lz4' compresses the block arrays and\n"
+            "# the wire payload, so one cache entry takes a fraction of its raw size.\n"
+            "# 'none' keeps the raw chunk and payload for the fastest cache hits.\n"
+            "compression=" << cache_compression_name(config.cache_compression) << "\n"
+            "\n"
+            "# Byte ceiling for one dimension's chunk cache, in MiB. 0 derives it from the\n"
+            "# memory budget: one third of the usable memory.\n"
+            "max-megabytes=" << config.cache_max_mb << "\n"
+            "\n"
+            "# Maximum columns kept per dimension cache. 0 derives the count from the byte\n"
+            "# ceiling and the column size.\n"
+            "columns=" << config.cache_columns << "\n";
         return out.str();
     }
 
@@ -223,6 +237,43 @@ namespace terila::config {
                 else {
                     LOG_WARN(Config, "unknown worldgen backend '{}', keeping {}", value,
                         worldgen_backend_name(out.worldgen_backend));
+                }
+            }
+            else if (key == "cache.compression" || key == "compression") {
+                const std::string name = lowered(value);
+                if (name == "lz4" || name == "on" || name == "true" || name == "1") {
+                    out.cache_compression = CacheCompression::Lz4;
+                    saw_value = true;
+                }
+                else if (name == "none" || name == "off" || name == "false" ||
+                    name == "0") {
+                    out.cache_compression = CacheCompression::None;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "unknown cache compression '{}', keeping {}", value,
+                        cache_compression_name(out.cache_compression));
+                }
+            }
+            else if (key == "cache.max-megabytes" || key == "cache.max") {
+                if (parse_number(value, number)) {
+                    out.cache_max_mb = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid cache byte ceiling '{}', keeping {}", value,
+                        out.cache_max_mb);
+                }
+            }
+            else if (key == "cache.columns" || key == "cache.max-columns" ||
+                key == "cache.capacity") {
+                if (parse_number(value, number)) {
+                    out.cache_columns = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid cache column count '{}', keeping {}", value,
+                        out.cache_columns);
                 }
             }
         }

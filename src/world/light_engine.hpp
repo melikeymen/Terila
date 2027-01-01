@@ -19,19 +19,19 @@ namespace terila::world {
     // the world (the chunk it belongs to is the caller's to find). The payloads are written
     // in section order and only for sections that carry light, so the array of a section is
     // found by counting the lit sections below it.
-    inline int light_level_at(const Chunk& chunk, std::int32_t x, std::int32_t y,
-        std::int32_t z, LightLayer layer) {
-        const int local_y = y - chunk.min_y;
-        const int height = chunk.section_count * 16;
+    inline int light_level_at(const LightData& light, int min_y, int section_count,
+        std::int32_t x, std::int32_t y, std::int32_t z, LightLayer layer) {
+        const int local_y = y - min_y;
+        const int height = section_count * 16;
         if (local_y < 0 || local_y >= height) {
             return 0;
         }
         const int local_x = x & 15;
         const int local_z = z & 15;
-        const auto& mask = layer == LightLayer::Sky ? chunk.light.sky_y_mask
-                                                    : chunk.light.block_y_mask;
-        const auto& updates = layer == LightLayer::Sky ? chunk.light.sky_updates
-                                                       : chunk.light.block_updates;
+        const auto& mask = layer == LightLayer::Sky ? light.sky_y_mask
+                                                    : light.block_y_mask;
+        const auto& updates = layer == LightLayer::Sky ? light.sky_updates
+                                                       : light.block_updates;
         const auto lit = [&mask](int bit) {
             const auto word = static_cast<std::size_t>(bit / 64);
             return word < mask.size() && ((mask[word] >> (bit % 64)) & 1LL) != 0;
@@ -54,6 +54,11 @@ namespace terila::world {
             return 0;
         }
         return (cell & 1) == 0 ? (array[byte] & 0x0F) : (array[byte] >> 4);
+    }
+
+    inline int light_level_at(const Chunk& chunk, std::int32_t x, std::int32_t y,
+        std::int32_t z, LightLayer layer) {
+        return light_level_at(chunk.light, chunk.min_y, chunk.section_count, x, y, z, layer);
     }
 
     // The numbers the game reads from a block state for lighting: how much light it emits,

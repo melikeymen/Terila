@@ -414,20 +414,27 @@ int main() {
 
     // The chunk cache is sized from the memory budget: one entry is a column's block array
     // plus its wire payload, so a view distance of sixteen fits instead of being evicted
-    // and regenerated whenever the ring comes back around.
+    // and regenerated whenever the ring comes back around. The [cache] section can override
+    // the byte ceiling and column count and turn LZ4 compression on or off.
     {
         const auto capacity = terila::config::chunk_cache_capacity(resources,
             data.overworld.height / 16);
         const auto cache_bytes = terila::config::chunk_cache_max_bytes(resources);
+        const auto compression = resources.cache_compression ==
+                terila::config::CacheCompression::Lz4
+            ? terila::world::ChunkCacheCompression::Lz4
+            : terila::world::ChunkCacheCompression::None;
         for (const auto kind : { terila::world::DimensionKind::Overworld,
                  terila::world::DimensionKind::Nether,
                  terila::world::DimensionKind::End }) {
             auto& cache = terila::world::WorldContext::shared().chunks(kind);
+            cache.set_compression(compression);
             cache.set_capacity(capacity);
             cache.set_max_bytes(cache_bytes);
         }
-        LOG_INFO(Config, "chunk cache: {} columns per dimension, {} MiB each",
-            capacity, cache_bytes / (1024 * 1024));
+        LOG_INFO(Config, "chunk cache: {} columns per dimension, {} MiB each, {} compression",
+            capacity, cache_bytes / (1024 * 1024),
+            terila::config::cache_compression_name(resources.cache_compression));
     }
 
     // The port is taken before the world is built: a server that answers a login only after
@@ -606,7 +613,7 @@ int main() {
         if (entry == nullptr) {
             return -1;
         }
-        return terila::world::light_level_at(entry->chunk, x, y, z, layer);
+        return entry->light_level(x, y, z, layer);
     };
     spawn_world.block_light = [stored_light](std::int32_t x, std::int32_t y, std::int32_t z) {
         return stored_light(x, y, z, terila::world::LightLayer::Block);
