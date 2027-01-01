@@ -5,6 +5,15 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Performance
+
+- The chunk cache now packs cached columns with LZ4 and accounts for the real heap of each
+  entry instead of only the chunk struct and the wire payload. A compressed entry keeps the
+  packed block arrays, the packed payload and the light arrays the spawner reads; a light
+  query no longer decodes the block arrays. The cache therefore holds far more columns in
+  the same byte budget and drops most of the hundreds of megabytes the old uncompressed
+  entries kept.
+
 ### Fixed
 
 - Redstone queued cells are now gated on chunk residency: the engine only
@@ -25,6 +34,14 @@ All notable changes to Terila, newest first. Format follows
   them against the generated baseline and relights what needs it, instead of streaming a
   pristine regenerated column over the player's changes. The region is also no longer read
   a second time for the same column.
+
+### Added
+
+- `configs/terila.config` has a `[cache]` section: `compression=lz4|none` selects the cache
+  storage, `max-megabytes` overrides the per-dimension byte ceiling (0 uses the memory
+  budget share) and `columns` overrides the per-dimension column count (0 derives it from
+  the byte ceiling). Existing config files keep working because missing keys use the
+  defaults, with LZ4 on.
 
 ## [v0.27.0] — 2026-12-31
 

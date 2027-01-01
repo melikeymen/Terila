@@ -158,10 +158,55 @@ namespace {
         const std::string text = terila::config::default_runtime_config_text({});
         EXPECT_NE(text.find("[worldgen]"), std::string::npos);
         EXPECT_NE(text.find("backend=cpu"), std::string::npos);
+        EXPECT_NE(text.find("[cache]"), std::string::npos);
+        EXPECT_NE(text.find("compression=lz4"), std::string::npos);
 
         terila::config::RuntimeConfig loaded;
         ASSERT_TRUE(terila::config::load_runtime_config(loaded, written));
         EXPECT_EQ(loaded.worldgen_backend, terila::config::WorldgenBackend::Cpu);
+        EXPECT_EQ(loaded.cache_compression, terila::config::CacheCompression::Lz4);
+    }
+
+    TEST_F(RuntimeConfigTest, ReadsCacheCompressionAndSizes) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[cache]\n"
+                   "compression=none\n"
+                   "max-megabytes=128\n"
+                   "columns=700\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        EXPECT_EQ(loaded.cache_compression, terila::config::CacheCompression::None);
+        EXPECT_EQ(loaded.cache_max_mb, 128u);
+        EXPECT_EQ(loaded.cache_columns, 700u);
+        EXPECT_EQ(terila::config::chunk_cache_max_bytes(loaded), 128u * 1024 * 1024);
+        EXPECT_EQ(terila::config::chunk_cache_capacity(loaded, 24), 700u);
+    }
+
+    TEST_F(RuntimeConfigTest, UnknownCacheCompressionKeepsTheDefault) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[cache]\ncompression=zip\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        terila::config::load_runtime_config(loaded, path);
+        EXPECT_EQ(loaded.cache_compression, terila::config::CacheCompression::Lz4);
+    }
+
+    TEST_F(RuntimeConfigTest, CacheCompressionAllowsMoreColumnsInTheSameBudget) {
+        terila::config::RuntimeConfig plain;
+        plain.cache_compression = terila::config::CacheCompression::None;
+        terila::config::RuntimeConfig compressed;
+        compressed.cache_compression = terila::config::CacheCompression::Lz4;
+        EXPECT_LT(terila::config::chunk_cache_capacity(plain, 24),
+            terila::config::chunk_cache_capacity(compressed, 24));
     }
 
 } // namespace
