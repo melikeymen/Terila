@@ -1,4 +1,4 @@
-﻿#include "network/connection.hpp"
+#include "network/connection.hpp"
 
 #include "network/mojang_profile.hpp"
 
@@ -228,10 +228,18 @@ namespace terila::network {
         std::string digest = login_session_->authentication_digest();
         std::thread([self, executor, name = std::move(name),
                         digest = std::move(digest)]() mutable {
-            SessionAuthResult result = verify_session(name, digest);
-            asio::post(executor, [self, result]() {
-                self->on_session_auth(result);
-            });
+            try {
+                SessionAuthResult result = verify_session(name, digest);
+                asio::post(executor, [self, result]() {
+                    self->on_session_auth(result);
+                });
+            }
+            catch (const std::exception& e) {
+                LOG_ERROR(Network, "auth thread threw for {}: {}", name, e.what());
+            }
+            catch (...) {
+                LOG_ERROR(Network, "auth thread threw an unknown exception for {}", name);
+            }
         }).detach();
     }
 
