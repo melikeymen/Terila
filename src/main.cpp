@@ -14,6 +14,7 @@
 #include "config/server_files.hpp"
 #include "config/runtime_config.hpp"
 #include "world/worldgen/gpu/density_device.hpp"
+#include "world/light_config.hpp"
 #include "data/input_store.hpp"
 #include "protocol/packet_ids_loader.hpp"
 #include "entity/entity_table.hpp"
@@ -239,6 +240,9 @@ int main() {
         terila::config::worldgen_backend_name(resources.worldgen_backend));
     terila::config::apply_worldgen_cache(resources,
         terila::world::worldgen::cache_config());
+    terila::config::apply_light_cache(resources, terila::world::light_cache_config());
+    LOG_DEBUG(Config, "light caches: rule-memo={} property-memo={}",
+        resources.light_cache.rule_memo_slots, resources.light_cache.property_memo_slots);
     LOG_DEBUG(Config, "worldgen caches: surface={} raw-biome={} block-biome={} "
         "carver-biome={} column-sets={} ore-quarter={} ore-height={} retain={} "
         "block-sample={} cell={} grid={} mask={} terrain={} climate={} depth-column={} "

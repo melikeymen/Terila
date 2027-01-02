@@ -83,6 +83,13 @@ namespace terila::config {
         std::size_t dense_lattices = 6;
     };
 
+    // Sizes of the light engine memos. Each field matches the same named field in the light
+    // cache config, so main copies them straight across at startup.
+    struct LightCacheConfig {
+        std::size_t rule_memo_slots = 4096;
+        std::size_t property_memo_slots = 128;
+    };
+
     struct RuntimeConfig {
         // Ceiling for the memory the server keeps around, in MiB. 0 disables the ceiling,
         // which leaves the caches on their sizing default.
@@ -109,6 +116,9 @@ namespace terila::config {
         // Sizes of the worldgen memo tables. The defaults are the tuned values the generator
         // ships with; the config file lets an operator trade memory for cache hit rate.
         WorldgenCacheConfig worldgen_cache;
+
+        // Sizes of the light engine memos.
+        LightCacheConfig light_cache;
 
         // What the caches may actually spend: the ceiling minus the reserve.
         std::size_t usable_memory_mb() const noexcept;
@@ -169,6 +179,8 @@ namespace terila::config {
         inline constexpr std::size_t kMaxStructurePlanSlots = 65536;
         inline constexpr std::size_t kMaxDensityColumnSlots = std::size_t{ 1 } << 16;
         inline constexpr std::size_t kMaxDenseLattices = 32;
+        inline constexpr std::size_t kMaxLightRuleSlots = std::size_t{ 1 } << 16;
+        inline constexpr std::size_t kMaxLightPropertySlots = 4096;
 
         // Rounds a size up to a power of two inside the range, because the memo tables index
         // with a mask. `maximum` must itself be a power of two.
@@ -246,6 +258,10 @@ namespace terila::config {
             wc.density_column_slots = pow2_in_range(wc.density_column_slots, 64,
                 kMaxDensityColumnSlots);
             wc.dense_lattices = pow2_in_range(wc.dense_lattices, 1, kMaxDenseLattices);
+            LightCacheConfig& lc = config.light_cache;
+            lc.rule_memo_slots = pow2_in_range(lc.rule_memo_slots, 64, kMaxLightRuleSlots);
+            lc.property_memo_slots = pow2_in_range(lc.property_memo_slots, 16,
+                kMaxLightPropertySlots);
         }
 
     } // namespace detail
@@ -288,6 +304,14 @@ namespace terila::config {
         cache.structure_plan_slots = wc.structure_plan_slots;
         cache.density_column_slots = wc.density_column_slots;
         cache.dense_lattices = wc.dense_lattices;
+    }
+
+    // Copies the light memo sizes into the light engine's process-wide config. The target is
+    // a template so this header does not need the light headers.
+    template<class Cache>
+    void apply_light_cache(const RuntimeConfig& config, Cache& cache) noexcept {
+        cache.rule_memo_slots = config.light_cache.rule_memo_slots;
+        cache.property_memo_slots = config.light_cache.property_memo_slots;
     }
 
     inline std::size_t chunk_cache_max_bytes(const RuntimeConfig& config) {

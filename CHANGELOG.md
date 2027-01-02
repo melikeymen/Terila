@@ -7,6 +7,12 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `configs/terila.config` has a new `[light]` section: `rule-memo-slots` sizes the light
+  rule memo that maps a block state to its light properties, and `property-memo-slots`
+  sizes the per-pass packed property memo. Both values are rounded to a power of two and
+  clamped on load, and the light engine resizes its memos from the config at startup. A
+  default config keeps the old sizes.
+
 - `configs/terila.config` now exposes more worldgen cache sizes under
   `[worldgen.cache]`: terrain grid slots, carving mask slots, finished terrain slots,
   climate column memo slots, depth column memo slots, structure plan slots, density

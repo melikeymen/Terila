@@ -157,7 +157,15 @@ namespace terila::config {
             "# Density evaluation context tables: column-wide cache slots and dense\n"
             "# lattice count.\n"
             "density-column-slots=" << config.worldgen_cache.density_column_slots << "\n"
-            "dense-lattices=" << config.worldgen_cache.dense_lattices << "\n";
+            "dense-lattices=" << config.worldgen_cache.dense_lattices << "\n"
+            "\n"
+            "[light]\n"
+            "# Slots of the light rule memo that maps a block state to its light properties.\n"
+            "# Slot counts are rounded to a power of two.\n"
+            "rule-memo-slots=" << config.light_cache.rule_memo_slots << "\n"
+            "\n"
+            "# Slots of the per-pass memo of packed light properties.\n"
+            "property-memo-slots=" << config.light_cache.property_memo_slots << "\n";
         return out.str();
     }
 
@@ -323,6 +331,28 @@ namespace terila::config {
                 else {
                     LOG_WARN(Config, "invalid cache column count '{}', keeping {}", value,
                         out.cache_columns);
+                }
+            }
+            else if (key == "light.rule-memo-slots" || key == "rule-memo-slots" ||
+                key == "light.rule-slots") {
+                if (parse_number(value, number)) {
+                    out.light_cache.rule_memo_slots = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid light rule memo size '{}', keeping {}", value,
+                        out.light_cache.rule_memo_slots);
+                }
+            }
+            else if (key == "light.property-memo-slots" || key == "property-memo-slots" ||
+                key == "light.property-slots") {
+                if (parse_number(value, number)) {
+                    out.light_cache.property_memo_slots = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid light property memo size '{}', keeping {}", value,
+                        out.light_cache.property_memo_slots);
                 }
             }
             else {

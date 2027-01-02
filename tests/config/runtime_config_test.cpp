@@ -1,4 +1,5 @@
 #include "config/runtime_config.hpp"
+#include "world/light_config.hpp"
 #include "world/worldgen/cache_config.hpp"
 
 #include <gtest/gtest.h>
@@ -318,6 +319,50 @@ namespace {
         EXPECT_EQ(wc.climate_slots, 4096u);
         EXPECT_EQ(wc.structure_plan_slots, 128u);
         EXPECT_EQ(wc.dense_lattices, 4u);
+    }
+
+    TEST_F(RuntimeConfigTest, ReadsLightCacheSizes) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[light]\n"
+                   "rule-memo-slots=8192\n"
+                   "property-memo-slots=256\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        EXPECT_EQ(loaded.light_cache.rule_memo_slots, 8192u);
+        EXPECT_EQ(loaded.light_cache.property_memo_slots, 256u);
+
+        terila::world::LightCacheConfig caches;
+        terila::config::apply_light_cache(loaded, caches);
+        EXPECT_EQ(caches.rule_memo_slots, 8192u);
+        EXPECT_EQ(caches.property_memo_slots, 256u);
+    }
+
+    TEST_F(RuntimeConfigTest, LightCacheSizesRoundToPowersOfTwo) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[light]\n"
+                   "rule-memo-slots=3000\n"
+                   "property-memo-slots=50\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        EXPECT_EQ(loaded.light_cache.rule_memo_slots, 4096u);
+        EXPECT_EQ(loaded.light_cache.property_memo_slots, 64u);
+    }
+
+    TEST_F(RuntimeConfigTest, WritesTheDefaultLightSection) {
+        const std::string text = terila::config::default_runtime_config_text({});
+        EXPECT_NE(text.find("[light]"), std::string::npos);
+        EXPECT_NE(text.find("rule-memo-slots=4096"), std::string::npos);
+        EXPECT_NE(text.find("property-memo-slots=128"), std::string::npos);
     }
 
     TEST_F(RuntimeConfigTest, CacheCompressionAllowsMoreColumnsInTheSameBudget) {
