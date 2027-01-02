@@ -35,6 +35,7 @@
 #include "world/trf/persist_writer.hpp"
 #include "world/trf/trf_store.hpp"
 #include "commands/registry.hpp"
+#include "permissions/op_store.hpp"
 #include "server/plugin_runtime.hpp"
 #include "data/json_dom.hpp"
 #include <memory>
@@ -512,6 +513,10 @@ int main() {
                 players_ec.message());
         }
     }
+    // The permission store is the world's own: ops.json sits beside the player files,
+    // and a world that cannot be read grants nobody.
+    const fs::path ops_path = world_root / "ops.json";
+    terila::permissions::OpStore ops = terila::permissions::OpStore::load(ops_path);
     const auto world_seed = static_cast<std::uint32_t>(world_identity->seed);
     if (!srv.random_seed() && world_seed != srv.seed_value()) {
         LOG_WARN(Main, "world keeps its own seed {}; level-seed {} applies to new worlds",
@@ -1500,7 +1505,7 @@ int main() {
 
     auto do_accept = [&](auto&& self) -> void {
         acceptor.async_accept(
-            [&acceptor, &data, &mobs, &world, &falling, &fluids, &redstone, &item_block_state, &block_state_item, &drops, &bottles, &boats, &boat_items, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, players_root, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
+            [&acceptor, &data, &mobs, &world, &falling, &fluids, &redstone, &item_block_state, &block_state_item, &drops, &bottles, &boats, &boat_items, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, players_root, &ops, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
                 if (error) {
                     LOG_ERROR(Network, "accept failed: {} ({})", error.message(), error.value());
                     self(self);
@@ -1519,7 +1524,7 @@ int main() {
                     srv.simulation_distance, static_cast<int>(srv.max_players),
                     next_player_entity_id++, *default_gamemode, world_difficulty,
                     default_gamemode, srv.hardcore, clock, world_terrain.sea_level(),
-                    players_root, srv.online_mode, srv.network_encryption);
+                    players_root, &ops, srv.online_mode, srv.network_encryption);
                 conn->start();
                 players.push_back(conn);
                 self(self);
