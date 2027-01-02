@@ -131,6 +131,76 @@ static bool accept_eula_on_console(const fs::path& eula_path) {
     return false;
 }
 
+// Minimal GameApi for console-origin commands: the console has no entity, no position and no
+// inventory, so most mutating operations return false. Commands that need an entity or a
+// position already reject console origins (they check Origin.console), so this is safe.
+// Player-facing output goes to stdout so the operator sees command results.
+class ConsoleGameApi final : public terila::commands::GameApi {
+public:
+    explicit ConsoleGameApi(terila::network::PlayerHub& hub) : hub_(&hub) {}
+
+    std::vector<terila::commands::Target> players() const override {
+        std::vector<terila::commands::Target> out;
+        if (hub_) {
+            for (const auto& member : hub_->member_info()) {
+                out.push_back(terila::commands::Target{ member.entity, member.name,
+                    member.x, member.y, member.z, member.yaw, member.pitch });
+            }
+        }
+        return out;
+    }
+
+    std::vector<terila::commands::Target> entities() const override { return players(); }
+
+    bool give(std::int32_t, std::int32_t, std::int32_t,
+        const terila::item::ComponentsPtr&) override {
+        return false;
+    }
+
+    bool teleport(std::int32_t, double, double, double, float, float) override {
+        return false;
+    }
+
+    bool set_gamemode(std::int32_t, int) override { return false; }
+    int gamemode(std::int32_t) const override { return 0; }
+
+    bool summon(std::string_view, double, double, double) override { return false; }
+    bool summonable(std::string_view) const override { return false; }
+
+    bool tell(std::int32_t, std::string_view text) override {
+        std::fputs(text.data(), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
+        return true;
+    }
+
+    std::size_t broadcast(std::string_view text) override {
+        std::fputs(text.data(), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
+        return 1;
+    }
+
+    bool kill(std::int32_t, std::string_view) override { return false; }
+    bool damage(std::int32_t, float, std::string_view) override { return false; }
+
+    bool stop_server() override {
+        return hub_ != nullptr && hub_->request_stop();
+    }
+
+    bool kick(std::int32_t, std::string_view) override { return false; }
+
+    std::int64_t game_time() const override { return 0; }
+    std::int64_t time_of_day() const override { return 0; }
+    bool night() const override { return false; }
+    void set_time(std::int64_t) override {}
+    void add_time(std::int64_t) override {}
+    void sync_time() override {}
+
+private:
+    terila::network::PlayerHub* hub_;
+};
+
 int main() {
 #ifdef TERILA_EMBEDDED_INPUT
     // The data travels in the binary, so there is no input/ directory to find; the executable's
@@ -1844,8 +1914,41 @@ int main() {
         io.stop();
     });
 
+    // The console reads stdin on a separate thread and posts each line as a command with an
+    // Owner console origin. Console EOF does not stop the server: the thread simply exits and
+    // io.run() keeps running until a signal or /stop stops it.
+    auto console_registry = std::make_shared<terila::commands::Registry>(data,
+        terila::item::ComponentIds{});
+    console_registry->install_all();
+    ConsoleGameApi console_api(*player_hub);
+    std::thread console_thread([&io, &console_registry, &console_api]() {
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            if (line.empty()) {
+                continue;
+            }
+            asio::post(io, [&console_registry, &console_api, line]() {
+                terila::commands::Origin origin;
+                origin.entity = 0;
+                origin.name = "Console";
+                origin.console = true;
+                origin.capability = terila::commands::Capability::Owner;
+                origin.reply = [](std::string_view text) {
+                    std::fputs(text.data(), stdout);
+                    std::fputc('\n', stdout);
+                    std::fflush(stdout);
+                };
+                origin.game = &console_api;
+                terila::commands::RunScope scope;
+                console_registry->run(origin, line, scope);
+            });
+        }
+    });
+
     schedule_tick();
     io.run();
+
+    console_thread.join();
 
     // Each connection is owned by the read operation it was waiting on when the loop
     // stopped. Closing the sockets and running the completions already queued releases
