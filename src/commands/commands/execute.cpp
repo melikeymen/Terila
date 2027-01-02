@@ -343,7 +343,7 @@ namespace terila::commands {
     } // namespace
 
     void install_execute(Registry& registry) {
-        Node& execute = registry.root().literal("execute");
+        Node& execute = registry.root().literal("execute", Capability::Operator);
         execute.argument("arguments", Parser::greedy()).executes(run_execute);
 
         wire_tail(execute.wire_literal("run"));

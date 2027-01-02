@@ -244,6 +244,53 @@ TEST(CapabilityTest, ExecuteAsKeepsTheSendersCapability) {
     }
 }
 
+TEST(CapabilityTest, ExecuteItselfIsOperatorGated) {
+    Harness harness;
+    commands::RunScope scope;
+
+    // The execute node is gated at Operator like the game gates it: a sender below that
+    // level never starts the chain. The plugins line shows the refusal from the top:
+    // Everyone is turned away at the gate, while Owner reaches the inner node and gets
+    // its evidence reply.
+    harness.replies.clear();
+    auto everyone = harness.origin(Capability::Everyone);
+    const auto refused = harness.registry.run(everyone, "execute as Steve run plugins", scope);
+    EXPECT_FALSE(refused.ok);
+    EXPECT_TRUE(has_reply(harness.replies, "nknown or incomplete command"));
+    EXPECT_FALSE(has_reply(harness.replies, "Plugins are not available"));
+
+    harness.replies.clear();
+    auto owner = harness.origin(Capability::Owner);
+    harness.registry.run(owner, "execute as Steve run plugins", scope);
+    EXPECT_TRUE(has_reply(harness.replies, "Plugins are not available"));
+
+    // The gate sits on execute itself, not on what the chain runs: `list` is one of the
+    // commands every player may run, so its answer is the evidence that an Owner sender
+    // started the chain, and the unknown-command reply is the evidence that a sender
+    // below Operator never did.
+    harness.replies.clear();
+    const auto list_refused =
+        harness.registry.run(everyone, "execute as Steve run list", scope);
+    EXPECT_FALSE(list_refused.ok);
+    EXPECT_TRUE(has_reply(harness.replies, "nknown or incomplete command"));
+    EXPECT_FALSE(has_reply(harness.replies, "players online"));
+
+    harness.replies.clear();
+    const auto list_ran = harness.registry.run(owner, "execute as Steve run list", scope);
+    EXPECT_TRUE(list_ran.ok);
+    EXPECT_TRUE(has_reply(harness.replies, "players online"));
+
+    // The boundary is the level itself: Helper sits one tier under the node and is turned
+    // away just like Everyone, so the gate is pinned at Operator and not merely "not
+    // Everyone".
+    harness.replies.clear();
+    auto helper = harness.origin(Capability::Helper);
+    const auto helper_refused =
+        harness.registry.run(helper, "execute as Steve run list", scope);
+    EXPECT_FALSE(helper_refused.ok);
+    EXPECT_TRUE(has_reply(harness.replies, "nknown or incomplete command"));
+}
+
 TEST(CapabilityTest, OperatorCannotRunOwnerCommands) {
     Harness harness;
 
