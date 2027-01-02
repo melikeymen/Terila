@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <asio.hpp>
 
@@ -732,8 +732,6 @@ namespace terila::network {
         LoginPhase login_phase_ = LoginPhase::Hello;
         bool login_started_ = false;
         std::string requested_username_;
-        std::array<std::uint8_t, 16> claimed_uuid_{};
-        bool has_claimed_uuid_ = false;
         std::unique_ptr<LoginSession> login_session_;
         std::unique_ptr<StreamCipher> decrypt_cipher_;
         std::unique_ptr<StreamCipher> encrypt_cipher_;
