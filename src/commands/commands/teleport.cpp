@@ -198,8 +198,8 @@ namespace terila::commands {
     void install_teleport(Registry& registry) {
         // tp is the game's alias for teleport; the tree repeats the grammar instead of
         // redirecting, so the client gets branches it can walk on its own.
-        add_teleport_grammar(registry.root().literal("teleport"));
-        add_teleport_grammar(registry.root().literal("tp"));
+        add_teleport_grammar(registry.root().literal("teleport", Capability::Operator));
+        add_teleport_grammar(registry.root().literal("tp", Capability::Operator));
     }
 
 } // namespace terila::commands
