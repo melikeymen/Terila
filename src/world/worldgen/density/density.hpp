@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world/worldgen/beardifier.hpp"
+#include "world/worldgen/cache_config.hpp"
 
 // The density-function graph the game serialises to worldgen/density_functions.json.
 //
@@ -208,8 +209,8 @@ namespace terila::world::worldgen {
             bool valid = false;
         };
 
-        static constexpr std::size_t kColumnSlots = 1024;
-        std::array<ColumnSlot, kColumnSlots> columns{};
+        std::vector<ColumnSlot> columns =
+            std::vector<ColumnSlot>(cache_config().density_column_slots);
         // Identifies the world the evaluation belongs to: two generators on one thread must
         // not read each other's columns.
         std::uint64_t world = 0;
@@ -252,8 +253,8 @@ namespace terila::world::worldgen {
             std::vector<std::uint8_t> computed;
             bool valid = false;
         };
-        static constexpr std::size_t kDenseLattices = 6;
-        std::array<DenseLattice, kDenseLattices> dense_lattices{};
+        std::vector<DenseLattice> dense_lattices =
+            std::vector<DenseLattice>(cache_config().dense_lattices);
         int dense_next = 0;
         int chunk_origin_x = 0;
         int chunk_origin_z = 0;
@@ -269,6 +270,14 @@ namespace terila::world::worldgen {
         std::uint32_t slot_stamp = 0;
 
         void reset(int slot_count) {
+            const CacheConfig& caches = cache_config();
+            if (columns.size() != caches.density_column_slots) {
+                columns.assign(caches.density_column_slots, ColumnSlot{});
+            }
+            if (dense_lattices.size() != caches.dense_lattices) {
+                dense_lattices.assign(caches.dense_lattices, DenseLattice{});
+                dense_next = 0;
+            }
             column_tops = nullptr;
             const auto wanted = static_cast<std::size_t>(slot_count);
             if (owned.size() != wanted) {
@@ -1078,7 +1087,7 @@ namespace terila::world::worldgen {
             mixed ^= mixed >> 33;
             mixed *= 0xff51afd7ed558ccdull;
             mixed ^= mixed >> 29;
-            return static_cast<std::size_t>(mixed) & (EvalContext::kColumnSlots - 1);
+            return static_cast<std::size_t>(mixed) & (context.columns.size() - 1);
         }
 
         // Piecewise cubic Hermite through the control points, extended linearly past the
@@ -1176,7 +1185,7 @@ namespace terila::world::worldgen {
                     }
                 }
                 if (dense == nullptr && context.dense_next <
-                    static_cast<int>(EvalContext::kDenseLattices)) {
+                    static_cast<int>(context.dense_lattices.size())) {
                     dense = &context.dense_lattices[
                         static_cast<std::size_t>(context.dense_next++)];
                     dense->interp = node.interp_index;

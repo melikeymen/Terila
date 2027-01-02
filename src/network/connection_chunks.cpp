@@ -428,7 +428,7 @@ namespace terila::network {
         // owns, whose bytes are safe on its queue. Only edits the writer has not seen yet
         // are precious, and when the queue is nothing but those an unedited newcomer is the
         // one that goes instead of an edit that is still waiting.
-        while (pending_saves_.size() >= kMaxPendingSaves) {
+        while (pending_saves_.size() >= network_config().max_pending_saves) {
             const auto victim = std::find_if(pending_saves_.begin(), pending_saves_.end(),
                 [](const PendingSave& save) { return !save.edited || save.handed_off; });
             if (victim == pending_saves_.end()) {
@@ -739,12 +739,13 @@ namespace terila::network {
         // A dimension change bumps the epoch: the batch below was generated for the world
         // the player has already left, so it is dropped instead of streamed over the new one.
         const std::uint32_t epoch = chunk_epoch_;
+        const NetworkConfig& network = network_config();
 
         while (!pending_chunks_.empty()) {
             if (epoch != chunk_epoch_) {
                 co_return;
             }
-            if (write_queue_.size() >= kMaxWriteQueue) {
+            if (write_queue_.size() >= network.max_write_queue) {
                 co_await terila::async::Yield{};
                 continue;
             }
@@ -755,9 +756,9 @@ namespace terila::network {
             // chunk that is not ready yet yields instead of stalling the io thread that
             // every other player's packets arrive on.
             std::vector<ChunkPos> batch;
-            batch.reserve(static_cast<std::size_t>(kChunksPerBatch));
+            batch.reserve(network.chunks_per_batch);
             while (!pending_chunks_.empty() &&
-                batch.size() < static_cast<std::size_t>(kChunksPerBatch)) {
+                batch.size() < network.chunks_per_batch) {
                 batch.push_back(pending_chunks_.front());
                 pending_chunks_.pop_front();
             }
@@ -849,14 +850,15 @@ namespace terila::network {
                 }
                 ++count;
 
-                if (group.size() >= kChunkGroupBytes || write_queue_.size() >= kMaxWriteQueue) {
+                if (group.size() >= network_config().chunk_group_bytes ||
+                    write_queue_.size() >= network_config().max_write_queue) {
                     send(std::move(group));
                     group.clear();
                 }
 
                 // A busy socket is the moment to hand the frame back and let the write
                 // completion drive the rest.
-                if (write_queue_.size() >= kMaxWriteQueue) {
+                if (write_queue_.size() >= network_config().max_write_queue) {
                     co_await terila::async::Yield{};
                 }
             }

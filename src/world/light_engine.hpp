@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world/chunk.hpp"
+#include "world/light_config.hpp"
 #include "world/simd.hpp"
 
 #include <algorithm>
@@ -74,6 +75,13 @@ namespace terila::world {
     // registered counts as a solid block: no emission, fully opaque.
     class LightRules {
     public:
+        LightRules() {
+            const std::size_t slots = light_cache_config().rule_memo_slots;
+            memo_keys_.assign(slots, 0);
+            memo_values_.assign(slots, LightBlock{});
+            memo_valid_.assign(slots, false);
+        }
+
         void set(std::int32_t state, LightBlock block) {
             blocks_.insert_or_assign(state, block);
             if (block.emission > 0) {
@@ -86,10 +94,10 @@ namespace terila::world {
             // Direct-mapped memo: the flood fill asks for the same hot states (air, stone,
             // glass, water...) thousands of times per chunk, and an unordered_map probe per
             // cell is the loop's biggest constant cost.
-            constexpr std::size_t kMemoBits = 12;
-            constexpr std::size_t kMemoSize = std::size_t{ 1 } << kMemoBits;
-            const std::size_t slot = static_cast<std::size_t>(
-                static_cast<std::uint32_t>(state) * 0x9E3779B1u >> (32 - kMemoBits));
+            std::uint32_t mixed = static_cast<std::uint32_t>(state) * 0x9E3779B1u;
+            mixed ^= mixed >> 16;
+            const std::size_t slot = static_cast<std::size_t>(mixed) &
+                (memo_valid_.size() - 1);
             if (memo_keys_[slot] == state && memo_valid_[slot]) {
                 return memo_values_[slot];
             }
@@ -112,9 +120,9 @@ namespace terila::world {
         std::unordered_map<std::int32_t, LightBlock> blocks_;
         bool emits_ = false;
         // Mutable so const of() can fill it; entries are derived data, never authoritative.
-        mutable std::array<std::int32_t, 4096> memo_keys_{};
-        mutable std::array<LightBlock, 4096> memo_values_{};
-        mutable std::array<bool, 4096> memo_valid_{};
+        mutable std::vector<std::int32_t> memo_keys_;
+        mutable std::vector<LightBlock> memo_values_;
+        mutable std::vector<bool> memo_valid_;
     };
 
     // Light properties of every block state of this build, keyed by state id. The generator
@@ -174,10 +182,9 @@ namespace terila::world {
         // A tiny direct-mapped memo of state -> packed light properties: a chunk uses only a
         // handful of states, and every lookup otherwise walks the rules map.
         struct PropMemo {
-            static constexpr std::size_t kSlots = 128;
-            std::array<std::int32_t, kSlots> states{};
-            std::array<std::uint16_t, kSlots> packed{};
-            std::array<bool, kSlots> filled{};
+            std::vector<std::int32_t> states;
+            std::vector<std::uint16_t> packed;
+            std::vector<std::uint8_t> filled;
         };
 
         // `sky_top(x, z)` is the y of the highest block of that column that keeps the sky
@@ -283,13 +290,23 @@ namespace terila::world {
 
             // The same handful of block states covers almost every cell of a chunk, and a
             // rules lookup is a map probe; this memo turns the flood fill's lookups into an
-            // array index.
-            PropMemo memo{};
+            // array index. The buffers stay in the scratch and only the filled marks reset.
+            PropMemo& memo = work.memo;
+            const std::size_t memo_slots = light_cache_config().property_memo_slots;
+            if (memo.states.size() != memo_slots) {
+                memo.states.assign(memo_slots, 0);
+                memo.packed.assign(memo_slots, 0);
+                memo.filled.assign(memo_slots, 0);
+            }
+            else {
+                std::fill(memo.filled.begin(), memo.filled.end(), 0);
+            }
 
             const auto pack = [&](std::int32_t state) -> std::uint16_t {
-                const std::size_t slot = static_cast<std::size_t>(
-                    (static_cast<std::uint32_t>(state) * 0x9E3779B1u) >> 16) &
-                    (PropMemo::kSlots - 1);
+                std::uint32_t mixed = static_cast<std::uint32_t>(state) * 0x9E3779B1u;
+                mixed ^= mixed >> 16;
+                const std::size_t slot = static_cast<std::size_t>(mixed) &
+                    (memo.filled.size() - 1);
                 if (memo.filled[slot] && memo.states[slot] == state) {
                     return memo.packed[slot];
                 }
@@ -470,6 +487,7 @@ namespace terila::world {
             std::vector<std::uint8_t> block;
             std::vector<std::uint16_t> props;
             std::vector<int> queue;
+            PropMemo memo;
         };
 
         static Scratch& scratch() {

@@ -175,8 +175,9 @@ namespace terila::network {
             read_buffer_.begin(),
             read_buffer_.begin() + bytes_transferred);
 
-        if (read_accum_.size() > kMaxReadAccum) {
-            LOG_ERROR(Network, "read buffer exceeded {} bytes, closing connection", kMaxReadAccum);
+        const std::size_t max_read = network_config().max_read_bytes;
+        if (read_accum_.size() > max_read) {
+            LOG_ERROR(Network, "read buffer exceeded {} bytes, closing connection", max_read);
             close();
             return;
         }
@@ -387,9 +388,10 @@ namespace terila::network {
         // The socket takes the first few queued packets as one gathered write, so a burst of
         // small packets costs one call instead of one per packet. The buffers point into the
         // queue, which keeps its elements valid while it is appended to.
+        const std::size_t max_write_queue = network_config().max_write_queue;
         std::vector<asio::const_buffer> buffers;
         std::size_t taken = 0;
-        while (taken < write_queue_.size() && taken < kMaxWriteQueue) {
+        while (taken < write_queue_.size() && taken < max_write_queue) {
             const std::vector<std::uint8_t>& queued = write_queue_[taken];
             ++taken;
             if (!queued.empty()) {
@@ -422,7 +424,8 @@ namespace terila::network {
                 LOG_TRACE(Network, "wrote {} bytes in {} buffers", bytes_transferred, buffer_count);
                 // The buffers are free once the write completes: keep a bounded few so the
                 // next packets reuse their capacity instead of allocating again.
-                for (std::size_t i = 0; i < taken && self->write_pool_.size() < kMaxWritePool; ++i) {
+                for (std::size_t i = 0; i < taken &&
+                    self->write_pool_.size() < network_config().max_write_pool; ++i) {
                     self->write_pool_.push_back(std::move(self->write_queue_[i]));
                 }
                 self->write_queue_.erase(self->write_queue_.begin(),

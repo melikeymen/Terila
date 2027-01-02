@@ -11,6 +11,7 @@
 #include "world/terrain_biomes.hpp"
 #include "world/terrain_noise.hpp"
 #include "world/worldgen/beardifier.hpp"
+#include "world/worldgen/cache_config.hpp"
 #include "world/worldgen/structures/catalog.hpp"
 #include "world/worldgen/structures/placement.hpp"
 #include "world/worldgen/structures/site.hpp"
@@ -650,7 +651,6 @@ namespace terila::world::worldgen {
         }
 
         struct PlanCache {
-            static constexpr std::size_t kSlots = 256;
             struct Slot {
                 const void* owner = nullptr;
                 const void* member = nullptr;
@@ -661,7 +661,7 @@ namespace terila::world::worldgen {
                 bool valid = false;
                 std::shared_ptr<const StructurePlan> plan;
             };
-            Slot slots[kSlots]{};
+            std::vector<Slot> slots;
         };
 
         static PlanCache& thread_plans() {
@@ -672,11 +672,15 @@ namespace terila::world::worldgen {
         std::shared_ptr<const StructurePlan> plan_shared(const MemberRef& member,
             const SiteQuery& site) const {
             PlanCache& cache = thread_plans();
+            const std::size_t wanted = cache_config().structure_plan_slots;
+            if (cache.slots.size() != wanted) {
+                cache.slots.assign(wanted, PlanCache::Slot{});
+            }
             const std::size_t hash =
                 (reinterpret_cast<std::uintptr_t>(&member) >> 4) ^
                 (static_cast<std::size_t>(site.chunk_x) * 73856093u) ^
                 (static_cast<std::size_t>(site.chunk_z) * 19349663u);
-            PlanCache::Slot& slot = cache.slots[hash & (PlanCache::kSlots - 1)];
+            PlanCache::Slot& slot = cache.slots[hash & (cache.slots.size() - 1)];
             if (slot.valid && slot.owner == this && slot.instance == instance_id_ &&
                 slot.member == &member && slot.seed == seed_ &&
                 slot.chunk_x == site.chunk_x && slot.chunk_z == site.chunk_z) {

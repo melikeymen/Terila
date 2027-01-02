@@ -7,6 +7,25 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `configs/terila.config` has a new `[network]` section that tunes the connection
+  layer: `max-read-bytes`, `chunks-per-batch`, `chunk-group-bytes`, `max-write-queue`,
+  `max-write-pool` and `max-pending-saves`. The values are clamped on load and copied to
+  the connection config at startup; a default config keeps the old limits.
+
+- `configs/terila.config` has a new `[light]` section: `rule-memo-slots` sizes the light
+  rule memo that maps a block state to its light properties, and `property-memo-slots`
+  sizes the per-pass packed property memo. Both values are rounded to a power of two and
+  clamped on load, and the light engine resizes its memos from the config at startup. A
+  default config keeps the old sizes.
+
+- `configs/terila.config` now exposes more worldgen cache sizes under
+  `[worldgen.cache]`: terrain grid slots, carving mask slots, finished terrain slots,
+  climate column memo slots, depth column memo slots, structure plan slots, density
+  column cache slots and dense lattice count in addition to the earlier ten knobs. All
+  values are clamped and rounded to a power of two on load, and the per-thread tables
+  resize themselves when the config changes. `runtime_config_test` covers reading and
+  rounding the new keys.
+
 - The worldgen memo caches are now tunable from `configs/terila.config` under a new
   `[worldgen.cache]` section: decoration surface height slots, raw biome slots, block biome
   slots, carver biome slots, column cache sets, ore biome ring width, ore height slots,

@@ -139,7 +139,50 @@ namespace terila::config {
             "\n"
             "# Shared halo block sample cache and column cell cache slots.\n"
             "block-sample-slots=" << config.worldgen_cache.block_sample_slots << "\n"
-            "cell-slots=" << config.worldgen_cache.cell_slots << "\n";
+            "cell-slots=" << config.worldgen_cache.cell_slots << "\n"
+            "\n"
+            "# Per-thread terrain grid cache, carving mask cache and finished terrain\n"
+            "# cache slots.\n"
+            "grid-slots=" << config.worldgen_cache.grid_slots << "\n"
+            "mask-slots=" << config.worldgen_cache.mask_slots << "\n"
+            "terrain-slots=" << config.worldgen_cache.terrain_slots << "\n"
+            "\n"
+            "# Per-thread climate column memo and depth column memo slots.\n"
+            "climate-slots=" << config.worldgen_cache.climate_slots << "\n"
+            "depth-column-slots=" << config.worldgen_cache.depth_column_slots << "\n"
+            "\n"
+            "# Per-thread structure plan cache slots.\n"
+            "structure-plan-slots=" << config.worldgen_cache.structure_plan_slots << "\n"
+            "\n"
+            "# Density evaluation context tables: column-wide cache slots and dense\n"
+            "# lattice count.\n"
+            "density-column-slots=" << config.worldgen_cache.density_column_slots << "\n"
+            "dense-lattices=" << config.worldgen_cache.dense_lattices << "\n"
+            "\n"
+            "[light]\n"
+            "# Slots of the light rule memo that maps a block state to its light properties.\n"
+            "# Slot counts are rounded to a power of two.\n"
+            "rule-memo-slots=" << config.light_cache.rule_memo_slots << "\n"
+            "\n"
+            "# Slots of the per-pass memo of packed light properties.\n"
+            "property-memo-slots=" << config.light_cache.property_memo_slots << "\n"
+            "\n"
+            "[network]\n"
+            "# Largest packet accumulator a peer may build before the connection closes.\n"
+            "max-read-bytes=" << config.network.max_read_bytes << "\n"
+            "\n"
+            "# Chunks handed to the workers at once for one streaming player.\n"
+            "chunks-per-batch=" << config.network.chunks_per_batch << "\n"
+            "\n"
+            "# Framed chunk packets share one write until the group reaches this size.\n"
+            "chunk-group-bytes=" << config.network.chunk_group_bytes << "\n"
+            "\n"
+            "# Packets the socket takes per gathered write and retired buffers kept.\n"
+            "max-write-queue=" << config.network.max_write_queue << "\n"
+            "max-write-pool=" << config.network.max_write_pool << "\n"
+            "\n"
+            "# Chunk saves a player may queue before the connection waits.\n"
+            "max-pending-saves=" << config.network.max_pending_saves << "\n";
         return out.str();
     }
 
@@ -307,6 +350,88 @@ namespace terila::config {
                         out.cache_columns);
                 }
             }
+            else if (key == "light.rule-memo-slots" || key == "rule-memo-slots" ||
+                key == "light.rule-slots") {
+                if (parse_number(value, number)) {
+                    out.light_cache.rule_memo_slots = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid light rule memo size '{}', keeping {}", value,
+                        out.light_cache.rule_memo_slots);
+                }
+            }
+            else if (key == "light.property-memo-slots" || key == "property-memo-slots" ||
+                key == "light.property-slots") {
+                if (parse_number(value, number)) {
+                    out.light_cache.property_memo_slots = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid light property memo size '{}', keeping {}", value,
+                        out.light_cache.property_memo_slots);
+                }
+            }
+            else if (key == "network.max-read-bytes" || key == "max-read-bytes") {
+                if (parse_number(value, number)) {
+                    out.network.max_read_bytes = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max read bytes '{}', keeping {}", value,
+                        out.network.max_read_bytes);
+                }
+            }
+            else if (key == "network.chunks-per-batch" || key == "chunks-per-batch") {
+                if (parse_number(value, number)) {
+                    out.network.chunks_per_batch = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid chunks per batch '{}', keeping {}", value,
+                        out.network.chunks_per_batch);
+                }
+            }
+            else if (key == "network.chunk-group-bytes" || key == "chunk-group-bytes") {
+                if (parse_number(value, number)) {
+                    out.network.chunk_group_bytes = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid chunk group bytes '{}', keeping {}", value,
+                        out.network.chunk_group_bytes);
+                }
+            }
+            else if (key == "network.max-write-queue" || key == "max-write-queue") {
+                if (parse_number(value, number)) {
+                    out.network.max_write_queue = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max write queue '{}', keeping {}", value,
+                        out.network.max_write_queue);
+                }
+            }
+            else if (key == "network.max-write-pool" || key == "max-write-pool") {
+                if (parse_number(value, number)) {
+                    out.network.max_write_pool = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max write pool '{}', keeping {}", value,
+                        out.network.max_write_pool);
+                }
+            }
+            else if (key == "network.max-pending-saves" || key == "max-pending-saves") {
+                if (parse_number(value, number)) {
+                    out.network.max_pending_saves = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max pending saves '{}', keeping {}", value,
+                        out.network.max_pending_saves);
+                }
+            }
             else {
                 const auto read_slot = [&](std::size_t& target, const char* label) {
                     if (parse_number(value, number)) {
@@ -357,6 +482,34 @@ namespace terila::config {
                 }
                 else if (key == "worldgen.cache.cell-slots" || key == "cell-slots") {
                     read_slot(wc.cell_slots, "cell cache size");
+                }
+                else if (key == "worldgen.cache.grid-slots" || key == "grid-slots") {
+                    read_slot(wc.grid_slots, "terrain grid cache size");
+                }
+                else if (key == "worldgen.cache.mask-slots" || key == "mask-slots") {
+                    read_slot(wc.mask_slots, "carving mask cache size");
+                }
+                else if (key == "worldgen.cache.terrain-slots" || key == "terrain-slots") {
+                    read_slot(wc.terrain_slots, "terrain block cache size");
+                }
+                else if (key == "worldgen.cache.climate-slots" || key == "climate-slots") {
+                    read_slot(wc.climate_slots, "climate cache size");
+                }
+                else if (key == "worldgen.cache.depth-column-slots" ||
+                    key == "depth-column-slots") {
+                    read_slot(wc.depth_column_slots, "depth column cache size");
+                }
+                else if (key == "worldgen.cache.structure-plan-slots" ||
+                    key == "structure-plan-slots") {
+                    read_slot(wc.structure_plan_slots, "structure plan cache size");
+                }
+                else if (key == "worldgen.cache.density-column-slots" ||
+                    key == "density-column-slots") {
+                    read_slot(wc.density_column_slots, "density column cache size");
+                }
+                else if (key == "worldgen.cache.dense-lattices" ||
+                    key == "dense-lattices") {
+                    read_slot(wc.dense_lattices, "dense lattice count");
                 }
             }
         }
