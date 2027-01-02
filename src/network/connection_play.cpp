@@ -1,4 +1,4 @@
-﻿#include "network/connection.hpp"
+#include "network/connection.hpp"
 
 #include "protocol/block.hpp"
 #include "protocol/entity.hpp"
@@ -40,26 +40,17 @@ namespace terila::network {
 
     } // namespace
 
-    // F3+F4 asks the server for a gamemode; the answer is the game event that carries
-    // the new mode plus fresh abilities, so creative flight and spectator flying match.
+    // Game mode is server authority: the client must never set its own. Changes come from
+    // /gamemode or respawn logic, never from a client packet. The client can only ask; the
+    // answer (game event 3) is sent by send_gamemode_state from the authoritative path.
     void Connection::handle_change_gamemode(std::int32_t requested) {
         if (requested < 0 || requested > 3) {
             LOG_WARN(Network, "{} asked for invalid gamemode {}", username_, requested);
             return;
         }
-        if (requested == gamemode_) {
-            return;
-        }
-
-        gamemode_ = requested;
-        // A dig in progress belongs to the mode it started in.
-        abort_breaking();
-        LOG_INFO(Network, "{} switched to gamemode {}", username_, gamemode_);
-        send_gamemode_state();
-        if (hub_) {
-            hub_->move(entity_id_,
-                PlayerHub::Position{ player_x_, player_y_, player_z_, yaw_, pitch_, dimension_ });
-        }
+        LOG_WARN(Network, "{} attempted client gamemode change to {}; ignored",
+            username_, requested);
+        return;
     }
 
     void Connection::send_gamemode_state() {
@@ -233,6 +224,20 @@ namespace terila::network {
             }
 
             if (update->item_id > 0) {
+                // Validate item_id against the registry so a client cannot spawn items that
+                // don't exist through the creative slot primitive.
+                bool known_item = false;
+                for (const auto& [name, id] : data_.item_ids) {
+                    if (id == update->item_id) {
+                        known_item = true;
+                        break;
+                    }
+                }
+                if (!known_item) {
+                    LOG_WARN(Network, "{} sent set_creative_mode_slot with unknown item_id {}",
+                        username_, update->item_id);
+                    return;
+                }
                 creative_slots_[update->slot] = update->item_id;
             }
             else {
