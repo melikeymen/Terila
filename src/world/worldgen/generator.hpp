@@ -23,6 +23,7 @@
 #include "version/mc_version.hpp"
 #include "world/worldgen/aquifer.hpp"
 #include "world/worldgen/cache_config.hpp"
+#include "world/worldgen/terrain_blocks.hpp"
 #include "world/worldgen/pipeline/chunk_builder.hpp"
 #include "world/worldgen/terrain/column_fill.hpp"
 #include "world/worldgen/carver.hpp"
@@ -787,7 +788,7 @@ namespace terila::world::worldgen {
             // A neighbour chunk's terrain built ahead of time is reused as this chunk's own
             // base when no structure beard changes the density field; the fill, the carvers and
             // the aquifer have already painted exactly these blocks.
-            const std::vector<std::int32_t>* reused = nullptr;
+            const TerrainBlocks* reused = nullptr;
             if (collected.beard.empty()) {
                 reused = cached_terrain_blocks(cx, cz);
             }
@@ -813,7 +814,7 @@ namespace terila::world::worldgen {
             }
 
             if (reused != nullptr) {
-                blocks = *reused;
+                reused->decode(blocks);
                 mark("grid");
                 mark("fill");
                 mark("carve");
@@ -921,7 +922,7 @@ namespace terila::world::worldgen {
                 TerrainRing ring;
                 for (int dz = -1; dz <= 1; ++dz) {
                     for (int dx = -1; dx <= 1; ++dx) {
-                        ring.blocks[dz + 1][dx + 1] = terrain_blocks(cx + dx, cz + dz)->data();
+                        ring.blocks[dz + 1][dx + 1] = terrain_blocks(cx + dx, cz + dz);
                     }
                 }
                 // The biome a feature anchor tests is the block-resolution zoomed biome the
@@ -936,10 +937,10 @@ namespace terila::world::worldgen {
                         }
                         const std::int32_t chunk_x = x >> 4;
                         const std::int32_t chunk_z = z >> 4;
-                        const std::vector<std::int32_t>* terrain = terrain_blocks(chunk_x, chunk_z);
-                        return (*terrain)[static_cast<std::size_t>(y - min_y_) * 256 +
+                        const TerrainBlocks* terrain = terrain_blocks(chunk_x, chunk_z);
+                        return terrain->at(static_cast<std::size_t>(y - min_y_) * 256 +
                             static_cast<std::size_t>(z & 15) * 16 +
-                            static_cast<std::size_t>(x & 15)];
+                            static_cast<std::size_t>(x & 15));
                     },
                     [this](std::int32_t x, std::int32_t z) {
                         return decoration_surface_height(x, z);
@@ -1415,6 +1416,18 @@ namespace terila::world::worldgen {
         // for another chunk.
         GridCache::Slot& chunk_field(int cx, int cz) const {
             GridCache& cache = grid_cache();
+            // The density grid and aquifer of a chunk are only asked about while it is in
+            // the three by three ring of the chunk in flight. Release older ones so a worker
+            // holds the ring instead of a whole region of fields.
+            for (auto& slot : cache.slots) {
+                if (slot.valid && (slot.world != world_id_ || std::abs(slot.cx - cx) > 1 ||
+                    std::abs(slot.cz - cz) > 1)) {
+                    slot.valid = false;
+                    slot.world = 0;
+                    slot.grid = DensityGrid{};
+                    slot.aquifer = Aquifer{};
+                }
+            }
             for (auto& slot : cache.slots) {
                 if (slot.valid && slot.world == world_id_ && slot.cx == cx && slot.cz == cz) {
                     return slot;
@@ -1584,7 +1597,7 @@ namespace terila::world::worldgen {
                 int cz = 0;
                 bool valid = false;
                 std::uint64_t used = 0;
-                std::vector<std::int32_t> blocks;
+                TerrainBlocks blocks;
             };
 
             std::vector<Slot> slots;
@@ -1634,7 +1647,7 @@ namespace terila::world::worldgen {
             return grid;
         }
 
-        const std::vector<std::int32_t>* cached_terrain_blocks(int cx, int cz) const {
+        const TerrainBlocks* cached_terrain_blocks(int cx, int cz) const {
             const TerrainCache& cache = terrain_cache();
             for (const auto& candidate : cache.slots) {
                 if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
@@ -1661,10 +1674,10 @@ namespace terila::world::worldgen {
                 slot->world = world_id_;
             }
             slot->used = ++cache.tick;
-            slot->blocks = blocks;
+            slot->blocks.pack(blocks);
         }
 
-        const std::vector<std::int32_t>* terrain_blocks(int cx, int cz) const {
+        const TerrainBlocks* terrain_blocks(int cx, int cz) const {
             TerrainCache& cache = terrain_cache();
             for (auto& candidate : cache.slots) {
                 if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
@@ -1674,7 +1687,9 @@ namespace terila::world::worldgen {
                 }
             }
             TerrainCache::Slot& slot = cache.claim(cx, cz);
-            build_terrain_blocks(cx, cz, slot.blocks);
+            std::vector<std::int32_t> built;
+            build_terrain_blocks(cx, cz, built);
+            slot.blocks.pack(built);
             slot.world = world_id_;
             slot.used = ++cache.tick;
             return &slot.blocks;

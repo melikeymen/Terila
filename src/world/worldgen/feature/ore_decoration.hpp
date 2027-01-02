@@ -16,7 +16,7 @@
 
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
-#include "world/worldgen/cache_config.hpp"
+#include "world/worldgen/terrain_blocks.hpp"
 #include "world/worldgen/density/noise.hpp"
 #include "world/worldgen/java_random.hpp"
 #include "world/worldgen/structures/template.hpp"
@@ -45,7 +45,7 @@ namespace terila::world::worldgen {
     // reading a neighbour block indexes the array directly instead of calling back out
     // through a function for every block.
     struct TerrainRing {
-        const std::int32_t* blocks[3][3]{};
+        const TerrainBlocks* blocks[3][3]{};
     };
 
     // One chunk as the decoration pass sees it: the finished rock, and the biome of a column.
@@ -539,9 +539,6 @@ namespace terila::world::worldgen {
             static thread_local RegionTable region_storage;
             region_storage.clear(view.cx, view.cz, view.min_y);
             pass.region = &region_storage;
-            for (auto& cache : pass.height_cache) {
-                cache.assign(cache_config().ore_height_slots, std::make_pair(0ull, 0));
-            }
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {
                     ensure_heights(pass, (view.cx + dx) * 16, (view.cz + dz) * 16);
@@ -641,7 +638,6 @@ namespace terila::world::worldgen {
             const std::unordered_set<std::int32_t>* floor_tag = nullptr;
             const std::unordered_set<std::int32_t>* no_leaves_tag = nullptr;
             const std::vector<std::uint8_t>* floor_dense = nullptr;
-            std::array<std::vector<std::pair<std::uint64_t, int>>, 3> height_cache;
             // Height arrays of the nine chunks around the view, resolved once per pass so a
             // ring column skips the cache probe and the memo search.
             const int* ring_heights[3][3][3]{};
@@ -6442,11 +6438,6 @@ namespace terila::world::worldgen {
         // without fluids, 1 is motion blocking with fluids, 2 is the no-leaves variant.
         // Reads come from the origin chunk's snapshot, a scanned column of the neighbour
         // ring, or the generator's cheap density top far outside the ring.
-        static std::size_t height_slot(std::uint64_t key, std::size_t mask) {
-            const std::uint64_t mixed = (key ^ (key >> 32)) * 0x9E3779B97F4A7C15ull;
-            return static_cast<std::size_t>(mixed ^ (mixed >> 32)) & mask;
-        }
-
         int floor_height(Pass& pass, int x, int z, int kind) const {
             const DecorationView& view = *pass.view;
             const std::size_t kind_index = static_cast<std::size_t>(std::clamp(kind, 0, 2));
@@ -6467,22 +6458,6 @@ namespace terila::world::worldgen {
                         static_cast<std::size_t>(x & 15)];
                 }
             }
-            const std::uint64_t key = (static_cast<std::uint64_t>(
-                static_cast<std::uint32_t>(x)) << 32) |
-                static_cast<std::uint32_t>(z);
-            std::vector<std::pair<std::uint64_t, int>>& cache =
-                pass.height_cache[kind_index];
-            const std::size_t mask = cache.size() - 1;
-            const std::size_t slot = height_slot(key, mask);
-            for (std::size_t probe = 0; probe <= mask; ++probe) {
-                const auto& entry = cache[(slot + probe) & mask];
-                if (entry.second == 0) {
-                    break;
-                }
-                if (entry.first == key) {
-                    return entry.second - 2;
-                }
-            }
             int height = view.min_y - 1;
             const int chunk_x = x >> 4;
             const int chunk_z = z >> 4;
@@ -6500,7 +6475,7 @@ namespace terila::world::worldgen {
                 }
             }
             if (!resolved) {
-                const std::int32_t* ring_blocks = nullptr;
+                const TerrainBlocks* ring_blocks = nullptr;
                 if (view.terrain_ring != nullptr && std::abs(chunk_x - view.cx) <= 1 &&
                     std::abs(chunk_z - view.cz) <= 1) {
                     ring_blocks = view.terrain_ring->blocks[
@@ -6512,9 +6487,9 @@ namespace terila::world::worldgen {
                     const bool no_leaves = kind_index == 2 && !no_leaves_tag_.empty();
                     for (int y = view.world_top - 1; y >= view.min_y; --y) {
                         const std::int32_t state = ring_blocks != nullptr
-                            ? ring_blocks[static_cast<std::size_t>(y - view.min_y) * 256 +
+                            ? ring_blocks->at(static_cast<std::size_t>(y - view.min_y) * 256 +
                                 static_cast<std::size_t>(z & 15) * 16 +
-                                static_cast<std::size_t>(x & 15)]
+                                static_cast<std::size_t>(x & 15))
                             : view.terrain_at(x, y, z);
                         if (state < 0) {
                             continue;
@@ -6528,17 +6503,6 @@ namespace terila::world::worldgen {
                 }
                 else if (view.column_top) {
                     height = view.column_top(x, z);
-                }
-            }
-            for (std::size_t probe = 0; probe <= mask; ++probe) {
-                auto& entry = cache[(slot + probe) & mask];
-                if (entry.second == 0) {
-                    entry.first = key;
-                    entry.second = height + 2;
-                    break;
-                }
-                if (entry.first == key) {
-                    break;
                 }
             }
             return height;
@@ -7486,133 +7450,20 @@ namespace terila::world::worldgen {
         // block sits above for a stalactite and below for a stalagmite; a patch of base
         // blocks spreads over the ground first, then the pointed column is written tipward.
         bool speleo_base(const PointedStates& pointed,
-            const std::unordered_set<std::int32_t>& replaceable, std::int32_t state) const {
-            return state >= 0 && (state == pointed.base ||
-                replaceable.find(state) != replaceable.end());
-        }
+            const std::unordered_set<std::int32_t>& replaceable, std::int32_t state) const;
 
-        bool speleo_pointed(const PointedStates& pointed, std::int32_t state) const {
-            if (state < 0) {
-                return false;
-            }
-            for (const std::int32_t id : pointed.states) {
-                if (id == state) {
-                    return true;
-                }
-            }
-            return false;
-        }
+        bool speleo_pointed(const PointedStates& pointed, std::int32_t state) const;
 
         void grow_speleothem(Pass& pass, bool up, int x, int y, int z, int height,
             bool merge, const PointedStates& pointed,
             const std::unordered_set<std::int32_t>& replaceable,
-            bool transform_attached) const {
-            const int behind_y = y + (up ? -1 : 1);
-            if (!speleo_base(pointed, replaceable, current(pass, x, behind_y, z))) {
-                return;
-            }
-            int py = y;
-            for (int remaining = height; remaining > 0; --remaining) {
-                const bool column_base = remaining == height;
-                int thickness = 1;
-                if (remaining == 2) {
-                    thickness = 2;
-                }
-                else if (remaining == 1) {
-                    thickness = merge ? 4 : 3;
-                }
-                else if (column_base) {
-                    thickness = 0;
-                }
-                const bool attached = transform_attached && column_base;
-                const bool water = current(pass, x, py, z) == pass.view->water;
-                const std::int32_t state = pointed.get(up, thickness, water, attached);
-                if (state > 0 && writable(pass, x, py, z)) {
-                    write(pass, x, py, z, state);
-                }
-                py += up ? 1 : -1;
-            }
-        }
+            bool transform_attached) const;
 
         void speleothem(Pass& pass, const SpeleothemFeature& feature, RandomSource& random,
-            int x, int y, int z) const {
-            const PointedStates& pointed = feature.pointed;
-            const bool can_above = speleo_base(pointed, feature.replaceable,
-                current(pass, x, y + 1, z));
-            const bool can_below = speleo_base(pointed, feature.replaceable,
-                current(pass, x, y - 1, z));
-            bool up = false;
-            if (can_above && can_below) {
-                up = !random.next_legacy_boolean();
-            }
-            else if (can_above) {
-                up = false;
-            }
-            else if (can_below) {
-                up = true;
-            }
-            else {
-                return;
-            }
-            const int root_y = up ? y - 1 : y + 1;
-            const auto place_base = [&](int px, int py, int pz) {
-                const std::int32_t state = current(pass, px, py, pz);
-                if (feature.replaceable.find(state) != feature.replaceable.end() &&
-                    writable(pass, px, py, pz)) {
-                    write(pass, px, py, pz, pointed.base);
-                }
-            };
-            place_base(x, root_y, z);
-            static constexpr int kHorizontal[4] = { 2, 5, 3, 4 };
-            for (int index = 0; index < 4; ++index) {
-                if (random.next_legacy_float() > feature.chance_directional) {
-                    continue;
-                }
-                const int face = kHorizontal[index];
-                const int px1 = x + kFaceDx[face];
-                const int pz1 = z + kFaceDz[face];
-                place_base(px1, root_y, pz1);
-                if (random.next_legacy_float() > feature.chance_radius2) {
-                    continue;
-                }
-                const int face2 = random.next_legacy_int(6);
-                const int px2 = px1 + kFaceDx[face2];
-                const int py2 = root_y + kFaceDy[face2];
-                const int pz2 = pz1 + kFaceDz[face2];
-                place_base(px2, py2, pz2);
-                if (random.next_legacy_float() > feature.chance_radius3) {
-                    continue;
-                }
-                const int face3 = random.next_legacy_int(6);
-                place_base(px2 + kFaceDx[face3], py2 + kFaceDy[face3],
-                    pz2 + kFaceDz[face3]);
-            }
-            int height = 1;
-            if (random.next_legacy_float() < feature.chance_taller) {
-                const int front_y = y + (up ? 1 : -1);
-                const std::int32_t front = current(pass, x, front_y, z);
-                if (is_air_state(pass, front) || front == pass.view->water) {
-                    height = 2;
-                }
-            }
-            grow_speleothem(pass, up, x, y, z, height, false, pointed,
-                feature.replaceable, false);
-        }
+            int x, int y, int z) const;
 
         void speleothem_selector(Pass& pass, const SelectorFeature& feature,
-            RandomSource& random, int x, int y, int z) const {
-            if (feature.branches.empty()) {
-                return;
-            }
-            const std::size_t chosen = static_cast<std::size_t>(
-                random.next_legacy_int(static_cast<int>(feature.branches.size())));
-            const SelectorBranch& branch = feature.branches[chosen];
-            static const std::vector<std::uint8_t> no_biomes;
-            place_from(pass, branch.modifiers, no_biomes, random, x, y, z,
-                [&](int px, int py, int pz) {
-                    speleothem(pass, branch.feature, random, px, py, pz);
-                });
-        }
+            RandomSource& random, int x, int y, int z) const;
 
         struct ScannedColumn {
             bool has_floor = false;
@@ -7659,122 +7510,30 @@ namespace terila::world::worldgen {
         }
 
         static float mth_clamped_map_float(float value, float from_min, float from_max,
-            float to_min, float to_max) {
-            const float factor = (value - from_min) / (from_max - from_min);
-            if (factor < 0.0f) {
-                return to_min;
-            }
-            if (factor > 1.0f) {
-                return to_max;
-            }
-            return to_min + factor * (to_max - to_min);
-        }
+            float to_min, float to_max);
 
         static double mth_clamped_map_double(double value, double from_min,
-            double from_max, double to_min, double to_max) {
-            const double factor = (value - from_min) / (from_max - from_min);
-            if (factor < 0.0) {
-                return to_min;
-            }
-            if (factor > 1.0) {
-                return to_max;
-            }
-            return to_min + factor * (to_max - to_min);
-        }
+            double from_max, double to_min, double to_max);
 
         static double speleothem_height_curve(double xz_distance, double speleothem_radius,
-            double scale, double bluntness) {
-            if (xz_distance < bluntness) {
-                xz_distance = bluntness;
-            }
-            const double r = xz_distance / speleothem_radius * 0.384;
-            const double part1 = 0.75 * std::pow(r, 1.3333333333333333);
-            const double part2 = std::pow(r, 0.6666666666666666);
-            const double part3 = 0.3333333333333333 * std::log(r);
-            double relative = scale * (part1 - part2 - part3);
-            relative = std::max(relative, 0.0);
-            return relative / 0.384 * speleothem_radius;
-        }
+            double scale, double bluntness);
 
         double cluster_chance(int x_radius, int z_radius, int dx, int dz,
-            const SpeleothemClusterFeature& feature) const {
-            const int x_edge = x_radius - std::abs(dx);
-            const int z_edge = z_radius - std::abs(dz);
-            const int distance = std::min(x_edge, z_edge);
-            return static_cast<double>(mth_clamped_map_float(
-                static_cast<float>(distance), 0.0f,
-                static_cast<float>(feature.max_dist_edge), feature.chance_at_max, 1.0f));
-        }
+            const SpeleothemClusterFeature& feature) const;
 
         int cluster_speleo_height(RandomSource& random, int dx, int dz, float density,
-            int max_height, const SpeleothemClusterFeature& feature) const {
-            if (random.next_legacy_float() > density) {
-                return 0;
-            }
-            const int distance = std::abs(dx) + std::abs(dz);
-            const double mapped = mth_clamped_map_double(static_cast<double>(distance), 0.0,
-                static_cast<double>(feature.max_dist_center),
-                static_cast<double>(max_height) / 2.0, 0.0);
-            const float height_mean = static_cast<float>(mapped);
-            const float gauss = height_mean + static_cast<float>(
-                random.next_gaussian()) * static_cast<float>(feature.height_deviation);
-            const float clamped = std::clamp(gauss, 0.0f,
-                static_cast<float>(max_height));
-            return static_cast<int>(clamped);
-        }
+            int max_height, const SpeleothemClusterFeature& feature) const;
 
         int cluster_max_height(const SpeleothemClusterFeature& feature,
-            const ScannedColumn& scanned, int cluster_height) const {
-            if (feature.placement_mode != 0 && scanned.has_floor && scanned.has_ceiling) {
-                return std::min(cluster_height, scanned.ceiling - scanned.floor - 1);
-            }
-            return cluster_height;
-        }
+            const ScannedColumn& scanned, int cluster_height) const;
 
         void cluster_replace_with_base(Pass& pass, const SpeleothemClusterFeature& feature,
-            int x, int y, int z, int count, bool up) const {
-            int py = y;
-            for (int i = 0; i < count; ++i) {
-                const std::int32_t state = current(pass, x, py, z);
-                if (feature.replaceable.find(state) == feature.replaceable.end()) {
-                    return;
-                }
-                if (writable(pass, x, py, z)) {
-                    write(pass, x, py, z, feature.pointed.base);
-                }
-                py += up ? 1 : -1;
-            }
-        }
+            int x, int y, int z, int count, bool up) const;
 
-        bool cluster_adjacent_water(const Pass& pass, int x, int y, int z) const {
-            const std::int32_t state = current(pass, x, y, z);
-            if (state < 0) {
-                return false;
-            }
-            return state_in_tag("minecraft:base_stone_overworld", state) ||
-                state == pass.view->water;
-        }
+        bool cluster_adjacent_water(const Pass& pass, int x, int y, int z) const;
 
         bool cluster_can_place_pool(const Pass& pass,
-            const SpeleothemClusterFeature& feature, int x, int y, int z) const {
-            const std::int32_t state = current(pass, x, y, z);
-            if (state == pass.view->water || state == feature.pointed.base ||
-                speleo_pointed(feature.pointed, state)) {
-                return false;
-            }
-            if (current(pass, x, y + 1, z) == pass.view->water) {
-                return false;
-            }
-            static constexpr int kHorizontal[4] = { 2, 5, 3, 4 };
-            for (int index = 0; index < 4; ++index) {
-                const int face = kHorizontal[index];
-                if (!cluster_adjacent_water(pass, x + kFaceDx[face], y,
-                    z + kFaceDz[face])) {
-                    return false;
-                }
-            }
-            return cluster_adjacent_water(pass, x, y - 1, z);
-        }
+            const SpeleothemClusterFeature& feature, int x, int y, int z) const;
 
         template <typename CanPlace>
         int cluster_available_height(const Pass& pass, int x, int y, int z, bool up,
@@ -7893,39 +7652,7 @@ namespace terila::world::worldgen {
         }
 
         void speleothem_cluster(Pass& pass, const SpeleothemClusterFeature& feature,
-            RandomSource& random, int x, int y, int z) const {
-            const std::int32_t origin = current(pass, x, y, z);
-            if (!(is_air_state(pass, origin) || origin == pass.view->water)) {
-                return;
-            }
-            const int cluster_height = feature.height.sample(random);
-            const float wetness = feature.wetness.sample(random);
-            const float density = feature.density.sample(random);
-            const int x_radius = feature.radius.sample(random);
-            const int z_radius = feature.radius.sample(random);
-            const auto can_place = [&](std::int32_t state) {
-                if (state < 0) {
-                    return false;
-                }
-                if (is_air_state(pass, state)) {
-                    return true;
-                }
-                return feature.allow_water && state == pass.view->water;
-            };
-            const auto valid_edge = [&](std::int32_t state) {
-                return state >= 0 && !is_air_state(pass, state) &&
-                    state != pass.view->water;
-            };
-            for (int dx = -x_radius; dx <= x_radius; ++dx) {
-                for (int dz = -z_radius; dz <= z_radius; ++dz) {
-                    const double chance = cluster_chance(x_radius, z_radius, dx, dz,
-                        feature);
-                    cluster_column(pass, feature, random, x + dx, y, z + dz, dx, dz,
-                        wetness, chance, cluster_height, density, can_place,
-                        valid_edge);
-                }
-            }
-        }
+            RandomSource& random, int x, int y, int z) const;
 
         struct LargeSpeleothemShape {
             bool pointing_up = false;
@@ -7961,857 +7688,99 @@ namespace terila::world::worldgen {
         };
 
         static bool large_suitable(const LargeSpeleothemShape& shape,
-            const LargeSpeleothemFeature& feature) {
-            return shape.radius >= feature.min_radius_for_wind &&
-                shape.bluntness >= static_cast<double>(feature.min_bluntness_for_wind);
-        }
+            const LargeSpeleothemFeature& feature);
 
         static int large_height_at(const LargeSpeleothemShape& shape,
-            float check_radius) {
-            return static_cast<int>(speleothem_height_curve(
-                static_cast<double>(check_radius), static_cast<double>(shape.radius),
-                shape.scale, shape.bluntness));
-        }
+            float check_radius);
 
         bool large_circle_embedded(const Pass& pass, int cx, int cy, int cz,
-            int xz_radius) const {
-            const auto empty_liquid = [&](std::int32_t state) {
-                return state < 0 || is_air_state(pass, state) ||
-                    state == pass.view->water || state == pass.view->lava;
-            };
-            if (empty_liquid(current(pass, cx, cy, cz))) {
-                return false;
-            }
-            const float increment = 6.0f / static_cast<float>(xz_radius);
-            const float limit = static_cast<float>(3.14159265358979323846 * 2.0);
-            for (float angle = 0.0f; angle < limit; angle += increment) {
-                const int dx = static_cast<int>(mth_cos_exact(
-                    static_cast<double>(angle)) * static_cast<float>(xz_radius));
-                const int dz = static_cast<int>(mth_sin_exact(
-                    static_cast<double>(angle)) * static_cast<float>(xz_radius));
-                if (empty_liquid(current(pass, cx + dx, cy, cz + dz))) {
-                    return false;
-                }
-            }
-            return true;
-        }
+            int xz_radius) const;
 
         bool large_move_back(Pass& pass, const LargeSpeleothemShape& shape,
             const WindOffset& wind, int& root_x, int& root_y, int& root_z,
-            int& radius) const {
-            while (radius > 1) {
-                int nx = root_x;
-                int ny = root_y;
-                int nz = root_z;
-                const int max_tries = std::min(10, large_height_at(
-                    LargeSpeleothemShape{ shape.pointing_up, root_x, root_y, root_z,
-                        radius, shape.bluntness, shape.scale }, 0.0f));
-                for (int i = 0; i < max_tries; ++i) {
-                    if (current(pass, nx, ny, nz) == pass.view->lava) {
-                        return false;
-                    }
-                    int wx = 0;
-                    int wz = 0;
-                    wind.apply(nx, ny, nz, wx, wz);
-                    if (large_circle_embedded(pass, wx, ny, wz, radius)) {
-                        root_x = nx;
-                        root_y = ny;
-                        root_z = nz;
-                        return true;
-                    }
-                    ny += shape.pointing_up ? -1 : 1;
-                }
-                radius /= 2;
-            }
-            return false;
-        }
+            int& radius) const;
 
         void large_place_blocks(Pass& pass, const LargeSpeleothemFeature& feature,
             const LargeSpeleothemShape& shape, RandomSource& random,
-            const WindOffset& wind) const {
-            for (int dx = -shape.radius; dx <= shape.radius; ++dx) {
-                for (int dz = -shape.radius; dz <= shape.radius; ++dz) {
-                    const float current_radius = static_cast<float>(std::sqrt(
-                        static_cast<double>(dx * dx + dz * dz)));
-                    if (current_radius > static_cast<float>(shape.radius)) {
-                        continue;
-                    }
-                    int height = large_height_at(shape, current_radius);
-                    if (height <= 0) {
-                        continue;
-                    }
-                    if (static_cast<double>(random.next_legacy_float()) < 0.2) {
-                        const float r = random.next_legacy_float() *
-                            (1.0f - 0.8f) + 0.8f;
-                        height = static_cast<int>(static_cast<float>(height) * r);
-                    }
-                    const int px = shape.root_x + dx;
-                    int py = shape.root_y;
-                    const int pz = shape.root_z + dz;
-                    bool out_of_stone = false;
-                    int max_y = std::numeric_limits<int>::max();
-                    if (shape.pointing_up) {
-                        int top = pass.view->min_y;
-                        for (int wy = pass.view->world_top - 1;
-                            wy >= pass.view->min_y; --wy) {
-                            const std::int32_t state = current(pass, px, wy, pz);
-                            if (state >= 0 && !is_air_state(pass, state)) {
-                                top = wy + 1;
-                                break;
-                            }
-                        }
-                        max_y = top;
-                    }
-                    for (int i = 0; i < height && py < max_y; ++i) {
-                        int wx = 0;
-                        int wz = 0;
-                        wind.apply(px, py, pz, wx, wz);
-                        const std::int32_t state = current(pass, wx, py, wz);
-                        if (is_air_state(pass, state) || state == pass.view->water ||
-                            state == pass.view->lava) {
-                            out_of_stone = true;
-                            if (writable(pass, wx, py, wz)) {
-                                write(pass, wx, py, wz, feature.pointed.base);
-                            }
-                        }
-                        else if (out_of_stone && state_in_tag(
-                            "minecraft:base_stone_overworld", state)) {
-                            break;
-                        }
-                        py += shape.pointing_up ? 1 : -1;
-                    }
-                }
-            }
-        }
+            const WindOffset& wind) const;
 
         void large_speleothem(Pass& pass, const LargeSpeleothemFeature& feature,
-            RandomSource& random, int x, int y, int z) const {
-            const std::int32_t origin = current(pass, x, y, z);
-            if (!(is_air_state(pass, origin) || origin == pass.view->water)) {
-                return;
-            }
-            const auto inside = [&](std::int32_t state) {
-                return state >= 0 && (is_air_state(pass, state) ||
-                    state == pass.view->water);
-            };
-            const auto valid_edge = [&](std::int32_t state) {
-                if (state < 0) {
-                    return false;
-                }
-                if (state == feature.pointed.base ||
-                    feature.replaceable.find(state) != feature.replaceable.end()) {
-                    return true;
-                }
-                return state == pass.view->lava;
-            };
-            ScannedColumn column;
-            if (!scan_column(pass, x, y, z, feature.search_range, inside, valid_edge,
-                column)) {
-                return;
-            }
-            if (!column.has_floor || !column.has_ceiling ||
-                column.ceiling - column.floor - 1 < 4) {
-                return;
-            }
-            const int height = column.ceiling - column.floor - 1;
-            const int max_based = static_cast<int>(static_cast<float>(height) *
-                feature.max_radius_ratio);
-            const int max_radius = std::clamp(max_based, feature.column_radius.min,
-                feature.column_radius.max);
-            const int radius = random.next_legacy_int(max_radius -
-                feature.column_radius.min + 1) + feature.column_radius.min;
-            LargeSpeleothemShape stalactite;
-            stalactite.pointing_up = false;
-            stalactite.root_x = x;
-            stalactite.root_y = column.ceiling - 1;
-            stalactite.root_z = z;
-            stalactite.radius = radius;
-            stalactite.bluntness = static_cast<double>(
-                feature.stalactite_bluntness.sample(random));
-            stalactite.scale = static_cast<double>(feature.height_scale.sample(random));
-            LargeSpeleothemShape stalagmite;
-            stalagmite.pointing_up = true;
-            stalagmite.root_x = x;
-            stalagmite.root_y = column.floor + 1;
-            stalagmite.root_z = z;
-            stalagmite.radius = radius;
-            stalagmite.bluntness = static_cast<double>(
-                feature.stalagmite_bluntness.sample(random));
-            stalagmite.scale = static_cast<double>(feature.height_scale.sample(random));
-            WindOffset wind;
-            if (large_suitable(stalactite, feature) &&
-                large_suitable(stalagmite, feature)) {
-                wind.origin_y = y;
-                wind.active = true;
-                wind.max_offset = 16 - radius;
-                const float speed = feature.wind_speed.sample(random);
-                const float direction = random.next_legacy_float() *
-                    static_cast<float>(3.14159265358979323846);
-                const float cos_value = mth_cos_exact(static_cast<double>(direction));
-                const float sin_value = mth_sin_exact(static_cast<double>(direction));
-                wind.x = static_cast<double>(cos_value * speed);
-                wind.z = static_cast<double>(sin_value * speed);
-            }
-            int stalactite_x = stalactite.root_x;
-            int stalactite_y = stalactite.root_y;
-            int stalactite_z = stalactite.root_z;
-            int stalactite_radius = stalactite.radius;
-            const bool stalactite_ok = large_move_back(pass, stalactite, wind,
-                stalactite_x, stalactite_y, stalactite_z, stalactite_radius);
-            int stalagmite_x = stalagmite.root_x;
-            int stalagmite_y = stalagmite.root_y;
-            int stalagmite_z = stalagmite.root_z;
-            int stalagmite_radius = stalagmite.radius;
-            const bool stalagmite_ok = large_move_back(pass, stalagmite, wind,
-                stalagmite_x, stalagmite_y, stalagmite_z, stalagmite_radius);
-            if (stalactite_ok) {
-                stalactite.root_x = stalactite_x;
-                stalactite.root_y = stalactite_y;
-                stalactite.root_z = stalactite_z;
-                stalactite.radius = stalactite_radius;
-                large_place_blocks(pass, feature, stalactite, random, wind);
-            }
-            if (stalagmite_ok) {
-                stalagmite.root_x = stalagmite_x;
-                stalagmite.root_y = stalagmite_y;
-                stalagmite.root_z = stalagmite_z;
-                stalagmite.radius = stalagmite_radius;
-                large_place_blocks(pass, feature, stalagmite, random, wind);
-            }
-        }
-
+            RandomSource& random, int x, int y, int z) const;
         void spike(Pass& pass, const SpikeFeature& feature, RandomSource& random, int x, int y,
-            int z) const {
-            const DecorationView& view = *pass.view;
-            while (current(pass, x, y, z) == view.air && y > view.min_y + 2) {
-                --y;
-            }
-            if (!feature.can_place_on.matches(pass, x, y, z)) {
-                return;
-            }
-            y += random.next_legacy_int(4);
-            const int height = random.next_legacy_int(4) + 7;
-            int width = height / 4 + random.next_legacy_int(2);
-            if (width > 1 && random.next_legacy_int(60) == 0) {
-                y += 10 + random.next_legacy_int(30);
-            }
-            for (int y_off = 0; y_off < height; ++y_off) {
-                const float scale = (1.0f - static_cast<float>(y_off) /
-                    static_cast<float>(height)) * static_cast<float>(width);
-                const int new_width = static_cast<int>(std::ceil(scale));
-                for (int xo = -new_width; xo <= new_width; ++xo) {
-                    const float dx = static_cast<float>(std::abs(xo)) - 0.25f;
-                    for (int zo = -new_width; zo <= new_width; ++zo) {
-                        const float dz = static_cast<float>(std::abs(zo)) - 0.25f;
-                        const bool inside = (xo == 0 && zo == 0) ||
-                            !(dx * dx + dz * dz > scale * scale);
-                        if (!inside) {
-                            continue;
-                        }
-                        const bool boundary = xo == -new_width || xo == new_width ||
-                            zo == -new_width || zo == new_width;
-                        if (boundary && random.next_legacy_float() > 0.75f) {
-                            continue;
-                        }
-                        const std::int32_t state = current(pass, x + xo, y + y_off, z + zo);
-                        if (is_air_state(pass, state) ||
-                            feature.can_replace.matches(pass, x + xo, y + y_off, z + zo)) {
-                            if (writable(pass, x + xo, y + y_off, z + zo)) {
-                                write(pass, x + xo, y + y_off, z + zo, feature.state);
-                            }
-                        }
-                        if (y_off != 0 && new_width > 1) {
-                            const std::int32_t below_state =
-                                current(pass, x + xo, y - y_off, z + zo);
-                            if (is_air_state(pass, below_state) ||
-                                feature.can_replace.matches(pass, x + xo, y - y_off, z + zo)) {
-                                if (writable(pass, x + xo, y - y_off, z + zo)) {
-                                    write(pass, x + xo, y - y_off, z + zo, feature.state);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            int pillar_width = std::clamp(width - 1, 0, 1);
-            for (int xo = -pillar_width; xo <= pillar_width; ++xo) {
-                for (int zo = -pillar_width; zo <= pillar_width; ++zo) {
-                    int cursor_y = y - 1;
-                    int run_length = 50;
-                    if (std::abs(xo) == 1 && std::abs(zo) == 1) {
-                        run_length = random.next_legacy_int(5);
-                    }
-                    while (cursor_y > 50) {
-                        const std::int32_t state = current(pass, x + xo, cursor_y, z + zo);
-                        if (!is_air_state(pass, state) &&
-                            state != feature.state &&
-                            !feature.can_replace.matches(pass, x + xo, cursor_y, z + zo)) {
-                            break;
-                        }
-                        if (writable(pass, x + xo, cursor_y, z + zo)) {
-                            write(pass, x + xo, cursor_y, z + zo, feature.state);
-                        }
-                        --cursor_y;
-                        if (--run_length <= 0) {
-                            cursor_y -= random.next_legacy_int(5) + 1;
-                            run_length = random.next_legacy_int(5);
-                        }
-                    }
-                }
-            }
-        }
+            int z) const;
 
-        bool iceberg_state(const IcebergFeature& feature, std::int32_t state) const {
-            return state == feature.packed_ice || state == feature.blue_ice ||
-                state == feature.snow_block;
-        }
+        bool iceberg_state(const IcebergFeature& feature, std::int32_t state) const;
 
         double iceberg_ellipse_distance(int xo, int zo, int ox, int oz, int a, int c,
-            double angle) const {
-            const double dx = static_cast<double>(xo - ox);
-            const double dz = static_cast<double>(zo - oz);
-            return std::pow((dx * std::cos(angle) - dz * std::sin(angle)) /
-                static_cast<double>(a), 2.0) +
-                std::pow((dx * std::sin(angle) + dz * std::cos(angle)) /
-                    static_cast<double>(c), 2.0) - 1.0;
-        }
+            double angle) const;
 
         double iceberg_circle_distance(int xo, int zo, int radius,
-            RandomSource& random) const {
-            const float offset = 10.0f * std::clamp(random.next_legacy_float(), 0.2f, 0.8f) /
-                static_cast<float>(radius);
-            return static_cast<double>(offset) +
-                std::pow(static_cast<double>(xo), 2.0) +
-                std::pow(static_cast<double>(zo), 2.0) -
-                std::pow(static_cast<double>(radius), 2.0);
-        }
+            RandomSource& random) const;
 
         int iceberg_radius_round(RandomSource& random, int y_off, int height,
-            int width) const {
-            const float k = 3.5f - random.next_legacy_float();
-            float scale = (1.0f - static_cast<float>(std::pow(
-                static_cast<double>(y_off), 2.0)) /
-                (static_cast<float>(height) * k)) * static_cast<float>(width);
-            if (height > 15 + random.next_legacy_int(5)) {
-                const int threshold = 3 + random.next_legacy_int(6);
-                const int temp_y = y_off < threshold ? y_off / 2 : y_off;
-                scale = (1.0f - static_cast<float>(temp_y) /
-                    (static_cast<float>(height) * k * 0.4f)) * static_cast<float>(width);
-            }
-            return static_cast<int>(std::ceil(scale / 2.0f));
-        }
+            int width) const;
 
-        int iceberg_radius_ellipse(int y_off, int height, int width) const {
-            const float k = 1.0f;
-            const float scale = (1.0f - static_cast<float>(std::pow(
-                static_cast<double>(y_off), 2.0)) /
-                (static_cast<float>(height) * k)) * static_cast<float>(width);
-            return static_cast<int>(std::ceil(scale / 2.0f));
-        }
+        int iceberg_radius_ellipse(int y_off, int height, int width) const;
 
         int iceberg_radius_steep(RandomSource& random, int y_off, int height,
-            int width) const {
-            const float k = 1.0f + random.next_legacy_float() / 2.0f;
-            const float scale = (1.0f - static_cast<float>(y_off) /
-                (static_cast<float>(height) * k)) * static_cast<float>(width);
-            return static_cast<int>(std::ceil(scale / 2.0f));
-        }
+            int width) const;
 
-        int iceberg_ellipse_c(int y_off, int height, int shape_c) const {
-            int c = shape_c;
-            if (y_off > 0 && height - y_off <= 3) {
-                c = shape_c - (4 - (height - y_off));
-            }
-            return c;
-        }
+        int iceberg_ellipse_c(int y_off, int height, int shape_c) const;
 
         void iceberg_block(Pass& pass, const IcebergFeature& feature, RandomSource& random,
             int ox, int oy, int oz, int height, int xo, int y_off, int zo, int radius, int a,
-            bool ellipse, int shape_c, double angle, bool snow_on_top) const {
-            const DecorationView& view = *pass.view;
-            const double distance = ellipse
-                ? iceberg_ellipse_distance(xo, zo, 0, 0, a,
-                    iceberg_ellipse_c(y_off, height, shape_c), angle)
-                : iceberg_circle_distance(xo, zo, radius, random);
-            if (distance >= 0.0) {
-                return;
-            }
-            const int px = ox + xo;
-            const int py = oy + y_off;
-            const int pz = oz + zo;
-            const double compare = ellipse ? -0.5
-                : static_cast<double>(-6 - random.next_legacy_int(3));
-            if (distance > compare && random.next_legacy_double() > 0.9) {
-                return;
-            }
-            const std::int32_t state = current(pass, px, py, pz);
-            if (state != view.air && state != feature.snow_block &&
-                state != feature.ice_block && state != view.water) {
-                return;
-            }
-            const bool randomness = !ellipse || random.next_legacy_double() > 0.05;
-            const int divisor = ellipse ? 3 : 2;
-            const int h_diff = height - y_off;
-            if (snow_on_top && state != view.water &&
-                static_cast<double>(h_diff) <=
-                    static_cast<double>(random.next_legacy_int(std::max(1, height / divisor))) +
-                        static_cast<double>(height) * 0.6 &&
-                randomness) {
-                if (writable(pass, px, py, pz)) {
-                    write(pass, px, py, pz, feature.snow_block);
-                }
-            }
-            else if (writable(pass, px, py, pz)) {
-                write(pass, px, py, pz, feature.state);
-            }
-        }
+            bool ellipse, int shape_c, double angle, bool snow_on_top) const;
 
         void iceberg_smooth(Pass& pass, const IcebergFeature& feature, int ox, int oy, int oz,
-            int width, int height, bool ellipse, int shape_a) const {
-            const DecorationView& view = *pass.view;
-            const int a = ellipse ? shape_a : width / 2;
-            for (int x = -a; x <= a; ++x) {
-                for (int z = -a; z <= a; ++z) {
-                    for (int y_off = 0; y_off <= height; ++y_off) {
-                        const int px = ox + x;
-                        const int py = oy + y_off;
-                        const int pz = oz + z;
-                        const std::int32_t state = current(pass, px, py, pz);
-                        if (!iceberg_state(feature, state) && state != feature.snow_layer) {
-                            continue;
-                        }
-                        if (current(pass, px, py - 1, pz) == view.air) {
-                            if (writable(pass, px, py, pz)) {
-                                write(pass, px, py, pz, view.air);
-                            }
-                            if (writable(pass, px, py + 1, pz)) {
-                                write(pass, px, py + 1, pz, view.air);
-                            }
-                        }
-                        else if (iceberg_state(feature, state)) {
-                            int counter = 0;
-                            if (!iceberg_state(feature, current(pass, px - 1, py, pz))) {
-                                ++counter;
-                            }
-                            if (!iceberg_state(feature, current(pass, px + 1, py, pz))) {
-                                ++counter;
-                            }
-                            if (!iceberg_state(feature, current(pass, px, py, pz - 1))) {
-                                ++counter;
-                            }
-                            if (!iceberg_state(feature, current(pass, px, py, pz + 1))) {
-                                ++counter;
-                            }
-                            if (counter >= 3 && writable(pass, px, py, pz)) {
-                                write(pass, px, py, pz, view.air);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            int width, int height, bool ellipse, int shape_a) const;
 
         void iceberg_carve(Pass& pass, const IcebergFeature& feature, int radius, int y_off,
             int ox, int oy, int oz, bool under_water, double angle, int local_x, int local_z,
-            int shape_a, int shape_c) const {
-            const DecorationView& view = *pass.view;
-            const int a = radius + 1 + shape_a / 3;
-            const int c = std::min(radius - 3, 3) + shape_c / 2 - 1;
-            for (int xo = -a; xo < a; ++xo) {
-                for (int zo = -a; zo < a; ++zo) {
-                    const double distance =
-                        iceberg_ellipse_distance(xo, zo, local_x, local_z, a, c, angle);
-                    if (distance >= 0.0) {
-                        continue;
-                    }
-                    const int px = ox + xo;
-                    const int py = oy + y_off;
-                    const int pz = oz + zo;
-                    const std::int32_t state = current(pass, px, py, pz);
-                    if (iceberg_state(feature, state) || state == feature.snow_block) {
-                        if (under_water) {
-                            if (writable(pass, px, py, pz)) {
-                                write(pass, px, py, pz, view.water);
-                            }
-                        }
-                        else {
-                            if (writable(pass, px, py, pz)) {
-                                write(pass, px, py, pz, view.air);
-                            }
-                            if (current(pass, px, py + 1, pz) == feature.snow_layer &&
-                                writable(pass, px, py + 1, pz)) {
-                                write(pass, px, py + 1, pz, view.air);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            int shape_a, int shape_c) const;
 
         void iceberg_cutout(Pass& pass, const IcebergFeature& feature, RandomSource& random,
             int width, int height, int ox, int oy, int oz, bool ellipse, int shape_a,
-            double angle, int shape_c) const {
-            const DecorationView& view = *pass.view;
-            (void)view;
-            const int sign_x = random.next_legacy_boolean() ? -1 : 1;
-            const int sign_z = random.next_legacy_boolean() ? -1 : 1;
-            int x_off = random.next_legacy_int(std::max(width / 2 - 2, 1));
-            if (random.next_legacy_boolean()) {
-                x_off = width / 2 + 1 - random.next_legacy_int(
-                    std::max(width - width / 2 - 1, 1));
-            }
-            int z_off = random.next_legacy_int(std::max(width / 2 - 2, 1));
-            if (random.next_legacy_boolean()) {
-                z_off = width / 2 + 1 - random.next_legacy_int(
-                    std::max(width - width / 2 - 1, 1));
-            }
-            if (ellipse) {
-                x_off = z_off = random.next_legacy_int(std::max(shape_a - 5, 1));
-            }
-            const int local_x = sign_x * x_off;
-            const int local_z = sign_z * z_off;
-            const double carve_angle = ellipse ? angle + 3.141592653589793
-                : random.next_legacy_double() * 2.0 * 3.141592653589793;
-            for (int y_off = 0; y_off < height - 3; ++y_off) {
-                const int radius = iceberg_radius_round(random, y_off, height, width);
-                iceberg_carve(pass, feature, radius, y_off, ox, oy, oz, false, carve_angle,
-                    local_x, local_z, shape_a, shape_c);
-            }
-            int y_off = -1;
-            while (y_off > -height + random.next_legacy_int(5)) {
-                const int radius = iceberg_radius_steep(random, -y_off, height, width);
-                iceberg_carve(pass, feature, radius, y_off, ox, oy, oz, true, carve_angle,
-                    local_x, local_z, shape_a, shape_c);
-                --y_off;
-            }
-        }
+            double angle, int shape_c) const;
 
         void iceberg(Pass& pass, const IcebergFeature& feature, RandomSource& random, int x,
-            int y, int z) const {
-            (void)y;
-            const int oy = pass.view->sea_level;
-            const bool snow_on_top = random.next_legacy_double() > 0.7;
-            const double shape_angle = random.next_legacy_double() * 2.0 * 3.141592653589793;
-            const int shape_a = 11 - random.next_legacy_int(5);
-            const int shape_c = 3 + random.next_legacy_int(3);
-            const bool ellipse = random.next_legacy_double() > 0.7;
-            int over_water = ellipse ? random.next_legacy_int(6) + 6
-                : random.next_legacy_int(15) + 3;
-            if (!ellipse && random.next_legacy_double() > 0.9) {
-                over_water += random.next_legacy_int(19) + 7;
-            }
-            const int under_water = std::min(over_water + random.next_legacy_int(11), 18);
-            const int width = std::min(over_water + random.next_legacy_int(7) -
-                random.next_legacy_int(5), 11);
-            const int a = ellipse ? shape_a : 11;
-            for (int xo = -a; xo < a; ++xo) {
-                for (int zo = -a; zo < a; ++zo) {
-                    for (int y_off = 0; y_off < over_water; ++y_off) {
-                        const int radius = ellipse
-                            ? iceberg_radius_ellipse(y_off, over_water, width)
-                            : iceberg_radius_round(random, y_off, over_water, width);
-                        if (ellipse || xo < radius) {
-                            iceberg_block(pass, feature, random, x, oy, z, over_water, xo,
-                                y_off, zo, radius, a, ellipse, shape_c, shape_angle,
-                                snow_on_top);
-                        }
-                    }
-                }
-            }
-            iceberg_smooth(pass, feature, x, oy, z, width, over_water, ellipse, shape_a);
-            for (int xo = -a; xo < a; ++xo) {
-                for (int zo = -a; zo < a; ++zo) {
-                    for (int y_off = -1; y_off > -under_water; --y_off) {
-                        const int new_a = ellipse
-                            ? static_cast<int>(std::ceil(static_cast<float>(a) * (1.0f -
-                                static_cast<float>(std::pow(static_cast<double>(y_off), 2.0)) /
-                                    (static_cast<float>(under_water) * 8.0f))))
-                            : a;
-                        const int radius = iceberg_radius_steep(random, -y_off, under_water,
-                            width);
-                        if (xo < radius) {
-                            iceberg_block(pass, feature, random, x, oy, z, under_water, xo,
-                                y_off, zo, radius, new_a, ellipse, shape_c, shape_angle,
-                                snow_on_top);
-                        }
-                    }
-                }
-            }
-            const bool do_cutout = ellipse ? random.next_legacy_double() > 0.1
-                : random.next_legacy_double() > 0.7;
-            if (do_cutout) {
-                iceberg_cutout(pass, feature, random, width, over_water, x, oy, z, ellipse,
-                    shape_a, shape_angle, shape_c);
-            }
-        }
+            int y, int z) const;
 
-        static std::int64_t column_key(int x, int z) {
-            return static_cast<std::int64_t>(
-                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) |
-                static_cast<std::uint32_t>(z));
-        }
+        static std::int64_t column_key(int x, int z);
 
-        static const std::array<std::array<int, 2>, 4>& crevasse_directions() {
-            static const std::array<std::array<int, 2>, 4> directions = {
-                { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } }
-            };
-            return directions;
-        }
+        static const std::array<std::array<int, 2>, 4>& crevasse_directions();
 
         const CrevasseColumn* find_crevasse_column(
-            const std::unordered_map<std::int64_t, CrevasseColumn>& columns, int x, int z) const {
-            const auto found = columns.find(column_key(x, z));
-            return found == columns.end() ? nullptr : &found->second;
-        }
+            const std::unordered_map<std::int64_t, CrevasseColumn>& columns, int x, int z) const;
 
         bool find_crevasse_surface(const Pass& pass, const CrevasseFeature& feature, int x,
-            int center_y, int z, int search_range, CrevasseSurface& out) const {
-            const DecorationView& view = *pass.view;
-            const int start_y = center_y + search_range / 2;
-            bool above_empty = is_air_state(pass, current(pass, x, start_y + 1, z));
-            const int min_y = std::max(view.min_y, start_y - search_range);
-            for (int y = start_y; y >= min_y; --y) {
-                const std::int32_t state = current(pass, x, y, z);
-                if (above_empty && feature.carvable_blocks.matches(pass, x, y, z)) {
-                    out = { x, y, z, state };
-                    return true;
-                }
-                above_empty = is_air_state(pass, state);
-            }
-            return false;
-        }
+            int center_y, int z, int search_range, CrevasseSurface& out) const;
 
         bool crevasse_has_steep_neighbor(
             const std::unordered_map<std::int64_t, CrevasseColumn>& columns,
-            const CrevasseColumn& column) const {
-            for (const auto& direction : crevasse_directions()) {
-                const CrevasseColumn* neighbor =
-                    find_crevasse_column(columns, column.x + direction[0], column.z + direction[1]);
-                if (neighbor != nullptr && std::abs(column.y - neighbor->y) > 1) {
-                    return true;
-                }
-            }
-            return false;
-        }
+            const CrevasseColumn& column) const;
 
         void crevasse_remove_disconnected(
             std::unordered_map<std::int64_t, CrevasseColumn>& columns, int origin_x,
-            int origin_z) const {
-            const CrevasseColumn* origin = find_crevasse_column(columns, origin_x, origin_z);
-            if (origin != nullptr && !crevasse_has_steep_neighbor(columns, *origin)) {
-                std::vector<CrevasseColumn> connected;
-                std::unordered_set<std::int64_t> processed;
-                connected.push_back(*origin);
-                processed.insert(column_key(origin_x, origin_z));
-                for (std::size_t index = 0; index < connected.size(); ++index) {
-                    const CrevasseColumn column = connected[index];
-                    for (const auto& direction : crevasse_directions()) {
-                        const int nx = column.x + direction[0];
-                        const int nz = column.z + direction[1];
-                        const CrevasseColumn* neighbor = find_crevasse_column(columns, nx, nz);
-                        if (neighbor == nullptr) {
-                            continue;
-                        }
-                        const std::int64_t key = column_key(nx, nz);
-                        if (processed.find(key) == processed.end() &&
-                            !crevasse_has_steep_neighbor(columns, *neighbor)) {
-                            connected.push_back(*neighbor);
-                            processed.insert(key);
-                        }
-                    }
-                }
-                columns.clear();
-                for (const auto& column : connected) {
-                    columns.emplace(column_key(column.x, column.z), column);
-                }
-            }
-            else {
-                columns.clear();
-            }
-        }
+            int origin_z) const;
 
         void crevasse_append_branch(const CrevasseFeature& feature,
             std::unordered_map<std::int64_t, CrevasseColumn>& columns, const Pass& pass,
             int origin_x, int origin_y, int origin_z, int branch_length, int carve_depth,
-            float yaw, RandomSource& random) const {
-            double cursor_x = static_cast<double>(origin_x);
-            double cursor_z = static_cast<double>(origin_z);
-            int previous_surface_y = origin_y;
-            float yaw_acceleration = 0.0f;
-            for (int step = 0; step < branch_length; ++step) {
-                cursor_x += std::cos(static_cast<double>(yaw));
-                cursor_z += std::sin(static_cast<double>(yaw));
-                const float turn_direction = static_cast<float>(random.next_gaussian());
-                const float turn_magnitude = random.next_legacy_float();
-                const float previous_acceleration = yaw_acceleration * 0.5f;
-                yaw_acceleration = previous_acceleration +
-                    turn_direction * turn_magnitude * feature.twistiness;
-                yaw += yaw_acceleration * feature.turn_factor;
-                const int block_x = static_cast<int>(std::floor(cursor_x));
-                const int block_z = static_cast<int>(std::floor(cursor_z));
-                CrevasseSurface surface;
-                if (!find_crevasse_surface(pass, feature, block_x, previous_surface_y, block_z,
-                        feature.cursor_surface_search_range, surface)) {
-                    continue;
-                }
-                const float progress = static_cast<float>(step) / static_cast<float>(branch_length);
-                const float taper = 1.0f - progress * feature.tapering;
-                const float radius = std::max(
-                    static_cast<float>(feature.max_width) * 0.5f * taper, 0.5f);
-                const float radius_squared = radius * radius;
-                const int max_depth = std::max(
-                    static_cast<int>(static_cast<float>(carve_depth) * taper), 1);
-                const int expanded_radius = static_cast<int>(std::ceil(radius));
-                for (int x = block_x - expanded_radius; x <= block_x + expanded_radius; ++x) {
-                    for (int z = block_z - expanded_radius; z <= block_z + expanded_radius; ++z) {
-                        const int dx = x - block_x;
-                        const int dz = z - block_z;
-                        const float distance = static_cast<float>(dx) * static_cast<float>(dx) +
-                            static_cast<float>(dz) * static_cast<float>(dz);
-                        if (distance > radius_squared) {
-                            continue;
-                        }
-                        const std::int64_t key = column_key(x, z);
-                        if (columns.find(key) != columns.end()) {
-                            continue;
-                        }
-                        CrevasseSurface column_surface;
-                        if (!find_crevasse_surface(pass, feature, x, surface.y, z,
-                                feature.column_surface_search_range, column_surface)) {
-                            continue;
-                        }
-                        int depth = 1;
-                        int test_y = column_surface.y - 1;
-                        while (depth < max_depth &&
-                            feature.carvable_blocks.matches(pass, x, test_y, z)) {
-                            --test_y;
-                            ++depth;
-                        }
-                        columns.emplace(key, CrevasseColumn{ x, column_surface.y, z,
-                            column_surface.state, depth - 1 });
-                    }
-                }
-                previous_surface_y = surface.y;
-            }
-        }
+            float yaw, RandomSource& random) const;
 
-        bool crevasse_exposes_side_liquid(const Pass& pass, int x, int y, int z) const {
-            const DecorationView& view = *pass.view;
-            for (const auto& direction : crevasse_directions()) {
-                const std::int32_t state =
-                    current(pass, x + direction[0], y, z + direction[1]);
-                if (state == view.water || state == view.lava) {
-                    return true;
-                }
-            }
-            return false;
-        }
+        bool crevasse_exposes_side_liquid(const Pass& pass, int x, int y, int z) const;
 
         void crevasse_seal_sides(const CrevasseFeature& feature,
             const std::unordered_map<std::int64_t, CrevasseColumn>& columns,
             const CrevasseColumn& column, Pass& pass, int x, int y, int z,
-            std::int32_t placement) const {
-            for (const auto& direction : crevasse_directions()) {
-                const int nx = x + direction[0];
-                const int nz = z + direction[1];
-                if (feature.acceptable_barrier.matches(pass, nx, y, nz)) {
-                    continue;
-                }
-                const CrevasseColumn* neighbor = find_crevasse_column(columns, nx, nz);
-                if (neighbor != nullptr && neighbor->contains_y(y)) {
-                    continue;
-                }
-                if (current(pass, nx, y, nz) != placement && writable(pass, nx, y, nz)) {
-                    write(pass, nx, y, nz, column.original_surface);
-                }
-            }
-        }
+            std::int32_t placement) const;
 
         void crevasse_carve_column(const CrevasseFeature& feature,
             const std::unordered_map<std::int64_t, CrevasseColumn>& columns,
-            const CrevasseColumn& column, Pass& pass, int fill_level) const {
-            const DecorationView& view = *pass.view;
-            const int carve_min_y = column.bottom_y();
-            bool carved_any = false;
-            for (int y = column.y; y >= carve_min_y; --y) {
-                const std::int32_t fill = feature.fill_block;
-                const bool should_fill = fill >= 0 && y <= fill_level;
-                if (!should_fill && crevasse_exposes_side_liquid(pass, column.x, y, column.z)) {
-                    break;
-                }
-                const std::int32_t placement = should_fill ? fill : view.air;
-                crevasse_seal_sides(feature, columns, column, pass, column.x, y, column.z,
-                    placement);
-                if (writable(pass, column.x, y, column.z)) {
-                    write(pass, column.x, y, column.z, should_fill ? fill : view.air);
-                }
-                if (should_fill && y == carve_min_y) {
-                    const int below_y = y - 1;
-                    if (!feature.acceptable_barrier.matches(pass, column.x, below_y, column.z) &&
-                        current(pass, column.x, below_y, column.z) != fill &&
-                        writable(pass, column.x, below_y, column.z)) {
-                        write(pass, column.x, below_y, column.z, column.original_surface);
-                    }
-                }
-                carved_any = true;
-            }
-            if (carved_any && feature.surface_block >= 0 &&
-                writable(pass, column.x, column.y, column.z)) {
-                write(pass, column.x, column.y, column.z, feature.surface_block);
-            }
-        }
+            const CrevasseColumn& column, Pass& pass, int fill_level) const;
 
         void crevasse(Pass& pass, const CrevasseFeature& feature, RandomSource& random, int x,
-            int y, int z) const {
-            const DecorationView& view = *pass.view;
-            const int carve_depth = feature.carve_depth.sample(random);
-            if (y <= view.min_y + carve_depth) {
-                return;
-            }
-            const int branch_length = feature.max_length / 2;
-            float yaw = random.next_legacy_float() * 6.2831855f;
-            const int fill_depth = feature.fill_depth.sample(random);
-            std::unordered_map<std::int64_t, CrevasseColumn> columns;
-            columns.reserve(64);
-            for (int direction = 0; direction < 2; ++direction) {
-                crevasse_append_branch(feature, columns, pass, x, y, z,
-                    branch_length, carve_depth,
-                    yaw + static_cast<float>(direction) * 3.1415927f, random);
-            }
-            crevasse_remove_disconnected(columns, x, z);
-            if (static_cast<int>(columns.size()) < feature.min_footprint) {
-                return;
-            }
-            int lowest_y = 0;
-            bool first = true;
-            for (const auto& entry : columns) {
-                if (first || entry.second.y < lowest_y) {
-                    lowest_y = entry.second.y;
-                    first = false;
-                }
-            }
-            const int fill_level = std::min(y - fill_depth, lowest_y - 1);
-            std::vector<CrevasseColumn> ordered;
-            ordered.reserve(columns.size());
-            for (const auto& entry : columns) {
-                ordered.push_back(entry.second);
-            }
-            std::sort(ordered.begin(), ordered.end(),
-                [](const CrevasseColumn& a, const CrevasseColumn& b) {
-                    if (a.x != b.x) {
-                        return a.x < b.x;
-                    }
-                    return a.z < b.z;
-                });
-            for (const auto& column : ordered) {
-                crevasse_carve_column(feature, columns, column, pass, fill_level);
-            }
-        }
-
-        // A delta: rolls the rim flag, the rim offsets and the two radii, then walks the box
-        // around the anchor in order of Manhattan depth and x. A cell needs air above and a
-        // solid neighbour on every other face; it takes the rim, and the shifted cell takes
-        // the contents when its own test passes.
+            int y, int z) const;
         void delta(Pass& pass, const DeltaFeature& feature, RandomSource& random, int x, int y,
             int z) const {
             const bool spawn_rim = random.next_legacy_double() < 0.9;
@@ -9645,42 +8614,14 @@ namespace terila::world::worldgen {
             }
         };
 
-        static int geode_distance(int x, int y, int z, int px, int py, int pz) {
-            const int dx = x - px;
-            const int dy = y - py;
-            const int dz = z - pz;
-            return dx * dx + dy * dy + dz * dz;
-        }
+        static int geode_distance(int x, int y, int z, int px, int py, int pz);
 
-        static double geode_inv_sqrt(int value) {
-            static constexpr int kTableSize = 4096;
-            static const std::array<double, kTableSize> table = [] {
-                std::array<double, kTableSize> values{};
-                for (int i = 0; i < kTableSize; ++i) {
-                    values[static_cast<std::size_t>(i)] =
-                        1.0 / std::sqrt(static_cast<double>(i));
-                }
-                return values;
-            }();
-            if (value >= 0 && value < kTableSize) {
-                return table[static_cast<std::size_t>(value)];
-            }
-            return 1.0 / std::sqrt(static_cast<double>(value));
-        }
+        static double geode_inv_sqrt(int value);
 
         // Writes one geode cell when the block there is not in the cannot-replace set. The
         // write zone of the origin still bounds it.
         void geode_set(Pass& pass, const GeodeFeature& feature, int x, int y, int z,
-            std::int32_t state) const {
-            if (!writable(pass, x, y, z)) {
-                return;
-            }
-            const std::int32_t here = current(pass, x, y, z);
-            if (feature.cannot_replace.find(here) != feature.cannot_replace.end()) {
-                return;
-            }
-            write(pass, x, y, z, state);
-        }
+            std::int32_t state) const;
 
         // An amethyst geode: rolls the point count, the crack size and the crack flag, picks
         // the cluster points on the positive octant of the anchor, then walks the cube
@@ -9688,158 +8629,7 @@ namespace terila::world::worldgen {
         // distance field. The inner layer may become budding amethyst and collect crystal
         // buds, which take the first of the six neighbours that can hold one.
         void geode(Pass& pass, const GeodeFeature& feature, RandomSource& random, int x, int y,
-            int z) const {
-            const DecorationView& view = *pass.view;
-            struct GeodePoint {
-                int x = 0;
-                int y = 0;
-                int z = 0;
-                int offset = 0;
-            };
-            const int num_points = feature.distribution_points.sample(random);
-            const double crack_adjust = static_cast<double>(num_points) /
-                static_cast<double>(feature.outer_wall_distance.max);
-            const double inner_air = 1.0 / std::sqrt(feature.filling_layer);
-            const double innermost_block = 1.0 /
-                std::sqrt(feature.inner_layer + crack_adjust);
-            const double inner_crust = 1.0 /
-                std::sqrt(feature.middle_layer + crack_adjust);
-            const double outer_crust = 1.0 /
-                std::sqrt(feature.outer_layer + crack_adjust);
-            const double crack_size = 1.0 / std::sqrt(feature.base_crack_size +
-                random.next_legacy_double() / 2.0 +
-                (num_points > 3 ? crack_adjust : 0.0));
-            const bool generate_crack =
-                static_cast<double>(random.next_legacy_float()) <
-                feature.generate_crack_chance;
-            std::vector<GeodePoint> points;
-            points.reserve(8);
-            int invalid_points = 0;
-            for (int i = 0; i < num_points; ++i) {
-                const int offset_x = feature.outer_wall_distance.sample(random);
-                const int offset_y = feature.outer_wall_distance.sample(random);
-                const int offset_z = feature.outer_wall_distance.sample(random);
-                const int px = x + offset_x;
-                const int py = y + offset_y;
-                const int pz = z + offset_z;
-                const std::int32_t state = current(pass, px, py, pz);
-                if (is_air_state(pass, state) ||
-                    feature.invalid_blocks.find(state) != feature.invalid_blocks.end()) {
-                    if (++invalid_points > feature.invalid_blocks_threshold) {
-                        return;
-                    }
-                }
-                points.push_back({ px, py, pz, feature.point_offset.sample(random) });
-            }
-            std::vector<GeodePoint> crack_points;
-            if (generate_crack) {
-                const int index = random.next_legacy_int(4);
-                const int crack_offset = num_points * 2 + 1;
-                if (index == 0) {
-                    crack_points.push_back({ x + crack_offset, y + 7, z, 0 });
-                    crack_points.push_back({ x + crack_offset, y + 5, z, 0 });
-                    crack_points.push_back({ x + crack_offset, y + 1, z, 0 });
-                }
-                else if (index == 1) {
-                    crack_points.push_back({ x, y + 7, z + crack_offset, 0 });
-                    crack_points.push_back({ x, y + 5, z + crack_offset, 0 });
-                    crack_points.push_back({ x, y + 1, z + crack_offset, 0 });
-                }
-                else if (index == 2) {
-                    crack_points.push_back({ x + crack_offset, y + 7, z + crack_offset, 0 });
-                    crack_points.push_back({ x + crack_offset, y + 5, z + crack_offset, 0 });
-                    crack_points.push_back({ x + crack_offset, y + 1, z + crack_offset, 0 });
-                }
-                else {
-                    crack_points.push_back({ x, y + 7, z, 0 });
-                    crack_points.push_back({ x, y + 5, z, 0 });
-                    crack_points.push_back({ x, y + 1, z, 0 });
-                }
-            }
-            std::vector<GeodePoint> potential;
-            const int min_x = x + feature.min_gen_offset;
-            const int max_x = x + feature.max_gen_offset;
-            const int min_y = y + feature.min_gen_offset;
-            const int max_y = y + feature.max_gen_offset;
-            const int min_z = z + feature.min_gen_offset;
-            const int max_z = z + feature.max_gen_offset;
-            const int nx = max_x - min_x + 1;
-            const int ny = max_y - min_y + 1;
-            const int nz = max_z - min_z + 1;
-            std::vector<float> noise;
-            geode_noise_.sample_box(min_x, min_y, min_z, nx, ny, nz, noise);
-            std::size_t noise_index = 0;
-            for (int pz = min_z; pz <= max_z; ++pz) {
-                for (int py = min_y; py <= max_y; ++py) {
-                    for (int px = min_x; px <= max_x; ++px) {
-                        const double noise_offset = static_cast<double>(
-                            noise[noise_index++]) * feature.noise_multiplier;
-                        double shell = 0.0;
-                        for (const auto& point : points) {
-                            shell += geode_inv_sqrt(
-                                geode_distance(px, py, pz, point.x, point.y, point.z) +
-                                point.offset) + noise_offset;
-                        }
-                        if (shell < outer_crust) {
-                            continue;
-                        }
-                        if (shell >= inner_air) {
-                            geode_set(pass, feature, px, py, pz, feature.filling);
-                        }
-                        else {
-                            double crack = 0.0;
-                            for (const auto& point : crack_points) {
-                                crack += geode_inv_sqrt(
-                                    geode_distance(px, py, pz, point.x, point.y, point.z) +
-                                    feature.crack_point_offset) + noise_offset;
-                            }
-                            if (generate_crack && crack >= crack_size) {
-                                geode_set(pass, feature, px, py, pz, view.air);
-                            }
-                            else if (shell >= innermost_block) {
-                                const bool alternate =
-                                    static_cast<double>(random.next_legacy_float()) <
-                                    feature.alternate_layer0_chance;
-                                geode_set(pass, feature, px, py, pz,
-                                    alternate ? feature.alternate_inner : feature.inner);
-                                if ((!feature.placements_require_alternate || alternate) &&
-                                    static_cast<double>(random.next_legacy_float()) <
-                                        feature.potential_placements_chance) {
-                                    potential.push_back({ px, py, pz, 0 });
-                                }
-                            }
-                            else if (shell >= inner_crust) {
-                                geode_set(pass, feature, px, py, pz, feature.middle);
-                            }
-                            else if (shell >= outer_crust) {
-                                geode_set(pass, feature, px, py, pz, feature.outer);
-                            }
-                        }
-                    }
-                }
-            }
-            static constexpr int kDirections[6][3] = {
-                { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 },
-                { 0, 0, 1 }, { -1, 0, 0 }, { 1, 0, 0 } };
-            for (const auto& crystal : potential) {
-                const int choice = random.next_legacy_int(
-                    static_cast<int>(feature.buds.size()));
-                const GeodeBud& bud = feature.buds[static_cast<std::size_t>(choice)];
-                for (int face = 0; face < 6; ++face) {
-                    const int px = crystal.x + kDirections[face][0];
-                    const int py = crystal.y + kDirections[face][1];
-                    const int pz = crystal.z + kDirections[face][2];
-                    const std::int32_t place_state = current(pass, px, py, pz);
-                    const bool waterlogged = place_state == view.water;
-                    if (is_air_state(pass, place_state) || place_state == view.water) {
-                        geode_set(pass, feature, px, py, pz,
-                            bud.states[face][waterlogged ? 1 : 0]);
-                        break;
-                    }
-                }
-            }
-        }
-
+            int z) const;
         bool is_air_state(const Pass& pass, std::int32_t state) const {
             if (state == pass.view->air) {
                 return true;
@@ -10949,44 +9739,10 @@ namespace terila::world::worldgen {
             }
         }
 
-        void seed_height_cache(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
-            const DecorationView& view = *pass.view;
-            const std::size_t kinds = no_leaves_tag_.empty() ? 2u : 3u;
-            for (int lz = 0; lz < 16; ++lz) {
-                for (int lx = 0; lx < 16; ++lx) {
-                    const std::size_t index = static_cast<std::size_t>(lz) * 16 +
-                        static_cast<std::size_t>(lx);
-                    const std::uint64_t key = (static_cast<std::uint64_t>(
-                        static_cast<std::uint32_t>(origin_x + lx)) << 32) |
-                        static_cast<std::uint32_t>(origin_z + lz);
-                    const int values[3] = { pass.heights[index], pass.motion_heights[index],
-                        pass.no_leaves_heights[index] };
-                    for (std::size_t kind_index = 0; kind_index < kinds; ++kind_index) {
-                        std::vector<std::pair<std::uint64_t, int>>& cache =
-                            pass.height_cache[kind_index];
-                        const std::size_t mask = cache.size() - 1;
-                        std::size_t slot = height_slot(key, mask);
-                        for (std::size_t probe = 0; probe <= mask; ++probe) {
-                            auto& entry = cache[(slot + probe) & mask];
-                            if (entry.second == 0) {
-                                entry.first = key;
-                                entry.second = values[kind_index] + 2;
-                                break;
-                            }
-                            if (entry.first == key) {
-                                entry.second = values[kind_index] + 2;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         void fill_heights(Pass& pass, std::int32_t origin_x, std::int32_t origin_z) const {
             const DecorationView& view = *pass.view;
             const bool own_chunk = (origin_x >> 4) == view.cx && (origin_z >> 4) == view.cz;
-            const std::int32_t* origin_blocks = nullptr;
+            const TerrainBlocks* origin_blocks = nullptr;
             if (view.terrain_ring != nullptr) {
                 const int dx = (origin_x >> 4) - view.cx;
                 const int dz = (origin_z >> 4) - view.cz;
@@ -11005,9 +9761,9 @@ namespace terila::world::worldgen {
                     for (int y = view.world_top - 1; y >= view.min_y; --y) {
                         std::int32_t state = -1;
                         if (origin_blocks != nullptr) {
-                            state = origin_blocks[
+                            state = origin_blocks->at(
                                 static_cast<std::size_t>(y - view.min_y) * 256 +
-                                static_cast<std::size_t>(lz) * 16 + static_cast<std::size_t>(lx)];
+                                static_cast<std::size_t>(lz) * 16 + static_cast<std::size_t>(lx));
                         }
                         else if (own_chunk) {
                             state = (*view.blocks)[
@@ -11084,12 +9840,12 @@ namespace terila::world::worldgen {
             }
             if (std::abs(chunk_x - view.cx) <= 1 && std::abs(chunk_z - view.cz) <= 1) {
                 if (view.terrain_ring != nullptr) {
-                    const std::int32_t* chunk = view.terrain_ring->blocks[
+                    const TerrainBlocks* chunk = view.terrain_ring->blocks[
                         chunk_z - view.cz + 1][chunk_x - view.cx + 1];
                     if (chunk != nullptr) {
-                        return chunk[static_cast<std::size_t>(y - view.min_y) * 256 +
+                        return chunk->at(static_cast<std::size_t>(y - view.min_y) * 256 +
                             static_cast<std::size_t>(z & 15) * 16 +
-                            static_cast<std::size_t>(x & 15)];
+                            static_cast<std::size_t>(x & 15));
                     }
                 }
                 if (view.terrain_at) {
@@ -11203,6 +9959,10 @@ namespace terila::world::worldgen {
         std::vector<std::uint8_t> overworld_mask_;
         bool loaded_ = false;
     };
+
+#include "world/worldgen/feature/decoration_speleothem.hpp"
+#include "world/worldgen/feature/decoration_ice.hpp"
+#include "world/worldgen/feature/decoration_geode.hpp"
 
     // A block predicate reads one cell of the chunk (with its offset applied) and answers the
     // small tree the data describes. A cell the pass does not hold answers -1, which no block

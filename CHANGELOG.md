@@ -36,6 +36,21 @@ All notable changes to Terila, newest first. Format follows
 
 ### Performance
 
+- Finished terrain blocks kept by the decoration pass now use a per-chunk palette with one,
+  two or four bytes per block instead of a raw int32 array, cutting a cached chunk from about
+  384 KiB to about 96 KiB for typical terrain while keeping the same block reads. The density
+  grid cache drops fields outside the three by three ring of the chunk in flight instead of
+  retaining a whole region of grids and aquifers, and the decoration pass no longer copies
+  its per-origin heights into a second per-pass hash cache that repeated the generator's
+  surface height memo; the unused height cache seeding helper is gone too. On square 8,
+  the change measured 53.6 ms per chunk against a 61.8-62.6 ms per chunk baseline, and
+  `worldgen_tests` passes.
+
+- Ore decoration split its speleothem, ice and geode method implementations out of
+  `ore_decoration.hpp` into `decoration_speleothem.hpp`, `decoration_ice.hpp` and
+  `decoration_geode.hpp`, cutting the main header by about 1170 lines without changing the
+  feature order, seed stream or the decoration pass.
+
 - Ore vein placement now checks its reach against one dense floor table covering the five
   by five chunk ring around the view, and rejects a vein whose whole box lies below a chunk's
   floor maximum before scanning any column. The ore biome zoom keeps the winning corner per
