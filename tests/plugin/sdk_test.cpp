@@ -35,6 +35,7 @@ namespace {
     struct CommandCall {
         std::uint32_t handle = 0;
         std::string name;
+        std::int32_t level = 0;
     };
 
     struct TeleportCall {
@@ -240,8 +241,8 @@ extern "C" std::int32_t terila_player_teleport(std::uint32_t players_handle,
 }
 
 extern "C" std::int32_t terila_command_register(std::uint32_t commands_handle,
-    Pointer name, std::uint32_t len) {
-    command_calls.push_back(CommandCall{ commands_handle, text_at(name, len) });
+    Pointer name, std::uint32_t len, std::int32_t level) {
+    command_calls.push_back(CommandCall{ commands_handle, text_at(name, len), level });
     return 0;
 }
 
@@ -424,15 +425,16 @@ TEST_F(SdkTest, ARegisteredCommandCarriesTheHandleAndTheName) {
     const GuestDirectory directory;
     const terila::sdk::Context ctx = directory.context();
 
-    EXPECT_TRUE(ctx.commands.register_command("selam").is_ok());
+    EXPECT_TRUE(ctx.commands.register_command("selam", 2).is_ok());
     ASSERT_EQ(command_calls.size(), 1u);
     EXPECT_EQ(command_calls[0].handle, 13u);
     EXPECT_EQ(command_calls[0].name, "selam");
+    EXPECT_EQ(command_calls[0].level, 2);
 }
 
 TEST_F(SdkTest, CommandsWithoutTheGrantNeverCallTheHost) {
     const terila::sdk::Context ctx{ nullptr };
-    const terila::sdk::Status status = ctx.commands.register_command("selam");
+    const terila::sdk::Status status = ctx.commands.register_command("selam", 0);
 
     EXPECT_FALSE(status.is_ok());
     EXPECT_FALSE(status.service_present());

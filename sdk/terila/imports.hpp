@@ -61,7 +61,7 @@ extern "C" {
 
     TERILA_IMPORT("terila_command_register")
     std::int32_t terila_command_register(std::uint32_t commands_handle,
-        terila::sdk::Pointer name, std::uint32_t len);
+        terila::sdk::Pointer name, std::uint32_t len, std::int32_t level);
 
     TERILA_IMPORT("terila_storage_get")
     std::int32_t terila_storage_get(std::uint32_t storage_handle,

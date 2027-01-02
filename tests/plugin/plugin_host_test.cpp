@@ -2,6 +2,7 @@
 // WebAssembly runtime: every case below is about documents and directories only.
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include "data/json_dom.hpp"
+#include "permissions/op_store.hpp"
 
 #include "plugin/capability.hpp"
 #include "plugin/manifest.hpp"
@@ -126,6 +128,41 @@ namespace {
         }
         return nullptr;
     }
+
+    // A uuid with every byte the same, so a case can name a sender without spelling out
+    // sixteen digits. The all-zero array is the one the hub gives a sender it does not know.
+    std::array<std::uint8_t, 16> uuid_with(std::uint8_t fill) {
+        std::array<std::uint8_t, 16> uuid{};
+        uuid.fill(fill);
+        return uuid;
+    }
+
+    // The bare 32-hex-digit spelling OpStore::set takes.
+    std::string hex_of(const std::array<std::uint8_t, 16>& uuid) {
+        constexpr char kHex[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(32);
+        for (const std::uint8_t byte : uuid) {
+            out.push_back(kHex[byte >> 4]);
+            out.push_back(kHex[byte & 0xF]);
+        }
+        return out;
+    }
+
+    // Wires an OpStore into the host singleton for the duration of one case and unwires it
+    // after, so a case that set one cannot leak a dangling pointer into the next, even when
+    // an assertion ends the case early.
+    class ScopedOpStore {
+    public:
+        explicit ScopedOpStore(terila::permissions::OpStore* store) {
+            PluginHost::instance().set_op_store(store);
+        }
+        ~ScopedOpStore() {
+            PluginHost::instance().set_op_store(nullptr);
+        }
+        ScopedOpStore(const ScopedOpStore&) = delete;
+        ScopedOpStore& operator=(const ScopedOpStore&) = delete;
+    };
 
 } // namespace
 
@@ -611,7 +648,7 @@ namespace {
         std::string bytes("\0asm\1\0\0\0", 8);
         section(bytes, 1, std::string("\x02", 1) +
             std::string("\x60\x01\x7f\x01\x7f", 5) +
-            std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7));
+            std::string("\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", 8));
 
         std::string import(std::string("\x01\x06terila", 8));
         import.push_back(static_cast<char>(23));  // "terila_command_register"
@@ -633,6 +670,7 @@ namespace {
         entry += std::string("\x28\x02\x00", 3);  // i32.load: the handle the host wrote
         entry += i32_const(kName);
         entry += i32_const(static_cast<std::int32_t>(name.size()));
+        entry += i32_const(0);                    // the level: every player may run it
         entry += std::string("\x10\x00", 2);      // call the import
         entry += std::string("\x1a", 1);          // its status is not this test's concern
         entry += std::string("\x41\x00\x0b", 3);
@@ -1211,7 +1249,7 @@ TEST(PluginHostRuntime, AChatLineReachesThePluginThatHoldsChatReceive) {
     const Plugin* plugin = find_plugin("owner");
     ASSERT_NE(plugin, nullptr);
     ASSERT_TRUE(plugin->enabled) << plugin->status;
-    EXPECT_TRUE(host.dispatch_chat(7, "/selam"));
+    EXPECT_TRUE(host.dispatch_chat(7, uuid_with(7), "sender", "/selam"));
 }
 
 // The capability is the permission: a plugin that did not ask for chat.receive is never
@@ -1232,7 +1270,7 @@ TEST(PluginHostRuntime, APluginWithoutTheChatReceiveGrantIsNeverHandedALine) {
     const Plugin* plugin = find_plugin("mute");
     ASSERT_NE(plugin, nullptr);
     ASSERT_TRUE(plugin->enabled) << plugin->status;
-    EXPECT_FALSE(host.dispatch_chat(7, "/selam"));
+    EXPECT_FALSE(host.dispatch_chat(7, uuid_with(7), "sender", "/selam"));
 }
 
 // A plugin that answers zero leaves the line alone, and so does one whose module has no chat
@@ -1256,7 +1294,7 @@ TEST(PluginHostRuntime, AnUnansweredLineStaysTheServersOwnCommand) {
 
     ASSERT_TRUE(find_plugin("passing") != nullptr && find_plugin("passing")->enabled);
     ASSERT_TRUE(find_plugin("quiet2") != nullptr && find_plugin("quiet2")->enabled);
-    EXPECT_FALSE(host.dispatch_chat(7, "/help"));
+    EXPECT_FALSE(host.dispatch_chat(7, uuid_with(7), "sender", "/help"));
 }
 
 #endif // TERILA_HAVE_WASMTIME
@@ -3031,6 +3069,57 @@ TEST(PluginReport, AHeadlineSaysWhatTheGateDecided) {
     EXPECT_EQ(terila::plugin::headline(plugin), "demo 0.1.0: enabled with 2 capabilities");
 }
 
+// The permission check is the host's own logic, so it is tested without a WebAssembly
+// runtime: a build with no store wired refuses every level, because a level nobody can
+// resolve is a level nobody reaches.
+TEST(PluginHostPermissions, SenderPermitsWithoutAStoreIsRefused) {
+    PluginHost& host = PluginHost::instance();
+    host.set_op_store(nullptr);
+    const auto sender = uuid_with(7);
+    for (std::int32_t level = 0; level <= 3; ++level) {
+        EXPECT_FALSE(host.sender_permits(level, sender));
+    }
+    host.set_op_store(nullptr);
+}
+
+// With a real store the answer is the store's: a sender reaches the level they are op'd at
+// and no level above it.
+TEST(PluginHostPermissions, SenderPermitsFollowsTheStoreLevel) {
+    TempTree tree;
+    terila::permissions::OpStore store =
+        terila::permissions::OpStore::load(tree.root() / "ops.json");
+    const auto owner = uuid_with(0x11);
+    const auto plain = uuid_with(0x22);
+    ASSERT_TRUE(store.set(hex_of(owner), "owner", terila::commands::Capability::Owner));
+    ASSERT_TRUE(store.set(hex_of(plain), "plain", terila::commands::Capability::Everyone));
+
+    PluginHost& host = PluginHost::instance();
+    const ScopedOpStore wired(&store);
+    EXPECT_TRUE(host.sender_permits(3, owner));
+    EXPECT_FALSE(host.sender_permits(3, plain));
+    EXPECT_TRUE(host.sender_permits(0, plain));
+    EXPECT_TRUE(host.sender_permits(1, owner));
+    host.set_op_store(nullptr);
+}
+
+// A sender the hub does not know — the zero uuid the hub gives an unknown sender — is
+// refused at every level, even with a store wired: an unknown uuid is nobody's to grant.
+TEST(PluginHostPermissions, UnknownSenderIsRefusedAtEveryLevel) {
+    TempTree tree;
+    terila::permissions::OpStore store =
+        terila::permissions::OpStore::load(tree.root() / "ops.json");
+    ASSERT_TRUE(
+        store.set(hex_of(uuid_with(0x33)), "known", terila::commands::Capability::Owner));
+
+    PluginHost& host = PluginHost::instance();
+    const ScopedOpStore wired(&store);
+    const std::array<std::uint8_t, 16> unknown{};
+    for (std::int32_t level = 0; level <= 3; ++level) {
+        EXPECT_FALSE(host.sender_permits(level, unknown));
+    }
+    host.set_op_store(nullptr);
+}
+
 #if defined(TERILA_HAVE_WASMTIME)
 
 namespace {
@@ -3046,7 +3135,7 @@ namespace {
         std::string bytes("\0asm\1\0\0\0", 8);
         std::string types(std::string("\x04", 1));
         types += std::string("\x60\x01\x7f\x01\x7f", 5);           // the entry point
-        types += std::string("\x60\x03\x7f\x7f\x7f\x01\x7f", 7);   // the import
+        types += std::string("\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", 8);   // the import
         types += std::string("\x60\x05\x7f\x7f\x7f\x7f\x7f\x01\x7f", 9);
         types += std::string("\x60\x02\x7f\x7f\x01\x7f", 6);       // the readers
         section(bytes, 1, types);
@@ -3077,6 +3166,7 @@ namespace {
         entry += load32;
         entry += i32_const(kNameAddress);
         entry += i32_const(static_cast<std::int32_t>(name.size()));
+        entry += i32_const(0);  // the level: every player may run it
         entry += std::string("\x10\x00", 2);
         entry += std::string("\x1a", 1);
         entry += std::string("\x41\x00\x0b", 3);
@@ -3130,6 +3220,15 @@ TEST(PluginHostRuntime, ACommandReachesThePluginThatRegisteredItWithItsArguments
     tree.write("grants/greet.json", grant_of("greet", { "command.register" }));
     tree.write_text("packs/greet/plugin.wasm", module_registering_command("greet", 1));
 
+    // The word is registered at level 0, so the sender only needs a store that names them;
+    // without one the check fails closed and the line never reaches the plugin. The check
+    // itself is covered by the host-side cases below.
+    const auto sender = uuid_with(0x42);
+    terila::permissions::OpStore store =
+        terila::permissions::OpStore::load(tree.root() / "ops.json");
+    ASSERT_TRUE(store.set(hex_of(sender), "sender", terila::commands::Capability::Everyone));
+    const ScopedOpStore wired(&store);
+
     PluginHost& host = PluginHost::instance();
     host.load_all(tree.root() / "packs", tree.root() / "grants");
     if (!host.has_runtime()) {
@@ -3140,7 +3239,7 @@ TEST(PluginHostRuntime, ACommandReachesThePluginThatRegisteredItWithItsArguments
     ASSERT_NE(plugin, nullptr);
     ASSERT_TRUE(plugin->enabled) << plugin->status;
 
-    EXPECT_TRUE(host.dispatch_chat(7, "/greet hello world"));
+    EXPECT_TRUE(host.dispatch_chat(7, sender, "sender", "/greet hello world"));
 
     std::int32_t value = 0;
     std::string error;
@@ -3164,7 +3263,7 @@ TEST(PluginHostRuntime, ACommandWordNobodyRegisteredStaysAChatLine) {
         GTEST_SKIP() << "no WebAssembly runtime was found; set TERILA_WASM_RUNTIME";
     }
 
-    EXPECT_FALSE(host.dispatch_chat(7, "/hello there"));
+    EXPECT_FALSE(host.dispatch_chat(7, uuid_with(7), "sender", "/hello there"));
 }
 
 // The claim is the name, not the answer: a module that registered a word but has no command
@@ -3180,6 +3279,14 @@ TEST(PluginHostRuntime, ACommandAnswerOfZeroLeavesTheLineToTheServer) {
     tree.write("grants/silent.json", grant_of("silent", { "command.register" }));
     tree.write_text("packs/silent/plugin.wasm", module_registering("quietcmd"));
 
+    // The gate would refuse the line without a store; the point of this case is the plugin
+    // answering zero, so the sender is named in one and the plugin really is called.
+    const auto sender = uuid_with(0x42);
+    terila::permissions::OpStore store =
+        terila::permissions::OpStore::load(tree.root() / "ops.json");
+    ASSERT_TRUE(store.set(hex_of(sender), "sender", terila::commands::Capability::Everyone));
+    const ScopedOpStore wired(&store);
+
     PluginHost& host = PluginHost::instance();
     host.load_all(tree.root() / "packs", tree.root() / "grants");
     if (!host.has_runtime()) {
@@ -3188,8 +3295,8 @@ TEST(PluginHostRuntime, ACommandAnswerOfZeroLeavesTheLineToTheServer) {
 
     ASSERT_TRUE(find_plugin("passing2") != nullptr && find_plugin("passing2")->enabled);
     ASSERT_TRUE(find_plugin("silent") != nullptr && find_plugin("silent")->enabled);
-    EXPECT_FALSE(host.dispatch_chat(7, "/greet hello"));
-    EXPECT_FALSE(host.dispatch_chat(7, "/quietcmd"));
+    EXPECT_FALSE(host.dispatch_chat(7, sender, "sender", "/greet hello"));
+    EXPECT_FALSE(host.dispatch_chat(7, sender, "sender", "/quietcmd"));
 }
 
 // A module that declares a block event handler with the five i32 arguments and answers the

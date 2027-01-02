@@ -286,8 +286,8 @@ namespace terila::plugin {
             return last;
         }
 
-        std::vector<std::pair<std::string, std::string>>& registered_commands() {
-            static std::vector<std::pair<std::string, std::string>> list;
+        std::vector<RegisteredCommand>& registered_commands() {
+            static std::vector<RegisteredCommand> list;
             return list;
         }
 

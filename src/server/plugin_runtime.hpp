@@ -18,6 +18,10 @@ namespace terila::world {
     class BlockWorld;
 }
 
+namespace terila::permissions {
+    class OpStore;
+}
+
 namespace terila::server {
 
     class PluginRuntime {
@@ -25,6 +29,11 @@ namespace terila::server {
         // Packs and grants sit next to the executable, like the world and the config files, so
         // a build started from any working directory reads the same ones.
         void load(const std::filesystem::path& install_root);
+
+        // The operator store the host reads when a plugin command asks for a permission
+        // level, forwarded to the host the same way the other setters are. The store must
+        // outlive the plugins.
+        void set_op_store(permissions::OpStore* store);
 
         // The hub has to outlive the plugins: unload() runs before it is destroyed, and the
         // callbacks installed here are only valid while it is alive.

@@ -815,6 +815,7 @@ add_executable(plugin_tests
     "src/plugin/plugin_runtime.cpp"
     "src/plugin/plugin_report.cpp"
     "src/plugin/plugin_state.cpp"
+    "src/permissions/op_store.cpp"
     "tests/plugin/sdk_test.cpp"
     "src/log/logger.cpp"
     "tests/plugin/plugin_host_test.cpp"

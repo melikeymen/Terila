@@ -5,6 +5,7 @@
 #include "plugin/plugin_state.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -141,6 +142,10 @@ namespace terila::plugin {
         item_access() = std::move(access);
     }
 
+    void PluginHost::set_op_store(permissions::OpStore* store) {
+        op_store_ = store;
+    }
+
     void PluginHost::set_player_source(PlayerSource source) {
         player_source() = std::move(source);
     }
@@ -152,11 +157,11 @@ namespace terila::plugin {
         for (const auto& entry : registered_commands()) {
             const bool live = std::any_of(plugins_.begin(), plugins_.end(),
                 [&entry](const Plugin& plugin) {
-                    return plugin.enabled && plugin.manifest.id == entry.first;
+                    return plugin.enabled && plugin.manifest.id == entry.plugin;
                 });
             if (!live) continue;
-            if (std::find(names.begin(), names.end(), entry.second) == names.end()) {
-                names.push_back(entry.second);
+            if (std::find(names.begin(), names.end(), entry.name) == names.end()) {
+                names.push_back(entry.name);
             }
         }
         return names;
@@ -186,7 +191,7 @@ namespace terila::plugin {
 #endif
         auto& registry = registered_commands();
         registry.erase(std::remove_if(registry.begin(), registry.end(),
-                           [id](const auto& entry) { return entry.first == id; }),
+                           [id](const auto& entry) { return entry.plugin == id; }),
             registry.end());
         auto& windows = open_guis();
         for (auto it = windows.begin(); it != windows.end();) {
@@ -622,7 +627,20 @@ namespace terila::plugin {
 #endif
     }
 
-    bool PluginHost::run_command(std::int32_t sender, std::string_view line) {
+    // The check fails closed on both halves: a build with no store wired cannot resolve a
+    // level, and a sender the hub does not know — a zero uuid — is nobody's, so neither is
+    // granted anything, not even the level every player may run.
+    bool PluginHost::sender_permits(std::int32_t required_level,
+        const std::array<std::uint8_t, 16>& sender_uuid) const {
+        if (op_store_ == nullptr) return false;
+        if (sender_uuid == std::array<std::uint8_t, 16>{}) return false;
+        return static_cast<std::uint8_t>(op_store_->level_for(sender_uuid)) >=
+            static_cast<std::uint8_t>(required_level);
+    }
+
+    bool PluginHost::run_command(std::int32_t sender,
+        const std::array<std::uint8_t, 16>& sender_uuid, std::string_view sender_name,
+        std::string_view line) {
 #if defined(TERILA_HAVE_WASMTIME)
         // The word after the slash names the command; everything past the first space is its
         // arguments, and a bare word carries none.
@@ -637,18 +655,31 @@ namespace terila::plugin {
         // name, so a listener that merely holds chat.receive cannot answer for it.
         const auto& registry = registered_commands();
         const auto owner = std::find_if(registry.begin(), registry.end(),
-            [name](const std::pair<std::string, std::string>& entry) {
-                return entry.second == name;
+            [name](const RegisteredCommand& entry) {
+                return entry.name == name;
             });
         if (owner == registry.end()) return false;
 
         const auto plugin = std::find_if(plugins_.begin(), plugins_.end(),
             [&owner](const Plugin& candidate) {
-                return candidate.enabled && candidate.manifest.id == owner->first;
+                return candidate.enabled && candidate.manifest.id == owner->plugin;
             });
         if (plugin == plugins_.end()) return false;
-        const auto found = slots().find(owner->first);
+        const auto found = slots().find(owner->plugin);
         if (found == slots().end()) return false;
+
+        // The level the word was registered with is the sender's to reach, and the check
+        // happens before a byte of guest memory is written: a player below the level never
+        // has the line, and it falls through dispatch_chat to the server's own registry,
+        // which answers "unknown command" — the plugin never runs.
+        if (!sender_permits(owner->level, sender_uuid)) {
+            const std::string_view who = sender_name.empty()
+                ? std::string_view("a sender the host does not know")
+                : sender_name;
+            LOG_DEBUG(Plugin, "refused the plugin command /{} from {} (entity {}): it was "
+                "registered at level {}", name, who, sender, owner->level);
+            return false;
+        }
 
         Slot& slot = found->second;
         wasmtime_context_t* context = wasm().store_context(slot.store);
@@ -679,25 +710,29 @@ namespace terila::plugin {
         if (!call_function(context, slot.instance, kCommandHandler, values, 5, result, error)) {
             // A module without the export leaves the line alone, exactly like a plugin that
             // never registered the word; a trap counts as it does for any other call.
-            if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(owner->first, slot.traps);
+            if (error == "trapped" && ++slot.traps >= kMaxTraps) disable(owner->plugin, slot.traps);
             return false;
         }
         return result != 0;
 #else
         (void)sender;
+        (void)sender_uuid;
+        (void)sender_name;
         (void)line;
         return false;
 #endif
     }
 
-    bool PluginHost::dispatch_chat(std::int32_t sender, std::string_view text) {
+    bool PluginHost::dispatch_chat(std::int32_t sender,
+        const std::array<std::uint8_t, 16>& sender_uuid, std::string_view sender_name,
+        std::string_view text) {
 #if defined(TERILA_HAVE_WASMTIME)
         if (text.empty() || text.size() > kMaxEventText) return false;
 
         // A line that names a command belongs to the plugin that registered that word, and it
         // is called before any chat listener sees it: the claim was made at registration, so
         // the plugin is handed its arguments rather than a whole sentence to cut apart.
-        if (text.front() == '/' && run_command(sender, text)) return true;
+        if (text.front() == '/' && run_command(sender, sender_uuid, sender_name, text)) return true;
 
         // The ids first: a plugin that traps is released mid-loop, and the list the host is
         // iterating is its own.
@@ -746,6 +781,8 @@ namespace terila::plugin {
         return false;
 #else
         (void)sender;
+        (void)sender_uuid;
+        (void)sender_name;
         (void)text;
         return false;
 #endif
@@ -1084,4 +1121,3 @@ namespace terila::plugin {
     }
 
 } // namespace terila::plugin
-
