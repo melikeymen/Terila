@@ -268,7 +268,7 @@ namespace terila::network {
         }
     }
 
-    void Connection::start_login_timeout() {
+    void Connection::start_idle_timeout() {
         auto self = shared_from_this();
         login_timer_.expires_after(std::chrono::seconds(30));
         login_timer_.async_wait([self](const asio::error_code& error) {
@@ -278,7 +278,8 @@ namespace terila::network {
             if (self->state_ == State::Play) {
                 return;
             }
-            LOG_WARN(Network, "login from {} did not finish in time, closing it", self->remote_);
+            LOG_WARN(Network, "pre-play connection from {} did not finish in time, closing it",
+                self->remote_);
             self->disconnect_with("Took too long to log in");
         });
     }

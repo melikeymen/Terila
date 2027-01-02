@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <asio.hpp>
 
@@ -390,7 +390,9 @@ namespace terila::network {
         void disconnect_with(std::string_view reason);
         // Vanilla gives a client 600 ticks to get through the login; a peer that never speaks
         // would otherwise keep its socket, its registry data and its entity id forever.
-        void start_login_timeout();
+        // Idle timeout for pre-play connections (handshake/status/login). A connection that
+        // never reaches Play within 30 seconds is closed so pre-play slots cannot be held.
+        void start_idle_timeout();
         void close();
         void do_write();
         void start_keep_alive();

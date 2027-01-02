@@ -1620,6 +1620,16 @@ int main() {
                 if (!ep_ec) {
                     LOG_DEBUG(Network, "new connection from {}:{}", remote_ep.address().to_string(), remote_ep.port());
                 }
+                // Reject at accept when the server is full: a connection that never logs in
+                // still allocates a registry, a 4MB read accumulator and timers.
+                if (player_hub->count() >= static_cast<std::size_t>(srv.max_players)) {
+                    LOG_WARN(Network, "server full ({} players), rejecting connection from {}:{}",
+                        player_hub->count(), remote_ep.address().to_string(), remote_ep.port());
+                    asio::error_code ignored;
+                    socket.close(ignored);
+                    self(self);
+                    return;
+                }
                 auto conn = std::make_shared<terila::network::Connection>(std::move(socket), data, mobs,
                     world, falling, fluids, redstone, item_block_state, player_hub, chunk_stores, &drops, &bottles, &boats, boat_items, block_state_item,
                     item_entity_type, &recipes, menu_blocks, furnace_states, furnace_item_id,
