@@ -139,7 +139,25 @@ namespace terila::config {
             "\n"
             "# Shared halo block sample cache and column cell cache slots.\n"
             "block-sample-slots=" << config.worldgen_cache.block_sample_slots << "\n"
-            "cell-slots=" << config.worldgen_cache.cell_slots << "\n";
+            "cell-slots=" << config.worldgen_cache.cell_slots << "\n"
+            "\n"
+            "# Per-thread terrain grid cache, carving mask cache and finished terrain\n"
+            "# cache slots.\n"
+            "grid-slots=" << config.worldgen_cache.grid_slots << "\n"
+            "mask-slots=" << config.worldgen_cache.mask_slots << "\n"
+            "terrain-slots=" << config.worldgen_cache.terrain_slots << "\n"
+            "\n"
+            "# Per-thread climate column memo and depth column memo slots.\n"
+            "climate-slots=" << config.worldgen_cache.climate_slots << "\n"
+            "depth-column-slots=" << config.worldgen_cache.depth_column_slots << "\n"
+            "\n"
+            "# Per-thread structure plan cache slots.\n"
+            "structure-plan-slots=" << config.worldgen_cache.structure_plan_slots << "\n"
+            "\n"
+            "# Density evaluation context tables: column-wide cache slots and dense\n"
+            "# lattice count.\n"
+            "density-column-slots=" << config.worldgen_cache.density_column_slots << "\n"
+            "dense-lattices=" << config.worldgen_cache.dense_lattices << "\n";
         return out.str();
     }
 
@@ -357,6 +375,34 @@ namespace terila::config {
                 }
                 else if (key == "worldgen.cache.cell-slots" || key == "cell-slots") {
                     read_slot(wc.cell_slots, "cell cache size");
+                }
+                else if (key == "worldgen.cache.grid-slots" || key == "grid-slots") {
+                    read_slot(wc.grid_slots, "terrain grid cache size");
+                }
+                else if (key == "worldgen.cache.mask-slots" || key == "mask-slots") {
+                    read_slot(wc.mask_slots, "carving mask cache size");
+                }
+                else if (key == "worldgen.cache.terrain-slots" || key == "terrain-slots") {
+                    read_slot(wc.terrain_slots, "terrain block cache size");
+                }
+                else if (key == "worldgen.cache.climate-slots" || key == "climate-slots") {
+                    read_slot(wc.climate_slots, "climate cache size");
+                }
+                else if (key == "worldgen.cache.depth-column-slots" ||
+                    key == "depth-column-slots") {
+                    read_slot(wc.depth_column_slots, "depth column cache size");
+                }
+                else if (key == "worldgen.cache.structure-plan-slots" ||
+                    key == "structure-plan-slots") {
+                    read_slot(wc.structure_plan_slots, "structure plan cache size");
+                }
+                else if (key == "worldgen.cache.density-column-slots" ||
+                    key == "density-column-slots") {
+                    read_slot(wc.density_column_slots, "density column cache size");
+                }
+                else if (key == "worldgen.cache.dense-lattices" ||
+                    key == "dense-lattices") {
+                    read_slot(wc.dense_lattices, "dense lattice count");
                 }
             }
         }

@@ -264,6 +264,62 @@ namespace {
         EXPECT_EQ(wc.retain_margin, 8u);
     }
 
+    TEST_F(RuntimeConfigTest, ReadsExtendedWorldgenCacheSizes) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[worldgen.cache]\n"
+                   "grid-slots=64\n"
+                   "mask-slots=4\n"
+                   "terrain-slots=256\n"
+                   "climate-slots=8192\n"
+                   "depth-column-slots=1024\n"
+                   "structure-plan-slots=512\n"
+                   "density-column-slots=2048\n"
+                   "dense-lattices=8\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        const auto& wc = loaded.worldgen_cache;
+        EXPECT_EQ(wc.grid_slots, 64u);
+        EXPECT_EQ(wc.mask_slots, 4u);
+        EXPECT_EQ(wc.terrain_slots, 256u);
+        EXPECT_EQ(wc.climate_slots, 8192u);
+        EXPECT_EQ(wc.depth_column_slots, 1024u);
+        EXPECT_EQ(wc.structure_plan_slots, 512u);
+        EXPECT_EQ(wc.density_column_slots, 2048u);
+        EXPECT_EQ(wc.dense_lattices, 8u);
+
+        terila::world::worldgen::CacheConfig caches;
+        terila::config::apply_worldgen_cache(loaded, caches);
+        EXPECT_EQ(caches.grid_slots, 64u);
+        EXPECT_EQ(caches.climate_slots, 8192u);
+        EXPECT_EQ(caches.dense_lattices, 8u);
+    }
+
+    TEST_F(RuntimeConfigTest, ExtendedWorldgenCacheSizesRoundToPowersOfTwo) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[worldgen.cache]\n"
+                   "grid-slots=50\n"
+                   "climate-slots=3000\n"
+                   "structure-plan-slots=100\n"
+                   "dense-lattices=3\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        const auto& wc = loaded.worldgen_cache;
+        EXPECT_EQ(wc.grid_slots, 64u);
+        EXPECT_EQ(wc.climate_slots, 4096u);
+        EXPECT_EQ(wc.structure_plan_slots, 128u);
+        EXPECT_EQ(wc.dense_lattices, 4u);
+    }
+
     TEST_F(RuntimeConfigTest, CacheCompressionAllowsMoreColumnsInTheSameBudget) {
         terila::config::RuntimeConfig plain;
         plain.cache_compression = terila::config::CacheCompression::None;

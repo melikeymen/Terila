@@ -27,6 +27,18 @@ namespace terila::world::worldgen {
         // Shared halo block cache and column cell cache slot counts.
         std::size_t block_sample_slots = 262144;
         std::size_t cell_slots = 16384;
+        // Per-thread terrain grid cache, carving mask cache and finished terrain cache.
+        std::size_t grid_slots = 32;
+        std::size_t mask_slots = 2;
+        std::size_t terrain_slots = 128;
+        // Per-thread climate column memo and depth column memo, in slots.
+        std::size_t climate_slots = 4096;
+        std::size_t depth_column_slots = 2048;
+        // Per-thread structure plan cache slots.
+        std::size_t structure_plan_slots = 256;
+        // Density evaluation context tables: column-wide cache slots and dense lattice count.
+        std::size_t density_column_slots = 1024;
+        std::size_t dense_lattices = 6;
     };
 
     inline CacheConfig& cache_config() noexcept {

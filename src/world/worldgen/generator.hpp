@@ -94,6 +94,11 @@ namespace terila::world::worldgen {
             retain_margin_ = static_cast<std::int32_t>(caches.retain_margin);
             block_cache_ = std::make_shared<BlockSampleCache>(caches.block_sample_slots);
             cell_cache_ = std::make_shared<CellCache<Column>>(caches.cell_slots);
+            grid_slots_ = caches.grid_slots;
+            mask_slots_ = caches.mask_slots;
+            terrain_slots_ = caches.terrain_slots;
+            climate_slots_ = caches.climate_slots;
+            depth_column_slots_ = caches.depth_column_slots;
             world_id_ = next_world_id();
             cache_salt_ = static_cast<std::uint64_t>(seed) * 0x9E3779B97F4A7C15ull + 1;
 
@@ -771,7 +776,7 @@ namespace terila::world::worldgen {
                     },
                     min_y_, world_top_);
                 cache.clear();
-                GridCache& grids = thread_grids();
+                GridCache& grids = grid_cache();
                 for (auto& slot : grids.slots) {
                     slot.valid = false;
                 }
@@ -851,9 +856,9 @@ namespace terila::world::worldgen {
                 // mask, and then opened into whatever the aquifer says stands in the hole. Rock
                 // that the barrier noise pushed back stays rock.
                 if (!settings_.carvers().empty()) {
-                    MaskSlots& masks = thread_masks();
+                    MaskSlots& masks = mask_cache();
                     MaskSlots::Slot& slot = masks.slots[masks.next];
-                    masks.next = (masks.next + 1) % MaskSlots::kSlots;
+                    masks.next = (masks.next + 1) % static_cast<int>(masks.slots.size());
                     slot.world = world_id_;
                     slot.cx = cx;
                     slot.cz = cz;
@@ -1325,8 +1330,6 @@ namespace terila::world::worldgen {
         // generated (or was just generated) has one: a lone block read samples its own cell
         // instead of paying for a whole chunk, which is what the game does as well.
         struct GridCache {
-            static constexpr int kSlots = 32;
-
             struct Slot {
                 std::uint64_t world = 0;
                 int cx = 0;
@@ -1336,12 +1339,21 @@ namespace terila::world::worldgen {
                 Aquifer aquifer;
             };
 
-            Slot slots[kSlots]{};
+            std::vector<Slot> slots;
             int next = 0;
         };
 
         static GridCache& thread_grids() {
             static thread_local GridCache cache;
+            return cache;
+        }
+
+        GridCache& grid_cache() const {
+            GridCache& cache = thread_grids();
+            if (cache.slots.size() != grid_slots_) {
+                cache.slots.assign(grid_slots_, GridCache::Slot{});
+                cache.next = 0;
+            }
             return cache;
         }
 
@@ -1402,14 +1414,14 @@ namespace terila::world::worldgen {
         // A grid reference dies with the next build, so callers finish with one before asking
         // for another chunk.
         GridCache::Slot& chunk_field(int cx, int cz) const {
-            GridCache& cache = thread_grids();
+            GridCache& cache = grid_cache();
             for (auto& slot : cache.slots) {
                 if (slot.valid && slot.world == world_id_ && slot.cx == cx && slot.cz == cz) {
                     return slot;
                 }
             }
-            GridCache::Slot& slot = cache.slots[cache.next];
-            cache.next = (cache.next + 1) % GridCache::kSlots;
+            GridCache::Slot& slot = cache.slots[static_cast<std::size_t>(cache.next)];
+            cache.next = (cache.next + 1) % static_cast<int>(cache.slots.size());
             slot.world = world_id_;
             slot.cx = cx;
             slot.cz = cz;
@@ -1446,8 +1458,6 @@ namespace terila::world::worldgen {
         // The carved blocks of a chunk, kept per thread next to the field: a block read of a
         // generated chunk has to see the same air and water the file holds.
         struct MaskSlots {
-            static constexpr int kSlots = 2;
-
             struct Slot {
                 std::uint64_t world = 0;
                 int cx = 0;
@@ -1456,7 +1466,7 @@ namespace terila::world::worldgen {
                 CarvingMask mask;
             };
 
-            Slot slots[kSlots]{};
+            std::vector<Slot> slots;
             int next = 0;
         };
 
@@ -1465,8 +1475,17 @@ namespace terila::world::worldgen {
             return masks;
         }
 
+        MaskSlots& mask_cache() const {
+            MaskSlots& masks = thread_masks();
+            if (masks.slots.size() != mask_slots_) {
+                masks.slots.assign(mask_slots_, MaskSlots::Slot{});
+                masks.next = 0;
+            }
+            return masks;
+        }
+
         const CarvingMask* cached_mask(std::int32_t x, std::int32_t z) const {
-            const MaskSlots& masks = thread_masks();
+            const MaskSlots& masks = mask_cache();
             for (const auto& slot : masks.slots) {
                 if (slot.valid && slot.world == world_id_ && slot.cx == (x >> 4) &&
                     slot.cz == (z >> 4)) {
@@ -1534,7 +1553,7 @@ namespace terila::world::worldgen {
         }
 
         GridCache::Slot* cached_field(std::int32_t x, std::int32_t z) const {
-            GridCache& cache = thread_grids();
+            GridCache& cache = grid_cache();
             for (auto& slot : cache.slots) {
                 if (slot.valid && slot.world == world_id_ && slot.cx == (x >> 4) &&
                     slot.cz == (z >> 4)) {
@@ -1545,7 +1564,7 @@ namespace terila::world::worldgen {
         }
 
         const DensityGrid* cached_grid(std::int32_t x, std::int32_t z) const {
-            GridCache& cache = thread_grids();
+            GridCache& cache = grid_cache();
             for (const auto& slot : cache.slots) {
                 if (slot.valid && slot.world == world_id_ && slot.cx == (x >> 4) &&
                     slot.cz == (z >> 4)) {
@@ -1559,8 +1578,6 @@ namespace terila::world::worldgen {
         // rooted in a neighbour chunk can scan the cave it grows in. The cache also serves
         // the neighbour when its own turn to generate comes, paying the fill and carve once.
         struct TerrainCache {
-            static constexpr int kSlots = 128;
-
             struct Slot {
                 std::uint64_t world = 0;
                 int cx = 0;
@@ -1570,7 +1587,7 @@ namespace terila::world::worldgen {
                 std::vector<std::int32_t> blocks;
             };
 
-            Slot slots[kSlots]{};
+            std::vector<Slot> slots;
             std::uint64_t tick = 0;
 
             Slot& claim(int cx, int cz) {
@@ -1600,6 +1617,15 @@ namespace terila::world::worldgen {
             return cache;
         }
 
+        TerrainCache& terrain_cache() const {
+            TerrainCache& cache = thread_terrains();
+            if (cache.slots.size() != terrain_slots_) {
+                cache.slots.assign(terrain_slots_, TerrainCache::Slot{});
+                cache.tick = 0;
+            }
+            return cache;
+        }
+
         // While a neighbour chunk's terrain is built ahead of its own turn, its local density
         // grid answers the column heights so the blocks match what the chunk's own generate
         // would paint.
@@ -1609,7 +1635,7 @@ namespace terila::world::worldgen {
         }
 
         const std::vector<std::int32_t>* cached_terrain_blocks(int cx, int cz) const {
-            const TerrainCache& cache = thread_terrains();
+            const TerrainCache& cache = terrain_cache();
             for (const auto& candidate : cache.slots) {
                 if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
                     candidate.cz == cz) {
@@ -1621,7 +1647,7 @@ namespace terila::world::worldgen {
 
         void store_terrain_blocks(int cx, int cz,
             const std::vector<std::int32_t>& blocks) const {
-            TerrainCache& cache = thread_terrains();
+            TerrainCache& cache = terrain_cache();
             TerrainCache::Slot* slot = nullptr;
             for (auto& candidate : cache.slots) {
                 if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
@@ -1639,7 +1665,7 @@ namespace terila::world::worldgen {
         }
 
         const std::vector<std::int32_t>* terrain_blocks(int cx, int cz) const {
-            TerrainCache& cache = thread_terrains();
+            TerrainCache& cache = terrain_cache();
             for (auto& candidate : cache.slots) {
                 if (candidate.valid && candidate.world == world_id_ && candidate.cx == cx &&
                     candidate.cz == cz) {
@@ -2237,18 +2263,24 @@ namespace terila::world::worldgen {
         // direct mapped and carries the world it was filled from, so two generators on one
         // thread never answer each other's columns.
         struct ClimateCache {
-            static constexpr int kSlots = 4096;
-
             struct Slot {
                 std::uint64_t key = ~0ull;
                 ClimateSample sample;
             };
 
-            Slot slots[kSlots]{};
+            std::vector<Slot> slots;
         };
 
         static ClimateCache& thread_climates() {
             static thread_local ClimateCache cache;
+            return cache;
+        }
+
+        ClimateCache& climate_cache() const {
+            ClimateCache& cache = thread_climates();
+            if (cache.slots.size() != climate_slots_) {
+                cache.slots.assign(climate_slots_, ClimateCache::Slot{});
+            }
             return cache;
         }
 
@@ -2257,10 +2289,10 @@ namespace terila::world::worldgen {
                     0x9E3779B97F4A7C15ull ^
                 (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) ^
                 static_cast<std::uint32_t>(z);
-            ClimateCache& cache = thread_climates();
+            ClimateCache& cache = climate_cache();
             ClimateCache::Slot& slot = cache.slots[
                 static_cast<std::size_t>(terrain::detail::hash64(key)) &
-                (ClimateCache::kSlots - 1)];
+                (cache.slots.size() - 1)];
             if (slot.key == key) {
                 return slot.sample;
             }
@@ -2332,8 +2364,6 @@ namespace terila::world::worldgen {
         // coordinate pays its own, so nothing is kept here: the ore pass keeps the whole answer
         // of the 4x4x4 cell instead, and the climate of the column is the part that repeats.
         struct DepthColumns {
-            static constexpr int kSlots = 2048;
-
             struct Slot {
                 std::uint64_t world = 0;
                 std::int32_t x = 0;
@@ -2342,7 +2372,7 @@ namespace terila::world::worldgen {
                 double value = 0.0;
             };
 
-            Slot slots[kSlots]{};
+            std::vector<Slot> slots;
         };
 
         static DepthColumns& thread_depth_columns() {
@@ -2350,15 +2380,23 @@ namespace terila::world::worldgen {
             return cache;
         }
 
+        DepthColumns& depth_column_cache() const {
+            DepthColumns& cache = thread_depth_columns();
+            if (cache.slots.size() != depth_column_slots_) {
+                cache.slots.assign(depth_column_slots_, DepthColumns::Slot{});
+            }
+            return cache;
+        }
+
         double depth_at(std::int32_t x, int y, std::int32_t z) const {
             if (depth_split_) {
-                DepthColumns& cache = thread_depth_columns();
+                DepthColumns& cache = depth_column_cache();
                 const std::uint64_t key = terrain::detail::hash64(
                     (static_cast<std::uint64_t>(world_id_) * 0x9E3779B97F4A7C15ull) ^
                     (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) ^
                     static_cast<std::uint32_t>(z));
                 DepthColumns::Slot& slot = cache.slots[
-                    static_cast<std::size_t>(key) & (DepthColumns::kSlots - 1)];
+                    static_cast<std::size_t>(key) & (cache.slots.size() - 1)];
                 if (!slot.valid || slot.world != world_id_ || slot.x != x || slot.z != z) {
                     EvalContext& context = thread_context();
                     context.reset(cache_slots_);
@@ -2735,6 +2773,11 @@ namespace terila::world::worldgen {
         std::size_t column_sets_ = 2048;
         int ore_biome_quarter_ = 8;
         std::int32_t retain_margin_ = 64;
+        std::size_t grid_slots_ = 32;
+        std::size_t mask_slots_ = 2;
+        std::size_t terrain_slots_ = 128;
+        std::size_t climate_slots_ = 4096;
+        std::size_t depth_column_slots_ = 2048;
         std::shared_ptr<gpu::DensityPlan> gpu_plan_;
         DfPtr depth_column_;
         DfPtr depth_height_;

@@ -241,7 +241,8 @@ int main() {
         terila::world::worldgen::cache_config());
     LOG_DEBUG(Config, "worldgen caches: surface={} raw-biome={} block-biome={} "
         "carver-biome={} column-sets={} ore-quarter={} ore-height={} retain={} "
-        "block-sample={} cell={}",
+        "block-sample={} cell={} grid={} mask={} terrain={} climate={} depth-column={} "
+        "structure-plan={} density-column={} dense-lattices={}",
         resources.worldgen_cache.surface_height_slots,
         resources.worldgen_cache.raw_biome_slots,
         resources.worldgen_cache.block_biome_slots,
@@ -251,7 +252,15 @@ int main() {
         resources.worldgen_cache.ore_height_slots,
         resources.worldgen_cache.retain_margin,
         resources.worldgen_cache.block_sample_slots,
-        resources.worldgen_cache.cell_slots);
+        resources.worldgen_cache.cell_slots,
+        resources.worldgen_cache.grid_slots,
+        resources.worldgen_cache.mask_slots,
+        resources.worldgen_cache.terrain_slots,
+        resources.worldgen_cache.climate_slots,
+        resources.worldgen_cache.depth_column_slots,
+        resources.worldgen_cache.structure_plan_slots,
+        resources.worldgen_cache.density_column_slots,
+        resources.worldgen_cache.dense_lattices);
 
     terila::config::apply_memory_limits(resources);
     terila::world::ChunkJobs::set_thread_limit(resources.worker_threads());

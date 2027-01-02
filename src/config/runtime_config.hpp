@@ -73,6 +73,14 @@ namespace terila::config {
         std::size_t retain_margin = 64;
         std::size_t block_sample_slots = 262144;
         std::size_t cell_slots = 16384;
+        std::size_t grid_slots = 32;
+        std::size_t mask_slots = 2;
+        std::size_t terrain_slots = 128;
+        std::size_t climate_slots = 4096;
+        std::size_t depth_column_slots = 2048;
+        std::size_t structure_plan_slots = 256;
+        std::size_t density_column_slots = 1024;
+        std::size_t dense_lattices = 6;
     };
 
     struct RuntimeConfig {
@@ -153,6 +161,14 @@ namespace terila::config {
         inline constexpr std::size_t kMaxBlockSlots = std::size_t{ 1 } << 22;
         inline constexpr std::size_t kMinColumnSets = 64;
         inline constexpr std::size_t kMaxColumnSets = 16384;
+        inline constexpr std::size_t kMaxGridSlots = 512;
+        inline constexpr std::size_t kMaxMaskSlots = 16;
+        inline constexpr std::size_t kMaxTerrainSlots = 1024;
+        inline constexpr std::size_t kMaxClimateSlots = std::size_t{ 1 } << 20;
+        inline constexpr std::size_t kMaxDepthColumnSlots = std::size_t{ 1 } << 18;
+        inline constexpr std::size_t kMaxStructurePlanSlots = 65536;
+        inline constexpr std::size_t kMaxDensityColumnSlots = std::size_t{ 1 } << 16;
+        inline constexpr std::size_t kMaxDenseLattices = 32;
 
         // Rounds a size up to a power of two inside the range, because the memo tables index
         // with a mask. `maximum` must itself be a power of two.
@@ -219,6 +235,17 @@ namespace terila::config {
                 kMinCellSlots, kMaxCellSlots);
             wc.ore_biome_quarter = std::clamp<std::size_t>(wc.ore_biome_quarter, 1, 16);
             wc.retain_margin = std::clamp<std::size_t>(wc.retain_margin, 8, 512);
+            wc.grid_slots = pow2_in_range(wc.grid_slots, 4, kMaxGridSlots);
+            wc.mask_slots = pow2_in_range(wc.mask_slots, 1, kMaxMaskSlots);
+            wc.terrain_slots = pow2_in_range(wc.terrain_slots, 4, kMaxTerrainSlots);
+            wc.climate_slots = pow2_in_range(wc.climate_slots, 256, kMaxClimateSlots);
+            wc.depth_column_slots = pow2_in_range(wc.depth_column_slots, 64,
+                kMaxDepthColumnSlots);
+            wc.structure_plan_slots = pow2_in_range(wc.structure_plan_slots, 32,
+                kMaxStructurePlanSlots);
+            wc.density_column_slots = pow2_in_range(wc.density_column_slots, 64,
+                kMaxDensityColumnSlots);
+            wc.dense_lattices = pow2_in_range(wc.dense_lattices, 1, kMaxDenseLattices);
         }
 
     } // namespace detail
@@ -253,6 +280,14 @@ namespace terila::config {
         cache.retain_margin = wc.retain_margin;
         cache.block_sample_slots = wc.block_sample_slots;
         cache.cell_slots = wc.cell_slots;
+        cache.grid_slots = wc.grid_slots;
+        cache.mask_slots = wc.mask_slots;
+        cache.terrain_slots = wc.terrain_slots;
+        cache.climate_slots = wc.climate_slots;
+        cache.depth_column_slots = wc.depth_column_slots;
+        cache.structure_plan_slots = wc.structure_plan_slots;
+        cache.density_column_slots = wc.density_column_slots;
+        cache.dense_lattices = wc.dense_lattices;
     }
 
     inline std::size_t chunk_cache_max_bytes(const RuntimeConfig& config) {
