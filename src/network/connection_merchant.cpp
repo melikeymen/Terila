@@ -199,6 +199,15 @@ namespace terila::network {
             close_menu();
             return;
         }
+        // Reach check on trade: 4.5 blocks squared, vanilla survival attack reach.
+        const double dx = mob->x - player_x_;
+        const double dz = mob->z - player_z_;
+        if (dx * dx + dz * dz > 20.25) {
+            LOG_DEBUG(Network, "{} trade out of reach on entity {}",
+                username_, merchant_entity_id_);
+            close_menu();
+            return;
+        }
         if (*index >= static_cast<std::int32_t>(mob->villager.offers.size())) {
             return;
         }

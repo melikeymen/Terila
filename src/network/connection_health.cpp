@@ -243,17 +243,34 @@ namespace terila::network {
             }
         }
 
+        // Reach check for all entity interactions: 4.5 blocks squared, vanilla survival
+        // attack reach.
+        const auto reach_check = [this](std::int32_t entity_id) -> bool {
+            if (const auto* mob = mobs_.find(entity_id); mob != nullptr) {
+                const double dx = mob->x - player_x_;
+                const double dz = mob->z - player_z_;
+                return dx * dx + dz * dz <= 20.25;
+            }
+            return false;
+        };
+
         // A villager with something to sell opens its trade window on a main-hand click;
         // sneaking or the off hand keeps the click for feeding instead.
         if (!interact->secondary) {
             if (auto* mob = mobs_.find_mutable(interact->entity_id);
                 mob != nullptr && mob->is_villager && !mob->dead) {
+                if (!reach_check(interact->entity_id)) {
+                    LOG_DEBUG(Network, "{} interact out of reach on entity {}",
+                        username_, interact->entity_id);
+                    return;
+                }
                 open_merchant(*mob);
                 return;
             }
         }
 
-        if (mobs_.feed(interact->entity_id, held_item_name_)) {
+        if (reach_check(interact->entity_id) &&
+            mobs_.feed(interact->entity_id, held_item_name_)) {
             LOG_DEBUG(Network, "{} fed entity {} with {}", username_, interact->entity_id,
                 held_item_name_);
         }

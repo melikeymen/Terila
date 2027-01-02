@@ -542,6 +542,13 @@ namespace terila::network {
     }
 
     bool Connection::summon_entity(std::string_view type, double x, double y, double z) {
+        // Cap summons per player to prevent entity spam via /summon.
+        static constexpr std::int32_t kMaxSummonsPerPlayer = 100;
+        if (summon_count_ >= kMaxSummonsPerPlayer) {
+            LOG_DEBUG(Network, "{} summon cap reached", username_);
+            return false;
+        }
+        ++summon_count_;
         return mobs_.spawn_at(std::string(type), x, y, z);
     }
 

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <asio.hpp>
 
@@ -836,6 +836,10 @@ namespace terila::network {
         terila::entity::BoatManager* boats_ = nullptr;
         const std::unordered_map<std::int32_t, std::int32_t>& boat_items_;
         std::unordered_map<std::int32_t, KnownBoat> known_boats_;
+        // Boats placed by this player; capped to prevent entity spam.
+        std::int32_t boat_placement_count_ = 0;
+        // Entities summoned by this player via /summon; capped to prevent entity spam.
+        std::int32_t summon_count_ = 0;
         std::int32_t riding_boat_ = 0;
         // The client's shift key. A boat is boarded with it up and left with it down.
         bool sneaking_ = false;
