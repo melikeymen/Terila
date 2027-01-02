@@ -17,6 +17,7 @@
 #include "data/input_store.hpp"
 #include "protocol/packet_ids_loader.hpp"
 #include "protocol/uuid.hpp"
+#include "entity/entity_ids.hpp"
 #include "entity/entity_table.hpp"
 #include "entity/mob.hpp"
 #include "entity/population.hpp"
@@ -1604,12 +1605,13 @@ int main() {
     }
     LOG_DEBUG(Data, "boat items: {}", boat_items.size());
 
-    // Mobs use 1..N, so player entities start well above them.
-    std::int32_t next_player_entity_id = 1000;
+    // All bodies draw their id from one counter so a player id can never collide with a mob,
+    // drop, boat or bottle id; the client knows a body by id alone.
+    // next_entity_id() is atomic, so the accept path and worker builds never clash.
 
     auto do_accept = [&](auto&& self) -> void {
         acceptor.async_accept(
-            [&acceptor, &data, &mobs, &world, &falling, &fluids, &redstone, &item_block_state, &block_state_item, &drops, &bottles, &boats, &boat_items, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &next_player_entity_id, &world_terrain, players_root, &ops, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
+            [&acceptor, &data, &mobs, &world, &falling, &fluids, &redstone, &item_block_state, &block_state_item, &drops, &bottles, &boats, &boat_items, &item_entity_type, &recipes, &menu_blocks, &furnace_states, furnace_item_id, fluid_items, world_type, world_seed, world_spawn, &srv, &players, &player_hub, &chunk_stores, &world_terrain, players_root, &ops, clock, &world_difficulty, &default_gamemode, weather, self](const asio::error_code& error, asio::ip::tcp::socket socket) {
                 if (error) {
                     LOG_ERROR(Network, "accept failed: {} ({})", error.message(), error.value());
                     self(self);
@@ -1626,7 +1628,7 @@ int main() {
                     fluid_items, world_seed, world_type, world_spawn, weather,
                     srv.view_distance,
                     srv.simulation_distance, static_cast<int>(srv.max_players),
-                    next_player_entity_id++, *default_gamemode, world_difficulty,
+                    terila::entity::next_entity_id(), *default_gamemode, world_difficulty,
                     default_gamemode, srv.hardcore, clock, world_terrain.sea_level(),
                     players_root, &ops, srv.online_mode, srv.network_encryption);
                 conn->start();
