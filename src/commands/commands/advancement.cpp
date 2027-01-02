@@ -153,7 +153,7 @@ namespace terila::commands {
     } // namespace
 
     void install_advancement(Registry& registry) {
-        Node& advancement = registry.root().literal("advancement", Capability::Helper);
+        Node& advancement = registry.root().literal("advancement", Capability::Operator);
 
         // The five openings vanilla has, in the order it declares them: everything, then the
         // one advancement, then the two chains it belongs to and both of them at once.
