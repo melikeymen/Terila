@@ -1,4 +1,4 @@
-﻿# Terila
+# Terila
 
 > **Pre-alpha.** Terila is under active development and not ready for
 > production servers. See [SECURITY.md](SECURITY.md) before running it
@@ -185,12 +185,37 @@ Console output looks like:
 [20:51:33.912] [FATAL] [Main] input/ not found. cwd=C:\worlds\terila
 ```
 
+## Permissions
+
+Privileged commands are gated by a per-world `ops.json` file at
+`world/<name>/ops.json`, beside the `players/` directory. Each entry is a
+JSON object with the player's uuid, name and capability level:
+
+```json
+[
+  { "uuid": "d7f4a3c2-1b5e-4f8a-9c3d-2e6b8a1f4c09", "name": "admin", "level": 3 }
+]
+```
+
+The level is the command capability the player gets: 0 Everyone, 1 Helper,
+2 Operator, 3 Owner. `/op <targets> [level]` and `/deop <targets>` are Owner
+only (`/op` defaults to level 2, Operator), and `/ops` lists the store for
+Operators. Hand edits apply without a restart — the store reloads when the file
+changes at the next command dispatch — and a deleted file empties the store.
+
+Until the stdin console lands, bootstrap an existing world by editing the file
+while the server is stopped: stop the server, add an entry, start it again.
+The store fails closed: a missing file leaves nobody op, and a malformed file
+warns and leaves nobody op, so a broken file costs privileges rather than
+granting them. The design note is [docs/permissions.md](docs/permissions.md).
+
 ## Documentation
 
 - [status.md](status.md) — measured vanilla parity per release
 - [docs/worldgen.md](docs/worldgen.md) — terrain pipeline design and parity notes
 - [docs/redstone.md](docs/redstone.md) — redstone model
 - [docs/performance.md](docs/performance.md) — benchmarks and hot paths
+- [docs/permissions.md](docs/permissions.md) — the ops.json permission store
 - [CHANGELOG.md](CHANGELOG.md) — release notes
 
 ## License
