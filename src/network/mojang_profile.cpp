@@ -7,6 +7,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
 
 #include <algorithm>
 #include <cctype>
@@ -189,8 +190,19 @@ namespace terila::network {
             }
             SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION);
 
+            // Verify the server's certificate against the system CA store so a MITM
+            // cannot impersonate sessionserver.mojang.com.
+            SSL_CTX_set_default_verify_paths(context);
+            SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
+
             SSL* ssl = SSL_new(context);
             SSL_set_tlsext_host_name(ssl, host.c_str());
+
+            // Hostname verification: the certificate must be valid for the host we
+            // connected to, not just signed by a trusted CA.
+            if (auto* param = SSL_get0_param(ssl)) {
+                X509_VERIFY_PARAM_set1_host(param, host.c_str(), 0);
+            }
             SSL_set_fd(ssl, static_cast<int>(socket));
             SSL_set_connect_state(ssl);
 
