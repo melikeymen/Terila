@@ -173,7 +173,7 @@ namespace terila::commands {
     } // namespace
 
     void install_experience(Registry& registry) {
-        Node& xp = registry.root().literal("xp", Capability::Helper);
+        Node& xp = registry.root().literal("xp", Capability::Operator);
 
         Node& add = xp.literal("add");
         Node& add_amount = amount_argument(add.argument("targets", Parser::players()));
