@@ -103,7 +103,7 @@ namespace terila::commands {
             .argument("minutes", Parser::integer(0))
             .executes(run_set_idle_timeout);
 
-        Node& kick = registry.root().literal("kick", Capability::Operator);
+        Node& kick = registry.root().literal("kick", Capability::Owner);
         Node& targets = kick.argument("targets", Parser::players());
         targets.executes(run_kick);
         targets.argument("reason", Parser::greedy()).executes(run_kick);
