@@ -61,12 +61,20 @@ namespace terila::network {
             return false;
         }
 
+        // Cap boat placements per player to prevent entity spam.
+        static constexpr std::int32_t kMaxBoatsPerPlayer = 100;
+        if (boat_placement_count_ >= kMaxBoatsPerPlayer) {
+            LOG_DEBUG(Network, "{} boat placement cap reached", username_);
+            return false;
+        }
+
         const bool on_water = boats_->water_at(x, y + 0.05, z);
         const std::int32_t boat_id = boats_->spawn(boat_type->second, held_item_id_, x, y, z,
             yaw_, !on_water);
         LOG_DEBUG(Network, "{} put boat {} (type {}) at ({:.2f}, {:.2f}, {:.2f})", username_,
             boat_id, boat_type->second, x, y, z);
 
+        ++boat_placement_count_;
         consume_held_item();
         return true;
     }
@@ -221,6 +229,15 @@ namespace terila::network {
         const double bz = boat->z;
         if (riding_boat_ == boat_id) {
             leave_boat(true);
+        }
+
+        // Reach check on boat break: 4.5 blocks squared, vanilla survival attack reach.
+        const double dx = bx - player_x_;
+        const double dz = bz - player_z_;
+        if (dx * dx + dz * dz > 20.25) {
+            LOG_DEBUG(Network, "{} boat break out of reach on boat {}",
+                username_, boat_id);
+            return;
         }
 
         const float blow = gamemode_ == 1 ? kCreativeBlow
