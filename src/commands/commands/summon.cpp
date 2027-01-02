@@ -41,7 +41,7 @@ namespace terila::commands {
     } // namespace
 
     void install_summon(Registry& registry) {
-        Node& summon = registry.root().literal("summon");
+        Node& summon = registry.root().literal("summon", Capability::Operator);
         Node& entity = summon.argument("entity", Parser::resource_location());
         entity.executes(run_summon);
         entity.argument("pos", Parser::position()).executes(run_summon);
