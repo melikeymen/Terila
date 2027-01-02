@@ -96,8 +96,22 @@ namespace terila::network {
             close_menu();
         }
 
-        const terila::world::BlockPos target{ clicked.x, clicked.y, clicked.z };
+        // Clamp interaction coordinates to the world border so a scattered-coordinate
+        // client cannot force column generation outside the valid range. Reach is checked
+        // before acting: survival/mining reach is 6 blocks.
+        const terila::world::BlockPos target{
+            static_cast<std::int32_t>(std::floor(clamp_world_coord(clicked.x))),
+            clicked.y,
+            static_cast<std::int32_t>(std::floor(clamp_world_coord(clicked.z))) };
         if (!inside_world(target.y)) {
+            return;
+        }
+        const double dx = target.x + 0.5 - player_x_;
+        const double dy = target.y + 0.5 - player_y_;
+        const double dz = target.z + 0.5 - player_z_;
+        if (dx * dx + dy * dy + dz * dz > 36.0) {
+            LOG_DEBUG(Network, "{} break out of reach at ({}, {}, {})",
+                username_, target.x, target.y, target.z);
             return;
         }
         if (state_at(target) == air_state_) {
@@ -257,8 +271,12 @@ namespace terila::network {
         static constexpr std::int32_t kFaceOffset[6][3] = {
             { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 }, { -1, 0, 0 }, { 1, 0, 0 }
         };
-        // A crafting table or furnace opens its window instead of being placed against.
-        const terila::world::BlockPos clicked_pos{ clicked.x, clicked.y, clicked.z };
+        // Clamp interaction coordinates to the world border; reach is enforced below before
+        // any block is changed (survival/mining reach is 6 blocks).
+        const terila::world::BlockPos clicked_pos{
+            static_cast<std::int32_t>(std::floor(clamp_world_coord(clicked.x))),
+            clicked.y,
+            static_cast<std::int32_t>(std::floor(clamp_world_coord(clicked.z))) };
         if (const int menu = menu_kind_for_state(state_at(clicked_pos)); menu != kMenuNone) {
             open_menu(menu, menu == kMenuCrafting ? "Crafting" : "Furnace");
             return;
@@ -307,10 +325,18 @@ namespace terila::network {
             return;
         }
 
-        const terila::world::BlockPos target{ clicked.x + kFaceOffset[face][0],
+        const terila::world::BlockPos target{ clicked_pos.x + kFaceOffset[face][0],
                                               clicked.y + kFaceOffset[face][1],
-                                              clicked.z + kFaceOffset[face][2] };
+                                              clicked_pos.z + kFaceOffset[face][2] };
         if (!inside_world(target.y)) {
+            return;
+        }
+        const double dx = target.x + 0.5 - player_x_;
+        const double dy = target.y + 0.5 - player_y_;
+        const double dz = target.z + 0.5 - player_z_;
+        if (dx * dx + dy * dy + dz * dz > 36.0) {
+            LOG_DEBUG(Network, "{} place out of reach at ({}, {}, {})",
+                username_, target.x, target.y, target.z);
             return;
         }
         const std::int32_t existing = state_at(target);
@@ -478,11 +504,24 @@ namespace terila::network {
     }
 
     void Connection::handle_pick_block(const terila::protocol::BlockPosValue& clicked) {
-        const terila::world::BlockPos target{ clicked.x, clicked.y, clicked.z };
+        // Clamp interaction coordinates to the world border; reach is enforced below
+        // (survival/mining reach is 6 blocks).
+        const terila::world::BlockPos target{
+            static_cast<std::int32_t>(std::floor(clamp_world_coord(clicked.x))),
+            clicked.y,
+            static_cast<std::int32_t>(std::floor(clamp_world_coord(clicked.z))) };
         LOG_DEBUG(Network, "pick_block at ({}, {}, {})", target.x, target.y, target.z);
 
         if (!inside_world(target.y)) {
             LOG_DEBUG(Network, "pick_block: y={} outside world", target.y);
+            return;
+        }
+        const double dx = target.x + 0.5 - player_x_;
+        const double dy = target.y + 0.5 - player_y_;
+        const double dz = target.z + 0.5 - player_z_;
+        if (dx * dx + dy * dy + dz * dz > 36.0) {
+            LOG_DEBUG(Network, "{} pick_block out of reach at ({}, {}, {})",
+                username_, target.x, target.y, target.z);
             return;
         }
 
