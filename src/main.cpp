@@ -15,6 +15,7 @@
 #include "config/runtime_config.hpp"
 #include "world/worldgen/gpu/density_device.hpp"
 #include "world/light_config.hpp"
+#include "network/network_config.hpp"
 #include "data/input_store.hpp"
 #include "protocol/packet_ids_loader.hpp"
 #include "entity/entity_table.hpp"
@@ -241,8 +242,14 @@ int main() {
     terila::config::apply_worldgen_cache(resources,
         terila::world::worldgen::cache_config());
     terila::config::apply_light_cache(resources, terila::world::light_cache_config());
+    terila::config::apply_network_config(resources, terila::network::network_config());
     LOG_DEBUG(Config, "light caches: rule-memo={} property-memo={}",
         resources.light_cache.rule_memo_slots, resources.light_cache.property_memo_slots);
+    LOG_DEBUG(Config, "network: read-bytes={} chunks-per-batch={} group-bytes={} "
+        "write-queue={} write-pool={} pending-saves={}",
+        resources.network.max_read_bytes, resources.network.chunks_per_batch,
+        resources.network.chunk_group_bytes, resources.network.max_write_queue,
+        resources.network.max_write_pool, resources.network.max_pending_saves);
     LOG_DEBUG(Config, "worldgen caches: surface={} raw-biome={} block-biome={} "
         "carver-biome={} column-sets={} ore-quarter={} ore-height={} retain={} "
         "block-sample={} cell={} grid={} mask={} terrain={} climate={} depth-column={} "

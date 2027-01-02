@@ -1,4 +1,5 @@
 #include "config/runtime_config.hpp"
+#include "network/network_config.hpp"
 #include "world/light_config.hpp"
 #include "world/worldgen/cache_config.hpp"
 
@@ -363,6 +364,67 @@ namespace {
         EXPECT_NE(text.find("[light]"), std::string::npos);
         EXPECT_NE(text.find("rule-memo-slots=4096"), std::string::npos);
         EXPECT_NE(text.find("property-memo-slots=128"), std::string::npos);
+    }
+
+    TEST_F(RuntimeConfigTest, ReadsNetworkConfig) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[network]\n"
+                   "max-read-bytes=1048576\n"
+                   "chunks-per-batch=16\n"
+                   "chunk-group-bytes=131072\n"
+                   "max-write-queue=4\n"
+                   "max-write-pool=32\n"
+                   "max-pending-saves=256\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        EXPECT_EQ(loaded.network.max_read_bytes, 1048576u);
+        EXPECT_EQ(loaded.network.chunks_per_batch, 16u);
+        EXPECT_EQ(loaded.network.chunk_group_bytes, 131072u);
+        EXPECT_EQ(loaded.network.max_write_queue, 4u);
+        EXPECT_EQ(loaded.network.max_write_pool, 32u);
+        EXPECT_EQ(loaded.network.max_pending_saves, 256u);
+
+        terila::network::NetworkConfig target;
+        terila::config::apply_network_config(loaded, target);
+        EXPECT_EQ(target.chunks_per_batch, 16u);
+        EXPECT_EQ(target.max_pending_saves, 256u);
+    }
+
+    TEST_F(RuntimeConfigTest, NetworkConfigClampsOutOfRangeValues) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[network]\n"
+                   "max-read-bytes=1\n"
+                   "chunks-per-batch=999\n"
+                   "chunk-group-bytes=1\n"
+                   "max-write-queue=0\n"
+                   "max-write-pool=9999\n"
+                   "max-pending-saves=1\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        terila::config::load_runtime_config(loaded, path);
+        const auto& net = loaded.network;
+        EXPECT_EQ(net.max_read_bytes, terila::config::detail::kMinReadBytes);
+        EXPECT_EQ(net.chunks_per_batch, terila::config::detail::kMaxChunksPerBatch);
+        EXPECT_EQ(net.chunk_group_bytes, terila::config::detail::kMinChunkGroupBytes);
+        EXPECT_EQ(net.max_write_queue, 1u);
+        EXPECT_EQ(net.max_write_pool, terila::config::detail::kMaxWritePoolLimit);
+        EXPECT_EQ(net.max_pending_saves, terila::config::detail::kMinPendingSaves);
+    }
+
+    TEST_F(RuntimeConfigTest, WritesTheDefaultNetworkSection) {
+        const std::string text = terila::config::default_runtime_config_text({});
+        EXPECT_NE(text.find("[network]"), std::string::npos);
+        EXPECT_NE(text.find("chunks-per-batch=8"), std::string::npos);
+        EXPECT_NE(text.find("max-pending-saves=512"), std::string::npos);
     }
 
     TEST_F(RuntimeConfigTest, CacheCompressionAllowsMoreColumnsInTheSameBudget) {

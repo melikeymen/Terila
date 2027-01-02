@@ -83,6 +83,17 @@ namespace terila::config {
         std::size_t dense_lattices = 6;
     };
 
+    // Tuning for the connection layer. Each field matches the same named field in the
+    // network config, so main copies them straight across at startup.
+    struct NetworkConfig {
+        std::size_t max_read_bytes = 4 * 1024 * 1024;
+        std::size_t chunks_per_batch = 8;
+        std::size_t chunk_group_bytes = 64 * 1024;
+        std::size_t max_write_queue = 8;
+        std::size_t max_write_pool = 64;
+        std::size_t max_pending_saves = 512;
+    };
+
     // Sizes of the light engine memos. Each field matches the same named field in the light
     // cache config, so main copies them straight across at startup.
     struct LightCacheConfig {
@@ -119,6 +130,9 @@ namespace terila::config {
 
         // Sizes of the light engine memos.
         LightCacheConfig light_cache;
+
+        // Connection layer tuning.
+        NetworkConfig network;
 
         // What the caches may actually spend: the ceiling minus the reserve.
         std::size_t usable_memory_mb() const noexcept;
@@ -181,6 +195,15 @@ namespace terila::config {
         inline constexpr std::size_t kMaxDenseLattices = 32;
         inline constexpr std::size_t kMaxLightRuleSlots = std::size_t{ 1 } << 16;
         inline constexpr std::size_t kMaxLightPropertySlots = 4096;
+        inline constexpr std::size_t kMinReadBytes = 64 * 1024;
+        inline constexpr std::size_t kMaxReadBytes = 64 * 1024 * 1024;
+        inline constexpr std::size_t kMaxChunksPerBatch = 64;
+        inline constexpr std::size_t kMinChunkGroupBytes = 4 * 1024;
+        inline constexpr std::size_t kMaxChunkGroupBytes = 1024 * 1024;
+        inline constexpr std::size_t kMaxWriteQueueLimit = 64;
+        inline constexpr std::size_t kMaxWritePoolLimit = 512;
+        inline constexpr std::size_t kMinPendingSaves = 16;
+        inline constexpr std::size_t kMaxPendingSavesLimit = 4096;
 
         // Rounds a size up to a power of two inside the range, because the memo tables index
         // with a mask. `maximum` must itself be a power of two.
@@ -262,6 +285,19 @@ namespace terila::config {
             lc.rule_memo_slots = pow2_in_range(lc.rule_memo_slots, 64, kMaxLightRuleSlots);
             lc.property_memo_slots = pow2_in_range(lc.property_memo_slots, 16,
                 kMaxLightPropertySlots);
+            NetworkConfig& net = config.network;
+            net.max_read_bytes = std::clamp(net.max_read_bytes, kMinReadBytes,
+                kMaxReadBytes);
+            net.chunks_per_batch = std::clamp<std::size_t>(net.chunks_per_batch, 1,
+                kMaxChunksPerBatch);
+            net.chunk_group_bytes = std::clamp(net.chunk_group_bytes,
+                kMinChunkGroupBytes, kMaxChunkGroupBytes);
+            net.max_write_queue = std::clamp<std::size_t>(net.max_write_queue, 1,
+                kMaxWriteQueueLimit);
+            net.max_write_pool = std::clamp<std::size_t>(net.max_write_pool, 1,
+                kMaxWritePoolLimit);
+            net.max_pending_saves = std::clamp(net.max_pending_saves, kMinPendingSaves,
+                kMaxPendingSavesLimit);
         }
 
     } // namespace detail
@@ -312,6 +348,17 @@ namespace terila::config {
     void apply_light_cache(const RuntimeConfig& config, Cache& cache) noexcept {
         cache.rule_memo_slots = config.light_cache.rule_memo_slots;
         cache.property_memo_slots = config.light_cache.property_memo_slots;
+    }
+
+    // Copies the network tuning into the connection layer's process-wide config.
+    template<class Config>
+    void apply_network_config(const RuntimeConfig& config, Config& target) noexcept {
+        target.max_read_bytes = config.network.max_read_bytes;
+        target.chunks_per_batch = config.network.chunks_per_batch;
+        target.chunk_group_bytes = config.network.chunk_group_bytes;
+        target.max_write_queue = config.network.max_write_queue;
+        target.max_write_pool = config.network.max_write_pool;
+        target.max_pending_saves = config.network.max_pending_saves;
     }
 
     inline std::size_t chunk_cache_max_bytes(const RuntimeConfig& config) {

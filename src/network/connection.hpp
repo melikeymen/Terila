@@ -12,6 +12,7 @@
 #include "item/components.hpp"
 #include "log/logger.hpp"
 #include "network/mojang_profile.hpp"
+#include "network/network_config.hpp"
 #include "network/player_hub.hpp"
 #include "network/player_session.hpp"
 #include "network/session_crypto.hpp"
@@ -289,24 +290,8 @@ namespace terila::network {
         }
 
     private:
-        // A peer that never completes a packet would otherwise grow the accumulator forever.
-        static constexpr std::size_t kMaxReadAccum = 4 * 1024 * 1024;
-
-        // Chunks handed to the workers at once; a small batch bounds how much work a player
-        // queues ahead of the others and how much is wasted when the player moves away.
-        static constexpr int kChunksPerBatch = 8;
-        // Chunk packets are already framed, so a few of them share one write.
-        static constexpr std::size_t kChunkGroupBytes = 64 * 1024;
-
-        // Keep a few packets in flight instead of stalling on every single write.
-        static constexpr std::size_t kMaxWriteQueue = 8;
-        // Finished writes hand their buffers back here, so the next packet reuses the
-        // allocation instead of paying for one per packet. Bounded so a burst of large
-        // chunk packets cannot pin megabytes of capacity.
-        static constexpr std::size_t kMaxWritePool = 64;
-        // Saves drain a few per tick, so a player who explores faster than the region file
-        // accepts would otherwise queue the whole world in memory.
-        static constexpr std::size_t kMaxPendingSaves = 512;
+        // A peer that never completes a packet would otherwise grow the accumulator forever;
+        // the limits themselves live in network_config() so terila.config tunes them.
 
         static constexpr std::int32_t kPlayerAttackDamage = 4;
 

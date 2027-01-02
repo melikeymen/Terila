@@ -7,6 +7,11 @@ All notable changes to Terila, newest first. Format follows
 
 ### Added
 
+- `configs/terila.config` has a new `[network]` section that tunes the connection
+  layer: `max-read-bytes`, `chunks-per-batch`, `chunk-group-bytes`, `max-write-queue`,
+  `max-write-pool` and `max-pending-saves`. The values are clamped on load and copied to
+  the connection config at startup; a default config keeps the old limits.
+
 - `configs/terila.config` has a new `[light]` section: `rule-memo-slots` sizes the light
   rule memo that maps a block state to its light properties, and `property-memo-slots`
   sizes the per-pass packed property memo. Both values are rounded to a power of two and

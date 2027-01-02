@@ -165,7 +165,24 @@ namespace terila::config {
             "rule-memo-slots=" << config.light_cache.rule_memo_slots << "\n"
             "\n"
             "# Slots of the per-pass memo of packed light properties.\n"
-            "property-memo-slots=" << config.light_cache.property_memo_slots << "\n";
+            "property-memo-slots=" << config.light_cache.property_memo_slots << "\n"
+            "\n"
+            "[network]\n"
+            "# Largest packet accumulator a peer may build before the connection closes.\n"
+            "max-read-bytes=" << config.network.max_read_bytes << "\n"
+            "\n"
+            "# Chunks handed to the workers at once for one streaming player.\n"
+            "chunks-per-batch=" << config.network.chunks_per_batch << "\n"
+            "\n"
+            "# Framed chunk packets share one write until the group reaches this size.\n"
+            "chunk-group-bytes=" << config.network.chunk_group_bytes << "\n"
+            "\n"
+            "# Packets the socket takes per gathered write and retired buffers kept.\n"
+            "max-write-queue=" << config.network.max_write_queue << "\n"
+            "max-write-pool=" << config.network.max_write_pool << "\n"
+            "\n"
+            "# Chunk saves a player may queue before the connection waits.\n"
+            "max-pending-saves=" << config.network.max_pending_saves << "\n";
         return out.str();
     }
 
@@ -353,6 +370,66 @@ namespace terila::config {
                 else {
                     LOG_WARN(Config, "invalid light property memo size '{}', keeping {}", value,
                         out.light_cache.property_memo_slots);
+                }
+            }
+            else if (key == "network.max-read-bytes" || key == "max-read-bytes") {
+                if (parse_number(value, number)) {
+                    out.network.max_read_bytes = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max read bytes '{}', keeping {}", value,
+                        out.network.max_read_bytes);
+                }
+            }
+            else if (key == "network.chunks-per-batch" || key == "chunks-per-batch") {
+                if (parse_number(value, number)) {
+                    out.network.chunks_per_batch = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid chunks per batch '{}', keeping {}", value,
+                        out.network.chunks_per_batch);
+                }
+            }
+            else if (key == "network.chunk-group-bytes" || key == "chunk-group-bytes") {
+                if (parse_number(value, number)) {
+                    out.network.chunk_group_bytes = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid chunk group bytes '{}', keeping {}", value,
+                        out.network.chunk_group_bytes);
+                }
+            }
+            else if (key == "network.max-write-queue" || key == "max-write-queue") {
+                if (parse_number(value, number)) {
+                    out.network.max_write_queue = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max write queue '{}', keeping {}", value,
+                        out.network.max_write_queue);
+                }
+            }
+            else if (key == "network.max-write-pool" || key == "max-write-pool") {
+                if (parse_number(value, number)) {
+                    out.network.max_write_pool = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max write pool '{}', keeping {}", value,
+                        out.network.max_write_pool);
+                }
+            }
+            else if (key == "network.max-pending-saves" || key == "max-pending-saves") {
+                if (parse_number(value, number)) {
+                    out.network.max_pending_saves = number;
+                    saw_value = true;
+                }
+                else {
+                    LOG_WARN(Config, "invalid max pending saves '{}', keeping {}", value,
+                        out.network.max_pending_saves);
                 }
             }
             else {
