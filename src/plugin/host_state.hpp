@@ -88,9 +88,19 @@ namespace terila::plugin {
         std::map<std::string, std::vector<Timer>>& plugin_timers();
         std::int32_t next_timer_id();
 
-        // The command names the plugins registered, with the plugin that owns each one, in the
+        // One command a plugin registered: the plugin that owns the name, the name itself, and
+        // the capability level a sender must reach for the host to run the line. Levels are the
+        // commands::Capability numbering (Everyone=0 .. Owner=3); the host refuses a sender
+        // below the level the word was registered with.
+        struct RegisteredCommand {
+            std::string plugin;
+            std::string name;
+            std::int32_t level = 0;
+        };
+
+        // The commands the plugins registered, with the plugin that owns each one, in the
         // order the host accepted them.
-        std::vector<std::pair<std::string, std::string>>& registered_commands();
+        std::vector<RegisteredCommand>& registered_commands();
 
     } // namespace internal
 } // namespace terila::plugin

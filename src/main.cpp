@@ -1372,6 +1372,11 @@ int main() {
     // permission request is not a plugin, and a package without a grant stays disabled.
     terila::server::PluginRuntime plugins;
     plugins.load(executable_directory());
+    // The plugin commands answer to the same operator list the server's own commands do:
+    // the host resolves a sender's level from the world's ops.json before a plugin runs,
+    // and refuses the line when the sender is below the level the command was registered
+    // with. ops outlives the plugins here, so the host's pointer stays valid.
+    plugins.set_op_store(&ops);
 
     // The operator's own view of the plugins: /plugins lists what the gate decided about
     // every package, and /plugins reload reads one again after a rebuild or a grant change,

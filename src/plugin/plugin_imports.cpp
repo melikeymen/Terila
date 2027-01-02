@@ -115,15 +115,16 @@ namespace terila::plugin {
             return nullptr;
         }
 
-        // terila_command_register(handle, pointer, length) -> status. The name becomes a literal
-        // in the tree every connection is sent, which is what makes the client list and complete
-        // it; the line a player then types is still delivered as a chat line. -1 for a name the
-        // host cannot put in a tree, -4 for a duplicate of the same plugin's own earlier name,
-        // -5 for a name another plugin already registered.
+        // terila_command_register(handle, pointer, length, level) -> status. The name becomes a
+        // literal in the tree every connection is sent, which is what makes the client list and
+        // complete it; the line a player then types is still delivered as a chat line. -1 for a
+        // name the host cannot put in a tree, -4 for a duplicate of the same plugin's own
+        // earlier name, -5 for a name another plugin already registered, -6 for a level outside
+        // 0..3, the commands::Capability numbering the host checks a sender against.
         wasm_trap_t* command_register(void* env, wasmtime_caller_t* caller,
             const wasmtime_val_t* args, std::size_t nargs, wasmtime_val_t* results,
             std::size_t nresults) {
-            if (nargs != 3 || nresults != 1) return nullptr;
+            if (nargs != 4 || nresults != 1) return nullptr;
             auto* call = static_cast<HostCall*>(env);
             results[0].kind = WASMTIME_I32;
             if (!call->holds(static_cast<std::uint32_t>(args[0].of.i32), abi::kCommands)) {
@@ -134,6 +135,13 @@ namespace terila::plugin {
                 results[0].of.i32 = -2;
                 return nullptr;
             }
+            // The level is the capability a sender must reach; anything outside the numbering
+            // is refused here rather than stored as a word nobody could ever run.
+            const std::int32_t level = args[3].of.i32;
+            if (level < 0 || level > 3) {
+                results[0].of.i32 = -6;
+                return nullptr;
+            }
             std::string name;
             if (!read_guest_line(caller, args[1].of.i32, args[2].of.i32, kMaxCommandName, name) ||
                 !is_command_word(name)) {
@@ -142,11 +150,11 @@ namespace terila::plugin {
             }
             auto& registry = registered_commands();
             for (const auto& entry : registry) {
-                if (entry.second != name) continue;
-                results[0].of.i32 = entry.first == call->id ? -4 : -5;
+                if (entry.name != name) continue;
+                results[0].of.i32 = entry.plugin == call->id ? -4 : -5;
                 return nullptr;
             }
-            registry.emplace_back(call->id, std::move(name));
+            registry.push_back(RegisteredCommand{ call->id, std::move(name), level });
             results[0].of.i32 = 0;
             return nullptr;
         }

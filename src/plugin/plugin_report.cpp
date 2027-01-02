@@ -65,8 +65,8 @@ namespace terila::plugin {
         if (plugin.enabled) {
             std::vector<std::string> commands;
             for (const auto& entry : registered_commands()) {
-                if (entry.first != plugin.manifest.id) continue;
-                commands.push_back("/" + entry.second);
+                if (entry.plugin != plugin.manifest.id) continue;
+                commands.push_back("/" + entry.name);
             }
             if (!commands.empty()) {
                 lines.push_back("commands: " + joined(commands));
