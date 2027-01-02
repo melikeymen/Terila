@@ -7,6 +7,15 @@ All notable changes to Terila, newest first. Format follows
 
 ### Performance
 
+- Ore vein placement now checks its reach against one dense floor table covering the five
+  by five chunk ring around the view, and rejects a vein whose whole box lies below a chunk's
+  floor maximum before scanning any column. The ore biome zoom keeps the winning corner per
+  block inside each quart cell instead of a large block cache, and the decoration surface
+  height memo now hashes its keys with full mixing, keeps 131072 compact slots and computes
+  the height straight from the density walk. In alternating runs on square 8, base was
+  34.1-34.6 ms per chunk and the change was 32.0-33.6 ms per chunk; the fastest round went
+  from 2.13-2.17 to 2.03-2.09 seconds. `worldgen_tests` passes all 109 cases.
+
 - Ore feature placement now answers its zoomed biome queries without rebuilding the eight
   corner fiddle offsets for every anchor. The offsets live in the chunk ring table beside the
   dense biome ids, and a small block cache keeps the answer across neighbouring chunk

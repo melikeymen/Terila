@@ -541,11 +541,6 @@ namespace terila::world::worldgen {
             for (auto& cache : pass.height_cache) {
                 cache.assign(4096, std::make_pair(0ull, 0));
             }
-            for (int dz = 0; dz < 3; ++dz) {
-                for (int dx = 0; dx < 3; ++dx) {
-                    pass.ring_max_floor[dz][dx] = std::numeric_limits<int>::max();
-                }
-            }
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {
                     ensure_heights(pass, (view.cx + dx) * 16, (view.cz + dz) * 16);
@@ -554,12 +549,39 @@ namespace terila::world::worldgen {
                         pass.ring_heights[0][dz + 1][dx + 1] = slot->floor.data();
                         pass.ring_heights[1][dz + 1][dx + 1] = slot->motion.data();
                         pass.ring_heights[2][dz + 1][dx + 1] = slot->no_leaves.data();
-                        int max_floor = std::numeric_limits<int>::min();
-                        for (const int floor : slot->floor) {
-                            max_floor = std::max(max_floor, floor);
-                        }
-                        pass.ring_max_floor[dz + 1][dx + 1] = max_floor;
                     }
+                }
+            }
+            pass.probe_base_x = view.cx * 16 - 32;
+            pass.probe_base_z = view.cz * 16 - 32;
+            std::fill(pass.probe_floors.begin(), pass.probe_floors.end(),
+                Pass::kProbeUnknown);
+            for (int dz = -2; dz <= 2; ++dz) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const bool inner = dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1;
+                    const int* table = inner ? pass.ring_heights[0][dz + 1][dx + 1]
+                        : nullptr;
+                    const int chunk_x = (view.cx + dx) * 16;
+                    const int chunk_z = (view.cz + dz) * 16;
+                    int chunk_max = Pass::kProbeUnknown;
+                    for (int lz = 0; lz < 16; ++lz) {
+                        const int row = (chunk_z + lz - pass.probe_base_z) *
+                            Pass::kProbeSide + (chunk_x - pass.probe_base_x);
+                        for (int lx = 0; lx < 16; ++lx) {
+                            int floor = Pass::kProbeUnknown;
+                            if (table != nullptr) {
+                                floor = table[lz * 16 + lx];
+                            }
+                            else if (view.column_top) {
+                                floor = view.column_top(chunk_x + lx, chunk_z + lz);
+                            }
+                            pass.probe_floors[row + lx] = floor;
+                            if (floor != Pass::kProbeUnknown) {
+                                chunk_max = std::max(chunk_max, floor);
+                            }
+                        }
+                    }
+                    pass.probe_chunk_max[(dz + 2) * 5 + (dx + 2)] = chunk_max;
                 }
             }
 
@@ -622,9 +644,15 @@ namespace terila::world::worldgen {
             // Height arrays of the nine chunks around the view, resolved once per pass so a
             // ring column skips the cache probe and the memo search.
             const int* ring_heights[3][3][3]{};
-            // Upper bound of the floor height inside each ring chunk; a vein whose whole
-            // column box lies in the ring can reject before probing a single column.
-            int ring_max_floor[3][3]{};
+            // Floor heights of the five by five chunk ring around the view, so a vein's
+            // reach test reads a small dense table instead of probing per column. An entry
+            // stays unknown when the column height has not been resolved yet.
+            static constexpr int kProbeSide = 80;
+            static constexpr int kProbeUnknown = std::numeric_limits<int>::min();
+            std::array<int, kProbeSide * kProbeSide> probe_floors{};
+            std::array<int, 25> probe_chunk_max{};
+            int probe_base_x = 0;
+            int probe_base_z = 0;
             // Writes from every origin in the ring, including the cells of neighbouring
             // chunks that a later origin can read again.
             RegionTable* region = nullptr;
@@ -10539,45 +10567,49 @@ namespace terila::world::worldgen {
             bool reached = false;
             const int x_end = x_start + size_xz - 1;
             const int z_end = z_start + size_xz - 1;
-            if (view.terrain_ring != nullptr) {
+            {
                 bool in_ring = true;
+                bool unknown = false;
                 int max_floor = std::numeric_limits<int>::min();
                 for (int cz = z_start >> 4; cz <= (z_end >> 4) && in_ring; ++cz) {
-                    const int ring_z = cz - view.cz + 1;
-                    if (ring_z < 0 || ring_z > 2) {
+                    const int ring_z = cz - view.cz + 2;
+                    if (ring_z < 0 || ring_z > 4) {
                         in_ring = false;
                         break;
                     }
                     for (int cx = x_start >> 4; cx <= (x_end >> 4); ++cx) {
-                        const int ring_x = cx - view.cx + 1;
-                        if (ring_x < 0 || ring_x > 2) {
+                        const int ring_x = cx - view.cx + 2;
+                        if (ring_x < 0 || ring_x > 4) {
                             in_ring = false;
                             break;
                         }
-                        max_floor = std::max(max_floor, pass.ring_max_floor[ring_z][ring_x]);
+                        const int chunk_max =
+                            pass.probe_chunk_max[(ring_z * 5) + ring_x];
+                        if (chunk_max == Pass::kProbeUnknown) {
+                            unknown = true;
+                        }
+                        else {
+                            max_floor = std::max(max_floor, chunk_max);
+                        }
                     }
                 }
-                if (in_ring && y_start > max_floor) {
+                if (in_ring && !unknown && y_start > max_floor) {
                     return false;
                 }
             }
+            const int probe_base_x = pass.probe_base_x;
+            const int probe_base_z = pass.probe_base_z;
             for (int zprobe = z_start; zprobe <= z_end && !reached; ++zprobe) {
-                const int ring_z = (zprobe >> 4) - view.cz + 1;
-                if (view.terrain_ring != nullptr && ring_z >= 0 && ring_z <= 2) {
-                    const int row = (zprobe & 15) * 16;
+                const int pz = zprobe - probe_base_z;
+                if (static_cast<unsigned>(pz) < static_cast<unsigned>(Pass::kProbeSide)) {
+                    const int row = pz * Pass::kProbeSide;
                     for (int xprobe = x_start; xprobe <= x_end; ++xprobe) {
-                        const int ring_x = (xprobe >> 4) - view.cx + 1;
-                        if (ring_x >= 0 && ring_x <= 2) {
-                            const int* table = pass.ring_heights[0][ring_z][ring_x];
-                            const int floor = table != nullptr
-                                ? table[row + (xprobe & 15)]
-                                : floor_height(pass, xprobe, zprobe, 0);
-                            if (floor >= y_start) {
-                                reached = true;
-                                break;
-                            }
-                        }
-                        else if (floor_height(pass, xprobe, zprobe, 0) >= y_start) {
+                        const int px = xprobe - probe_base_x;
+                        const int floor = static_cast<unsigned>(px) <
+                            static_cast<unsigned>(Pass::kProbeSide)
+                            ? pass.probe_floors[static_cast<std::size_t>(row + px)]
+                            : floor_height(pass, xprobe, zprobe, 0);
+                        if (floor >= y_start) {
                             reached = true;
                             break;
                         }

@@ -272,25 +272,24 @@ namespace terila::world::worldgen {
         // asks the same border columns again, so keep a small direct-mapped per-thread memo.
         int decoration_surface_height(std::int32_t x, std::int32_t z) const {
             struct Slot {
-                std::uint64_t world = 0;
                 std::uint64_t key = 0;
+                std::uint32_t world = 0;
                 int height = 0;
-                bool valid = false;
             };
-            static thread_local std::array<Slot, 32768> slots{};
+            static thread_local std::array<Slot, 131072> slots{};
+            const std::uint32_t world = static_cast<std::uint32_t>(world_id_);
             const std::uint64_t key = (static_cast<std::uint64_t>(
                 static_cast<std::uint32_t>(x)) << 32) |
                 static_cast<std::uint32_t>(z);
             const std::size_t mask = slots.size() - 1;
             Slot& entry = slots[static_cast<std::size_t>(
-                (key ^ (key >> 32)) * 0x9E3779B97F4A7C15ull) & mask];
-            if (entry.valid && entry.world == world_id_ && entry.key == key) {
+                terrain::detail::hash64(key)) & mask];
+            if (entry.world == world && entry.key == key) {
                 return entry.height;
             }
-            entry.world = world_id_;
+            entry.world = world;
             entry.key = key;
-            entry.height = surface_height(x, z);
-            entry.valid = true;
+            entry.height = density_top(x, z);
             return entry.height;
         }
 
@@ -461,6 +460,9 @@ namespace terila::world::worldgen {
             // Fiddle offsets of the quart corners inside the same ring, filled on first use.
             std::vector<Corner> corners;
             std::vector<std::uint8_t> corner_ready;
+            // Zoom winner of every block inside a quart cell: 8 marks an entry that has not
+            // been resolved yet, 0..7 is the corner bits the block zooms to.
+            std::vector<std::uint8_t> winners;
         };
 
         static DenseOreBiomes& thread_ore_biomes() {
@@ -477,6 +479,10 @@ namespace terila::world::worldgen {
                 table.values.resize(cells);
             }
             std::fill(table.values.begin(), table.values.end(), static_cast<std::int16_t>(-2));
+            if (table.winners.size() != cells * 64) {
+                table.winners.resize(cells * 64);
+            }
+            std::fill(table.winners.begin(), table.winners.end(), static_cast<std::uint8_t>(8));
             const int corner_side = table.side + 1;
             const std::size_t corner_cells = static_cast<std::size_t>(corner_side) *
                 static_cast<std::size_t>(corner_side) * static_cast<std::size_t>(rows + 1);
@@ -512,37 +518,48 @@ namespace terila::world::worldgen {
                 BiomeParameters::zoom_block(zoom_seed_, x, y, z, qx, qy, qz);
                 return;
             }
-            const double fx = static_cast<double>(ax & 3) / 4.0;
-            const double fy = static_cast<double>(ay & 3) / 4.0;
-            const double fz = static_cast<double>(az & 3) / 4.0;
-            const int corner_side = table.side + 1;
-            double best = std::numeric_limits<double>::infinity();
-            int winner = 0;
-            for (int i = 0; i < 8; ++i) {
-                const bool even_x = (i & 4) == 0;
-                const bool even_y = (i & 2) == 0;
-                const bool even_z = (i & 1) == 0;
-                const int cx = ix + (even_x ? 0 : 1);
-                const int cy = iy + (even_y ? 0 : 1);
-                const int cz = iz + (even_z ? 0 : 1);
-                const std::size_t index = (static_cast<std::size_t>(cy) *
-                    static_cast<std::size_t>(corner_side) + static_cast<std::size_t>(cz)) *
-                    static_cast<std::size_t>(corner_side) + static_cast<std::size_t>(cx);
-                if (table.corner_ready[index] == 0) {
-                    DenseOreBiomes::Corner& corner = table.corners[index];
-                    BiomeParameters::fiddle_offsets(zoom_seed_, table.base_qx + cx,
-                        table.base_qy + cy, table.base_qz + cz, corner.x, corner.y, corner.z);
-                    table.corner_ready[index] = 1;
+            const std::size_t cell = (static_cast<std::size_t>(iy) *
+                static_cast<std::size_t>(table.side) + static_cast<std::size_t>(iz)) *
+                static_cast<std::size_t>(table.side) + static_cast<std::size_t>(ix);
+            const std::size_t sub = ((static_cast<std::size_t>(ay & 3) << 4) |
+                (static_cast<std::size_t>(ax & 3) << 2) | static_cast<std::size_t>(az & 3));
+            const std::size_t winner_index = cell * 64 + sub;
+            std::uint8_t winner = table.winners[winner_index];
+            if (winner == 8) {
+                const double fx = static_cast<double>(ax & 3) / 4.0;
+                const double fy = static_cast<double>(ay & 3) / 4.0;
+                const double fz = static_cast<double>(az & 3) / 4.0;
+                const int corner_side = table.side + 1;
+                double best = std::numeric_limits<double>::infinity();
+                int chosen = 0;
+                for (int i = 0; i < 8; ++i) {
+                    const bool even_x = (i & 4) == 0;
+                    const bool even_y = (i & 2) == 0;
+                    const bool even_z = (i & 1) == 0;
+                    const int cx = ix + (even_x ? 0 : 1);
+                    const int cy = iy + (even_y ? 0 : 1);
+                    const int cz = iz + (even_z ? 0 : 1);
+                    const std::size_t index = (static_cast<std::size_t>(cy) *
+                        static_cast<std::size_t>(corner_side) + static_cast<std::size_t>(cz)) *
+                        static_cast<std::size_t>(corner_side) + static_cast<std::size_t>(cx);
+                    if (table.corner_ready[index] == 0) {
+                        DenseOreBiomes::Corner& corner = table.corners[index];
+                        BiomeParameters::fiddle_offsets(zoom_seed_, table.base_qx + cx,
+                            table.base_qy + cy, table.base_qz + cz, corner.x, corner.y, corner.z);
+                        table.corner_ready[index] = 1;
+                    }
+                    const DenseOreBiomes::Corner& corner = table.corners[index];
+                    const double dx = (even_x ? fx : fx - 1.0) + corner.x;
+                    const double dy = (even_y ? fy : fy - 1.0) + corner.y;
+                    const double dz = (even_z ? fz : fz - 1.0) + corner.z;
+                    const double distance = dx * dx + dy * dy + dz * dz;
+                    if (distance < best) {
+                        best = distance;
+                        chosen = i;
+                    }
                 }
-                const DenseOreBiomes::Corner& corner = table.corners[index];
-                const double dx = (even_x ? fx : fx - 1.0) + corner.x;
-                const double dy = (even_y ? fy : fy - 1.0) + corner.y;
-                const double dz = (even_z ? fz : fz - 1.0) + corner.z;
-                const double distance = dx * dx + dy * dy + dz * dz;
-                if (distance < best) {
-                    best = distance;
-                    winner = i;
-                }
+                winner = static_cast<std::uint8_t>(chosen);
+                table.winners[winner_index] = winner;
             }
             qx = (winner & 4) == 0 ? px : px + 1;
             qy = (winner & 2) == 0 ? py : py + 1;
@@ -555,46 +572,13 @@ namespace terila::world::worldgen {
         }
 
         int ore_biome_at(std::int32_t x, int y, std::int32_t z) const {
-            // The same origin is decorated again by each neighbouring chunk, so the block
-            // answer repeats across chunk generations. Keep it past one chunk.
-            struct Slot {
-                std::uint64_t coord = 0;
-                std::uint64_t world = 0;
-                std::int16_t value = 0;
-                std::uint8_t valid = 0;
-            };
-            static thread_local std::array<Slot, 65536> slots{};
-            const bool cacheable = x >= -33554432 && x < 33554432 &&
-                z >= -33554432 && z < 33554432 && y >= -64 && y < 960;
-            std::uint64_t coord = 0;
-            Slot* slot = nullptr;
-            if (cacheable) {
-                coord = (static_cast<std::uint64_t>(
-                    static_cast<std::uint32_t>(x + 33554432)) << 36) |
-                    (static_cast<std::uint64_t>(
-                        static_cast<std::uint32_t>(z + 33554432)) << 10) |
-                    static_cast<std::uint64_t>(y + 64);
-                const std::uint64_t mixed = (coord ^
-                    (world_id_ * 0x9E3779B97F4A7C15ull)) * 0x9E3779B97F4A7C15ull;
-                slot = &slots[static_cast<std::size_t>(mixed ^ (mixed >> 32)) & 65535u];
-                if (slot->valid != 0 && slot->world == world_id_ &&
-                    slot->coord == coord) {
-                    return slot->value;
-                }
-            }
             std::int32_t qx = 0;
             int qy = 0;
             std::int32_t qz = 0;
             DenseOreBiomes& table = thread_ore_biomes();
-            if (table.valid && table.world == world_id_) {
+            const bool ring = table.valid && table.world == world_id_;
+            if (ring) {
                 zoom_block_ring(table, x, y, z, qx, qy, qz);
-            }
-            else {
-                BiomeParameters::zoom_block(zoom_seed_, x, y, z, qx, qy, qz);
-            }
-            int result = -1;
-            bool resolved = false;
-            if (table.valid && table.world == world_id_) {
                 const int ox = qx - table.base_qx;
                 const int oz = qz - table.base_qz;
                 const int oy = qy - table.base_qy;
@@ -612,21 +596,14 @@ namespace terila::world::worldgen {
                             ? static_cast<std::int16_t>(value) : static_cast<std::int16_t>(-1);
                         table.values[index] = id;
                     }
-                    result = id;
-                    resolved = true;
+                    return id;
                 }
             }
-            if (!resolved) {
-                const std::string* name = raw_biome_cached(qx, qy, qz);
-                result = name == nullptr ? -1 : ore_biome_id(name);
+            else {
+                BiomeParameters::zoom_block(zoom_seed_, x, y, z, qx, qy, qz);
             }
-            if (slot != nullptr && result >= -1 && result < 30000) {
-                slot->coord = coord;
-                slot->world = world_id_;
-                slot->value = static_cast<std::int16_t>(result);
-                slot->valid = 1;
-            }
-            return result;
+            const std::string* name = raw_biome_cached(qx, qy, qz);
+            return name == nullptr ? -1 : ore_biome_id(name);
         }
 
         // A single block, in the four kinds the world rules test.
