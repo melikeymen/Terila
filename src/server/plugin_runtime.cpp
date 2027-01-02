@@ -1,6 +1,7 @@
 #include "server/plugin_runtime.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -36,6 +37,10 @@ namespace terila::server {
                     plugin.status);
             }
         }
+    }
+
+    void PluginRuntime::set_op_store(permissions::OpStore* store) {
+        plugin::PluginHost::instance().set_op_store(store);
     }
 
     void PluginRuntime::attach(terila::network::PlayerHub& hub,
@@ -80,9 +85,12 @@ namespace terila::server {
 
         // A typed line reaches the plugins before the command registry: a plugin that holds
         // chat.receive answers whether the line was its own, and one it leaves alone is still
-        // the server's command.
-        hub.set_chat_hook([&host](std::int32_t sender, std::string_view text) {
-            return host.dispatch_chat(sender, text);
+        // the server's command. The sender's uuid and name travel with it, so a plugin command
+        // registered with a permission level can be checked against the operator store.
+        hub.set_chat_hook([&host](std::int32_t sender,
+            const std::array<std::uint8_t, 16>& uuid, std::string_view name,
+            std::string_view text) {
+            return host.dispatch_chat(sender, uuid, name, text);
         });
 
         // A plugin's window lands on the connection that owns the player, and the clicks come

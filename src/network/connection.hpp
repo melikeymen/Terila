@@ -16,6 +16,7 @@
 #include "network/player_hub.hpp"
 #include "network/player_session.hpp"
 #include "network/session_crypto.hpp"
+#include "permissions/op_store.hpp"
 #include "protocol/block.hpp"
 #include "protocol/player_state.hpp"
 #include "world/advancements.hpp"
@@ -91,13 +92,14 @@ namespace terila::network {
             std::shared_ptr<terila::entity::Difficulty> world_difficulty,
             std::shared_ptr<int> default_gamemode, bool hardcore,
             std::shared_ptr<terila::world::WorldClock> clock, int sea_level,
-            std::filesystem::path players_root, bool online_mode, bool network_encryption)
+            std::filesystem::path players_root, terila::permissions::OpStore* ops,
+            bool online_mode, bool network_encryption)
             : socket_(std::move(socket)), keep_alive_timer_(socket_.get_executor()),
               login_timer_(socket_.get_executor()), data_(data),
               mobs_(mobs), world_(world), falling_(falling), fluids_(fluids),
               redstone_(redstone), item_block_state_(item_block_state),
               hub_(std::move(hub)), stores_(stores), store_(stores[0]),
-              players_root_(std::move(players_root)), drops_(drops),
+              players_root_(std::move(players_root)), ops_(ops), drops_(drops),
               bottles_(bottles),
               block_state_item_(block_state_item), item_entity_type_(item_entity_type),
               boats_(boats), boat_items_(boat_items),
@@ -809,6 +811,8 @@ namespace terila::network {
         terila::world::trf::ChunkStore* store_ = nullptr;
         // Where this world keeps its player files; empty when persistence is off.
         std::filesystem::path players_root_;
+        // The world's permission store; null when the build has none, which grants nobody.
+        terila::permissions::OpStore* ops_ = nullptr;
         bool resumed_ = false;
         terila::entity::ItemDropManager* drops_ = nullptr;
         const std::unordered_map<std::int32_t, std::int32_t>& block_state_item_;

@@ -77,10 +77,15 @@ namespace terila::sdk {
         // The name is written without the slash and in lowercase, at most 32 bytes: the host
         // refuses anything else rather than letting the client's tree hold a word its parser
         // could not match. Registering the same name twice is the host's first name winning.
-        [[nodiscard]] Status register_command(std::string_view name) const {
+        // The level is the commands::Capability numbering (0 Everyone .. 3 Owner): the host
+        // refuses the line for a sender whose store level is below it, so a command can ask
+        // for exactly the operators who should run it. A level outside 0..3 is refused with
+        // -6, and a sender the host cannot resolve is refused at every level.
+        [[nodiscard]] Status register_command(std::string_view name, std::int32_t level) const {
             if (!service_) return Status::skipped();
             return Status{ terila_command_register(service_.handle,
-                reinterpret_cast<Pointer>(name.data()), static_cast<std::uint32_t>(name.size())) };
+                reinterpret_cast<Pointer>(name.data()), static_cast<std::uint32_t>(name.size()),
+                level) };
         }
 
         [[nodiscard]] constexpr Service service() const noexcept { return service_; }

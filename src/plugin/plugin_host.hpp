@@ -15,6 +15,7 @@
 // A refusal is reported, never silently dropped, so an operator can see why a package did
 // not start.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -23,6 +24,7 @@
 #include <string_view>
 #include <vector>
 
+#include "permissions/op_store.hpp"
 #include "plugin/manifest.hpp"
 #include "plugin/plugin_state.hpp"
 #include "plugin/services.hpp"
@@ -128,6 +130,11 @@ namespace terila::plugin {
         // The server's view of player inventories, for items.read and items.write.
         void set_item_access(ItemAccess access);
 
+        // The operator store the host consults when a plugin command asks for a permission
+        // level. Null — the default — means no store is wired and every plugin command is
+        // refused: the check fails closed. The store must outlive the plugins.
+        void set_op_store(permissions::OpStore* store);
+
         const std::vector<Plugin>& plugins() const noexcept { return plugins_; }
 
         // The command names the enabled plugins registered, in load order and without
@@ -142,8 +149,17 @@ namespace terila::plugin {
 
         // Hands one chat line, slash included, to the plugins that hold chat.receive, in load
         // order, and stops at the first one that answers taken. False means none took it, so
-        // the line is still the server's own command.
-        bool dispatch_chat(std::int32_t sender, std::string_view text);
+        // the line is still the server's own command. The sender's uuid and name travel with
+        // the line: a plugin command registered with a permission level is checked against
+        // the operator store before it runs.
+        bool dispatch_chat(std::int32_t sender, const std::array<std::uint8_t, 16>& sender_uuid,
+            std::string_view sender_name, std::string_view text);
+
+        // True when the sender's store level covers the level the command was registered
+        // with. A sender the hub does not know (a zero uuid), or a build with no store
+        // wired at all, is refused at every level: the check fails closed.
+        bool sender_permits(std::int32_t required_level,
+            const std::array<std::uint8_t, 16>& sender_uuid) const;
 
         // Hands one client packet to the plugins that asked for that id, before the server
         // acts on it. The payload is copied into each plugin's event window, so a plugin
@@ -182,8 +198,10 @@ namespace terila::plugin {
 
         // Hands a typed line to the plugin that registered its first word, with the arguments
         // alone, and answers whether that plugin took it. A word nobody registered is not this
-        // path's business and stays a chat line.
-        bool run_command(std::int32_t sender, std::string_view line);
+        // path's business and stays a chat line. The sender's uuid is checked against the
+        // level the word was registered with before the plugin is called at all.
+        bool run_command(std::int32_t sender, const std::array<std::uint8_t, 16>& sender_uuid,
+            std::string_view sender_name, std::string_view line);
 
         // Releases a plugin's instance and records why, so a trap run cannot keep calling it.
         void disable(std::string_view id, std::int32_t traps);
@@ -205,6 +223,9 @@ namespace terila::plugin {
         void* library_ = nullptr;
         void* engine_ = nullptr;
         std::string runtime_;
+        // The world's operator list, when the server wired one; null means every plugin
+        // command is refused, because a level nobody can resolve is a level nobody reaches.
+        permissions::OpStore* op_store_ = nullptr;
     };
 
 } // namespace terila::plugin

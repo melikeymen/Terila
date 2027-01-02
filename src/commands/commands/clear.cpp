@@ -82,7 +82,7 @@ namespace terila::commands {
     } // namespace
 
     void install_clear(Registry& registry) {
-        Node& clear = registry.root().literal("clear", Capability::Helper);
+        Node& clear = registry.root().literal("clear", Capability::Operator);
         clear.executes(run_clear);
         Node& targets = clear.argument("targets", Parser::players());
         targets.executes(run_clear);

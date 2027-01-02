@@ -74,7 +74,7 @@ namespace terila::commands {
     } // namespace
 
     void install_gamemode(Registry& registry) {
-        Node& gamemode = registry.root().literal("gamemode");
+        Node& gamemode = registry.root().literal("gamemode", Capability::Operator);
         Node& mode = gamemode.argument("gamemode", Parser::gamemode());
         mode.executes(run_gamemode);
         mode.argument("target", Parser::players()).executes(run_gamemode);

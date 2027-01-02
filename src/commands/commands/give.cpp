@@ -121,7 +121,7 @@ namespace terila::commands {
     } // namespace
 
     void install_give(Registry& registry) {
-        Node& give = registry.root().literal("give");
+        Node& give = registry.root().literal("give", Capability::Operator);
 
         Node& direct = give.argument("item", registry.item_parser());
         direct.executes(run_give);

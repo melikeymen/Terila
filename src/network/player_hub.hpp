@@ -753,8 +753,13 @@ namespace terila::network {
         }
 
         // A plugin may own a line the registry has never heard of, so a command is offered to
-        // the plugins before the grammar sees it. The hook answers true when one took it.
-        using ChatHook = std::function<bool(std::int32_t sender, std::string_view text)>;
+        // the plugins before the grammar sees it. The hook answers true when one took it. The
+        // sender's uuid and name travel with the line: a plugin command can be registered with
+        // a permission level, and the level is resolved from the uuid against the operator
+        // store. A sender the hub does not know arrives with a zero uuid and an empty name.
+        using ChatHook = std::function<bool(std::int32_t sender,
+            const std::array<std::uint8_t, 16>& uuid, std::string_view name,
+            std::string_view text)>;
 
         void set_chat_hook(ChatHook hook)
         {
@@ -763,7 +768,16 @@ namespace terila::network {
 
         bool dispatch_chat(std::int32_t sender, std::string_view text) const
         {
-            return chat_hook_ && chat_hook_(sender, text);
+            if (!chat_hook_) {
+                return false;
+            }
+            std::array<std::uint8_t, 16> uuid{};
+            std::string name;
+            if (const auto it = players_.find(sender); it != players_.end()) {
+                uuid = it->second.uuid;
+                name = it->second.name;
+            }
+            return chat_hook_(sender, uuid, name, text);
         }
 
         // A join or a leave is news a plugin may want, and it is called after the player list

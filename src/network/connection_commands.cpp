@@ -701,9 +701,13 @@ namespace terila::network {
         origin.z = player_z_;
         origin.yaw = yaw_;
         origin.pitch = pitch_;
-        // There is no permission store yet, so every joined player may run what the grammar
-        // carries; the capability is checked at parse and at run time already.
-        origin.capability = terila::commands::Capability::Owner;
+        // The capability comes from the world's permission store, keyed by the uuid the
+        // login resolved; a uuid the client claimed never buys rights. A connection with
+        // no store grants nobody.
+        if (ops_ != nullptr) {
+            ops_->reload_if_changed();
+            origin.capability = ops_->level_for(uuid_);
+        }
         origin.reply = [this](std::string_view text) { send_system_message(text); };
         origin.game = &bridge;
 

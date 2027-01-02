@@ -6,6 +6,7 @@
 #include "item/components.hpp"
 #include "protocol/command_tree.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -83,6 +84,7 @@ namespace terila::commands {
     void install_clear(Registry& registry);
     void install_server_control(Registry& registry);
     void install_plugins(Registry& registry);
+    void install_op_admin(Registry& registry);
 
     // What the plugin host can tell an operator and what it can re-read. The commands module
     // never includes the host: the server installs these once, before the first registry is
@@ -99,6 +101,28 @@ namespace terila::commands {
         std::function<std::vector<std::string>(std::string_view)> describe;
     };
     void set_plugin_admin(PluginAdmin admin);
+
+    // One line of the operator store as the permission commands show it.
+    struct OpEntry {
+        std::string uuid;   // dashed, lowercase hex
+        std::string name;
+        Capability level = Capability::Everyone;
+    };
+
+    // What the permission commands can tell the store and the players. The commands
+    // module never includes the permission store: the server installs these once, and a
+    // build without a store leaves them empty and answers "unavailable".
+    struct OpAdmin {
+        // The uuid and name of one joined player, for the commands that write the
+        // store. False when no player with that entity id is online.
+        std::function<bool(std::int32_t entity, std::string& uuid, std::string& name)> identity_of;
+        // Writes the store. False when the store refused the write.
+        std::function<bool(std::string_view uuid, std::string_view name, Capability level)> grant;
+        std::function<bool(std::string_view uuid)> revoke;
+        // Every entry, in file order.
+        std::function<std::vector<OpEntry>()> list;
+    };
+    void set_op_admin(OpAdmin admin);
     void install_weather(Registry& registry);
     void install_experience(Registry& registry);
     void install_advancement(Registry& registry);
@@ -112,5 +136,26 @@ namespace terila::commands {
     // the base, a local one is measured along the base's facing.
     void resolve_position(const Position& position, double base_x, double base_y,
         double base_z, float yaw, float pitch, double& x, double& y, double& z);
+
+    // The root names of every built-in command: a plugin may not register one of these
+    // because the word already belongs to the server's own grammar. The list follows the
+    // install_* registrations in src/commands/commands/*.cpp; a new built-in command must be
+    // added here as well as to its own install_* function.
+    inline std::vector<std::string> builtin_command_names() {
+        static const std::vector<std::string> names = {
+            "advancement", "clear", "clone", "damage", "defaultgamemode", "difficulty",
+            "effect", "enchant", "execute", "experience", "fill", "gamemode", "give",
+            "help", "kill", "list", "me", "msg", "op", "ops", "plugins", "say",
+            "seed", "setblock", "setidletimeout", "setworldspawn", "spawnpoint",
+            "stop", "summon", "teleport", "tell", "tp", "version", "weather", "w", "xp"
+        };
+        return names;
+    }
+
+    // True when a name is already owned by a built-in command and a plugin may not register it.
+    inline bool is_builtin_command(std::string_view name) {
+        return std::find(builtin_command_names().begin(), builtin_command_names().end(),
+            std::string(name)) != builtin_command_names().end();
+    }
 
 } // namespace terila::commands

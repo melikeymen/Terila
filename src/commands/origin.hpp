@@ -271,7 +271,9 @@ namespace terila::commands {
     };
 
     // Who runs a command and from where. A console origin has no entity and no position it
-    // can act from; commands that need one say so instead of guessing.
+    // can act from; commands that need one say so instead of guessing. The capability
+    // defaults to Everyone, so a site that forgets the wiring fails closed: an origin that
+    // was never told its level can run nothing but the commands every player may run.
     struct Origin {
         std::int32_t entity = 0;
         std::string name;
@@ -282,7 +284,7 @@ namespace terila::commands {
         float pitch = 0.0f;
         // Set by `execute in <dimension>`: empty means the dimension the source stands in.
         std::string dimension;
-        Capability capability = Capability::Owner;
+        Capability capability = Capability::Everyone;
         bool console = false;
         bool silent = false;
         std::function<void(std::string_view)> reply;

@@ -91,7 +91,7 @@ namespace terila::plugin {
             }
             if (holds("command.register")) {
                 open(abi::kCommands);
-                if (!define_function(linker, "terila_command_register", 3, &command_register,
+                if (!define_function(linker, "terila_command_register", 4, &command_register,
                         call.get(), error)) {
                     return false;
                 }

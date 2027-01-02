@@ -69,7 +69,7 @@ namespace terila::commands {
     } // namespace
 
     void install_time(Registry& registry) {
-        Node& time = registry.root().literal("time");
+        Node& time = registry.root().literal("time", Capability::Operator);
 
         Node& set = time.literal("set");
         const std::pair<const char*, std::int64_t> markers[] = {
