@@ -38,7 +38,7 @@ namespace terila::commands {
     } // namespace
 
     void install_say(Registry& registry) {
-        Node& say = registry.root().literal("say");
+        Node& say = registry.root().literal("say", Capability::Operator);
         say.argument("message", Parser::message()).executes(run_say);
 
         Node& me = registry.root().literal("me");
