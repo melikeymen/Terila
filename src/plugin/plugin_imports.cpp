@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "commands/registry.hpp"
 #include "log/logger.hpp"
 
 #if defined(TERILA_HAVE_WASMTIME)
@@ -146,6 +147,13 @@ namespace terila::plugin {
             if (!read_guest_line(caller, args[1].of.i32, args[2].of.i32, kMaxCommandName, name) ||
                 !is_command_word(name)) {
                 results[0].of.i32 = -1;
+                return nullptr;
+            }
+            // A plugin may not claim a word the server's own grammar already owns: the client
+            // tree would have two meanings for one line, and the plugin would steal a command
+            // every connection is told exists.
+            if (terila::commands::is_builtin_command(name)) {
+                results[0].of.i32 = -7;
                 return nullptr;
             }
             auto& registry = registered_commands();
