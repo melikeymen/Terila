@@ -1,4 +1,4 @@
-﻿#include "network/connection.hpp"
+#include "network/connection.hpp"
 
 #include "protocol/block.hpp"
 #include "protocol/entity.hpp"
@@ -342,6 +342,15 @@ namespace terila::network {
             const auto* mob = mobs_.find(target->value);
             if (mob == nullptr) {
                 LOG_DEBUG(Network, "attack on unknown entity id={}", target->value);
+                return;
+            }
+
+            // Attack reach is 4.5 blocks in vanilla survival.
+            const double dx = mob->x - player_x_;
+            const double dz = mob->z - player_z_;
+            if (dx * dx + dz * dz > 20.25) {
+                LOG_DEBUG(Network, "{} attack out of reach on entity {}",
+                    username_, target->value);
                 return;
             }
 
