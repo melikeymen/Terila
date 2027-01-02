@@ -279,6 +279,16 @@ TEST(CapabilityTest, ExecuteItselfIsOperatorGated) {
     const auto list_ran = harness.registry.run(owner, "execute as Steve run list", scope);
     EXPECT_TRUE(list_ran.ok);
     EXPECT_TRUE(has_reply(harness.replies, "players online"));
+
+    // The boundary is the level itself: Helper sits one tier under the node and is turned
+    // away just like Everyone, so the gate is pinned at Operator and not merely "not
+    // Everyone".
+    harness.replies.clear();
+    auto helper = harness.origin(Capability::Helper);
+    const auto helper_refused =
+        harness.registry.run(helper, "execute as Steve run list", scope);
+    EXPECT_FALSE(helper_refused.ok);
+    EXPECT_TRUE(has_reply(harness.replies, "nknown or incomplete command"));
 }
 
 TEST(CapabilityTest, OperatorCannotRunOwnerCommands) {
