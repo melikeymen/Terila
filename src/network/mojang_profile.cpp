@@ -59,6 +59,9 @@ namespace terila::network {
         // the player gets the offline identity.
         constexpr int kTimeoutMs = 5000;
         const auto kCacheTtl = std::chrono::minutes(30);
+        // The cache never grows without bound: when it exceeds this many entries the oldest
+        // entry is evicted before a new one is inserted.
+        constexpr std::size_t kCacheMaxEntries = 1024;
 
         bool wait_for(Socket socket, bool writing) {
             fd_set set;
@@ -406,7 +409,16 @@ namespace terila::network {
 
         {
             std::lock_guard lock(cache_mutex());
-            cache()[key] = CacheEntry{ profile, std::chrono::steady_clock::now() };
+            auto& entries = cache();
+            if (entries.size() >= kCacheMaxEntries) {
+                // Evict the oldest entry to keep the cache bounded.
+                const auto oldest = std::min_element(entries.begin(), entries.end(),
+                    [](const auto& a, const auto& b) {
+                        return a.second.at < b.second.at;
+                    });
+                entries.erase(oldest);
+            }
+            entries[key] = CacheEntry{ profile, std::chrono::steady_clock::now() };
         }
         return profile;
     }
