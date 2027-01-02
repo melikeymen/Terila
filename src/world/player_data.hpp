@@ -9,6 +9,7 @@
 #include "nbt/nbt_value.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -19,6 +20,12 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#  include <process.h>
+#else
+#  include <unistd.h>
+#endif
 
 namespace terila::world::players {
 
@@ -457,8 +464,18 @@ namespace terila::world::players {
         std::error_code directory_ec;
         std::filesystem::create_directories(file.parent_path(), directory_ec);
 
+        // Unique temp name per process and save counter so concurrent saves cannot
+        // collide on a fixed .tmp name.
+        static std::atomic<std::uint64_t> save_counter{ 0 };
+        const int pid =
+#ifdef _WIN32
+            static_cast<int>(_getpid());
+#else
+            static_cast<int>(getpid());
+#endif
         std::filesystem::path temporary = file;
-        temporary += ".tmp";
+        temporary += ".tmp-" + std::to_string(pid) + "-" +
+            std::to_string(++save_counter);
         {
             std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
             if (!output) {

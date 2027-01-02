@@ -1,4 +1,4 @@
-﻿#include "network/connection.hpp"
+#include "network/connection.hpp"
 
 #include "network/mojang_profile.hpp"
 
@@ -62,10 +62,6 @@ namespace terila::network {
 
             login_started_ = true;
             requested_username_ = result->username;
-            has_claimed_uuid_ = result->has_uuid &&
-                std::any_of(result->uuid.begin(), result->uuid.end(),
-                    [](std::uint8_t byte) { return byte != 0; });
-            claimed_uuid_ = result->uuid;
             username_ = requested_username_;
 
             if (!online_mode_ && !network_encryption_) {
@@ -170,28 +166,21 @@ namespace terila::network {
     }
 
     bool Connection::apply_offline_identity() {
-        PlayerProfile profile;
         std::array<std::uint8_t, 16> uuid{};
-        if (has_claimed_uuid_) {
-            uuid = claimed_uuid_;
-        }
-        else if (const auto looked_up = lookup_mojang_profile(requested_username_);
-                 looked_up.found) {
-            profile = looked_up;
-            uuid = looked_up.uuid;
-        }
-        else if (const auto offline = terila::protocol::offline_uuid(requested_username_)) {
+        // Offline mode never trusts a client-claimed UUID. The identity is derived
+        // deterministically from the username via protocol::offline_uuid(), so two
+        // connections claiming the same name get the same UUID and a client cannot
+        // claim another player's identity.
+        if (const auto offline = terila::protocol::offline_uuid(requested_username_)) {
             uuid = *offline;
         }
         else {
             return false;
         }
         uuid_ = uuid;
-        username_ = profile.found && !profile.name.empty() ? profile.name : requested_username_;
-        profile_properties_ = profile.properties;
-        LOG_INFO(Network, "{}[/{}] logging in (uuid {}, {})", username_, remote_,
-            terila::protocol::uuid_to_string(uuid),
-            has_claimed_uuid_ ? "client profile" : profile.found ? "account" : "offline identity");
+        username_ = requested_username_;
+        LOG_INFO(Network, "{}[/{}] logging in (uuid {}, offline identity)", username_, remote_,
+            terila::protocol::uuid_to_string(uuid));
         return true;
     }
 
