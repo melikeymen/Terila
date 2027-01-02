@@ -60,6 +60,21 @@ namespace terila::config {
         return CacheCompression::None;
     }
 
+    // Sizes of the worldgen memo tables. Each field matches the same named field in the
+    // generator's cache config, so main copies them straight across at startup.
+    struct WorldgenCacheConfig {
+        std::size_t surface_height_slots = 131072;
+        std::size_t raw_biome_slots = 8192;
+        std::size_t block_biome_slots = 16384;
+        std::size_t carver_biome_slots = 2048;
+        std::size_t column_sets = 2048;
+        std::size_t ore_biome_quarter = 8;
+        std::size_t ore_height_slots = 4096;
+        std::size_t retain_margin = 64;
+        std::size_t block_sample_slots = 262144;
+        std::size_t cell_slots = 16384;
+    };
+
     struct RuntimeConfig {
         // Ceiling for the memory the server keeps around, in MiB. 0 disables the ceiling,
         // which leaves the caches on their sizing default.
@@ -82,6 +97,10 @@ namespace terila::config {
         std::size_t cache_max_mb = 0;
         std::size_t cache_columns = 0;
         CacheCompression cache_compression = CacheCompression::Lz4;
+
+        // Sizes of the worldgen memo tables. The defaults are the tuned values the generator
+        // ships with; the config file lets an operator trade memory for cache hit rate.
+        WorldgenCacheConfig worldgen_cache;
 
         // What the caches may actually spend: the ceiling minus the reserve.
         std::size_t usable_memory_mb() const noexcept;
@@ -127,6 +146,25 @@ namespace terila::config {
         inline constexpr unsigned kMinThreads = 1;
         inline constexpr unsigned kMaxThreads = 64;
         inline constexpr std::size_t kMaxCacheColumns = 65536;
+        inline constexpr std::size_t kMinFastSlots = 64;
+        inline constexpr std::size_t kMaxFastSlots = std::size_t{ 1 } << 21;
+        inline constexpr std::size_t kMinCellSlots = 256;
+        inline constexpr std::size_t kMaxCellSlots = std::size_t{ 1 } << 20;
+        inline constexpr std::size_t kMaxBlockSlots = std::size_t{ 1 } << 22;
+        inline constexpr std::size_t kMinColumnSets = 64;
+        inline constexpr std::size_t kMaxColumnSets = 16384;
+
+        // Rounds a size up to a power of two inside the range, because the memo tables index
+        // with a mask. `maximum` must itself be a power of two.
+        inline std::size_t pow2_in_range(std::size_t value, std::size_t minimum,
+            std::size_t maximum) {
+            value = std::clamp(value, minimum, maximum);
+            std::size_t rounded = 1;
+            while (rounded < value && rounded < maximum) {
+                rounded <<= 1;
+            }
+            return std::min(rounded, maximum);
+        }
         // LZ4 cuts a cached column to roughly a quarter of its raw estimate, so the count
         // fit uses that ratio while the byte ceiling still tracks the real total.
         inline constexpr std::size_t kCompressedEstimateDivisor = 4;
@@ -162,6 +200,25 @@ namespace terila::config {
             if (config.cache_columns != 0) {
                 config.cache_columns = std::min(config.cache_columns, kMaxCacheColumns);
             }
+            WorldgenCacheConfig& wc = config.worldgen_cache;
+            wc.surface_height_slots = pow2_in_range(wc.surface_height_slots,
+                kMinFastSlots, kMaxFastSlots);
+            wc.raw_biome_slots = pow2_in_range(wc.raw_biome_slots,
+                kMinFastSlots, kMaxFastSlots);
+            wc.block_biome_slots = pow2_in_range(wc.block_biome_slots,
+                kMinFastSlots, kMaxFastSlots);
+            wc.carver_biome_slots = pow2_in_range(wc.carver_biome_slots,
+                kMinFastSlots, kMaxFastSlots);
+            wc.column_sets = pow2_in_range(wc.column_sets,
+                kMinColumnSets, kMaxColumnSets);
+            wc.ore_height_slots = pow2_in_range(wc.ore_height_slots,
+                kMinFastSlots, kMinFastSlots * 1024);
+            wc.block_sample_slots = pow2_in_range(wc.block_sample_slots,
+                kMinFastSlots * 16, kMaxBlockSlots);
+            wc.cell_slots = pow2_in_range(wc.cell_slots,
+                kMinCellSlots, kMaxCellSlots);
+            wc.ore_biome_quarter = std::clamp<std::size_t>(wc.ore_biome_quarter, 1, 16);
+            wc.retain_margin = std::clamp<std::size_t>(wc.retain_margin, 8, 512);
         }
 
     } // namespace detail
@@ -178,6 +235,24 @@ namespace terila::config {
         const unsigned low = std::max(1u, std::min(min_threads, max_threads));
         const unsigned high = std::max(low, max_threads);
         return std::clamp(derived, low, high);
+    }
+
+    // Copies the worldgen cache sizes into the generator's process-wide cache config. The
+    // target is a template so this header does not need the worldgen headers; main passes
+    // the generator's CacheConfig and tests can pass any struct with the same fields.
+    template<class Cache>
+    void apply_worldgen_cache(const RuntimeConfig& config, Cache& cache) noexcept {
+        const WorldgenCacheConfig& wc = config.worldgen_cache;
+        cache.surface_height_slots = wc.surface_height_slots;
+        cache.raw_biome_slots = wc.raw_biome_slots;
+        cache.block_biome_slots = wc.block_biome_slots;
+        cache.carver_biome_slots = wc.carver_biome_slots;
+        cache.column_sets = wc.column_sets;
+        cache.ore_biome_quarter = wc.ore_biome_quarter;
+        cache.ore_height_slots = wc.ore_height_slots;
+        cache.retain_margin = wc.retain_margin;
+        cache.block_sample_slots = wc.block_sample_slots;
+        cache.cell_slots = wc.cell_slots;
     }
 
     inline std::size_t chunk_cache_max_bytes(const RuntimeConfig& config) {

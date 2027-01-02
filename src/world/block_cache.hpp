@@ -32,7 +32,9 @@ namespace terila::world {
             std::uint64_t misses = 0;
         };
 
-        BlockSampleCache() : slots_(std::make_unique<Slot[]>(kSlots)) {}
+        explicit BlockSampleCache(std::size_t slots = kSlots)
+            : slot_count_(slots < 2 ? 2 : slots),
+              slots_(std::make_unique<Slot[]>(slot_count_)) {}
 
         // `salt` separates worlds: two seeds share the table without ever reading each
         // other's blocks, because the tag they look for differs.
@@ -110,11 +112,12 @@ namespace terila::world {
             return (static_cast<std::uint64_t>(key) ^ salt) + 1;
         }
 
-        static std::size_t slot_of(std::int64_t key, std::uint64_t salt) noexcept {
+        std::size_t slot_of(std::int64_t key, std::uint64_t salt) const noexcept {
             return static_cast<std::size_t>(mix(static_cast<std::uint64_t>(key) ^ salt)) &
-                (kSlots - 1);
+                (slot_count_ - 1);
         }
 
+        std::size_t slot_count_ = kSlots;
         std::unique_ptr<Slot[]> slots_;
     };
 
@@ -132,7 +135,9 @@ namespace terila::world {
     public:
         static constexpr std::size_t kSlots = 1u << 14;
 
-        CellCache() : slots_(std::make_unique<Slot[]>(kSlots)) {}
+        explicit CellCache(std::size_t slots = kSlots)
+            : slot_count_(slots < 2 ? 2 : slots),
+              slots_(std::make_unique<Slot[]>(slot_count_)) {}
 
         std::optional<Value> find(std::int64_t key, std::uint64_t salt) const {
             const Slot& slot = slots_[slot_of(key, salt)];
@@ -181,11 +186,12 @@ namespace terila::world {
             return (static_cast<std::uint64_t>(key) ^ salt) + 1;
         }
 
-        static std::size_t slot_of(std::int64_t key, std::uint64_t salt) noexcept {
+        std::size_t slot_of(std::int64_t key, std::uint64_t salt) const noexcept {
             return static_cast<std::size_t>(mix(static_cast<std::uint64_t>(key) ^ salt)) &
-                (kSlots - 1);
+                (slot_count_ - 1);
         }
 
+        std::size_t slot_count_ = kSlots;
         std::unique_ptr<Slot[]> slots_;
     };
 

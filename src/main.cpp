@@ -237,6 +237,21 @@ int main() {
                     : terila::world::worldgen::gpu::Backend::Cpu));
     LOG_INFO(Config, "worldgen backend: {} (density field)",
         terila::config::worldgen_backend_name(resources.worldgen_backend));
+    terila::config::apply_worldgen_cache(resources,
+        terila::world::worldgen::cache_config());
+    LOG_DEBUG(Config, "worldgen caches: surface={} raw-biome={} block-biome={} "
+        "carver-biome={} column-sets={} ore-quarter={} ore-height={} retain={} "
+        "block-sample={} cell={}",
+        resources.worldgen_cache.surface_height_slots,
+        resources.worldgen_cache.raw_biome_slots,
+        resources.worldgen_cache.block_biome_slots,
+        resources.worldgen_cache.carver_biome_slots,
+        resources.worldgen_cache.column_sets,
+        resources.worldgen_cache.ore_biome_quarter,
+        resources.worldgen_cache.ore_height_slots,
+        resources.worldgen_cache.retain_margin,
+        resources.worldgen_cache.block_sample_slots,
+        resources.worldgen_cache.cell_slots);
 
     terila::config::apply_memory_limits(resources);
     terila::world::ChunkJobs::set_thread_limit(resources.worker_threads());

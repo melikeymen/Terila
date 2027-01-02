@@ -1,4 +1,5 @@
 #include "config/runtime_config.hpp"
+#include "world/worldgen/cache_config.hpp"
 
 #include <gtest/gtest.h>
 
@@ -160,6 +161,9 @@ namespace {
         EXPECT_NE(text.find("backend=cpu"), std::string::npos);
         EXPECT_NE(text.find("[cache]"), std::string::npos);
         EXPECT_NE(text.find("compression=lz4"), std::string::npos);
+        EXPECT_NE(text.find("[worldgen.cache]"), std::string::npos);
+        EXPECT_NE(text.find("surface-height-slots=131072"), std::string::npos);
+        EXPECT_NE(text.find("block-sample-slots=262144"), std::string::npos);
 
         terila::config::RuntimeConfig loaded;
         ASSERT_TRUE(terila::config::load_runtime_config(loaded, written));
@@ -198,6 +202,66 @@ namespace {
         terila::config::RuntimeConfig loaded;
         terila::config::load_runtime_config(loaded, path);
         EXPECT_EQ(loaded.cache_compression, terila::config::CacheCompression::Lz4);
+    }
+
+    TEST_F(RuntimeConfigTest, ReadsWorldgenCacheSizes) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[worldgen.cache]\n"
+                   "surface-height-slots=262144\n"
+                   "raw-biome-slots=4096\n"
+                   "block-biome-slots=4096\n"
+                   "carver-biome-slots=512\n"
+                   "column-sets=1024\n"
+                   "ore-biome-quarter=4\n"
+                   "ore-height-slots=2048\n"
+                   "retain-margin=32\n"
+                   "block-sample-slots=131072\n"
+                   "cell-slots=8192\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        const auto& wc = loaded.worldgen_cache;
+        EXPECT_EQ(wc.surface_height_slots, 262144u);
+        EXPECT_EQ(wc.raw_biome_slots, 4096u);
+        EXPECT_EQ(wc.block_biome_slots, 4096u);
+        EXPECT_EQ(wc.carver_biome_slots, 512u);
+        EXPECT_EQ(wc.column_sets, 1024u);
+        EXPECT_EQ(wc.ore_biome_quarter, 4u);
+        EXPECT_EQ(wc.ore_height_slots, 2048u);
+        EXPECT_EQ(wc.retain_margin, 32u);
+        EXPECT_EQ(wc.block_sample_slots, 131072u);
+        EXPECT_EQ(wc.cell_slots, 8192u);
+
+        terila::world::worldgen::CacheConfig caches;
+        terila::config::apply_worldgen_cache(loaded, caches);
+        EXPECT_EQ(caches.surface_height_slots, 262144u);
+        EXPECT_EQ(caches.column_sets, 1024u);
+        EXPECT_EQ(caches.cell_slots, 8192u);
+    }
+
+    TEST_F(RuntimeConfigTest, WorldgenCacheSizesRoundToPowersOfTwo) {
+        fs::create_directories(directory_);
+        const auto path = directory_ / terila::config::kRuntimeConfigFile;
+        {
+            std::ofstream out(path);
+            out << "[worldgen.cache]\n"
+                   "surface-height-slots=3000\n"
+                   "column-sets=100\n"
+                   "ore-biome-quarter=99\n"
+                   "retain-margin=2\n";
+        }
+
+        terila::config::RuntimeConfig loaded;
+        EXPECT_TRUE(terila::config::load_runtime_config(loaded, path));
+        const auto& wc = loaded.worldgen_cache;
+        EXPECT_EQ(wc.surface_height_slots, 4096u);
+        EXPECT_EQ(wc.column_sets, 128u);
+        EXPECT_EQ(wc.ore_biome_quarter, 16u);
+        EXPECT_EQ(wc.retain_margin, 8u);
     }
 
     TEST_F(RuntimeConfigTest, CacheCompressionAllowsMoreColumnsInTheSameBudget) {

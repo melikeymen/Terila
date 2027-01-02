@@ -5,6 +5,16 @@ All notable changes to Terila, newest first. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- The worldgen memo caches are now tunable from `configs/terila.config` under a new
+  `[worldgen.cache]` section: decoration surface height slots, raw biome slots, block biome
+  slots, carver biome slots, column cache sets, ore biome ring width, ore height slots,
+  column retain margin, halo block sample slots and shared cell slots. Slot counts are
+  rounded to a power of two and clamped on load, and the server copies the values into the
+  generator cache config before any generator starts. A default config keeps the previous
+  sizes. `runtime_config_test` covers reading, aliases, rounding and the copy step.
+
 ### Performance
 
 - Ore vein placement now checks its reach against one dense floor table covering the five

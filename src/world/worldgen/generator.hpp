@@ -22,6 +22,7 @@
 #include "world/worldgen/chunk_sections.hpp"
 #include "version/mc_version.hpp"
 #include "world/worldgen/aquifer.hpp"
+#include "world/worldgen/cache_config.hpp"
 #include "world/worldgen/pipeline/chunk_builder.hpp"
 #include "world/worldgen/terrain/column_fill.hpp"
 #include "world/worldgen/carver.hpp"
@@ -83,8 +84,16 @@ namespace terila::world::worldgen {
             kind_ = kind;
             dimension_ = dimension_type_of(kind);
             has_skylight_ = dimension_.has_skylight;
-            block_cache_ = std::make_shared<BlockSampleCache>();
-            cell_cache_ = std::make_shared<CellCache<Column>>();
+            const CacheConfig& caches = cache_config();
+            surface_height_slots_ = caches.surface_height_slots;
+            raw_biome_slots_ = caches.raw_biome_slots;
+            block_biome_slots_ = caches.block_biome_slots;
+            carver_biome_slots_ = caches.carver_biome_slots;
+            column_sets_ = caches.column_sets;
+            ore_biome_quarter_ = static_cast<int>(caches.ore_biome_quarter);
+            retain_margin_ = static_cast<std::int32_t>(caches.retain_margin);
+            block_cache_ = std::make_shared<BlockSampleCache>(caches.block_sample_slots);
+            cell_cache_ = std::make_shared<CellCache<Column>>(caches.cell_slots);
             world_id_ = next_world_id();
             cache_salt_ = static_cast<std::uint64_t>(seed) * 0x9E3779B97F4A7C15ull + 1;
 
@@ -276,7 +285,10 @@ namespace terila::world::worldgen {
                 std::uint32_t world = 0;
                 int height = 0;
             };
-            static thread_local std::array<Slot, 131072> slots{};
+            static thread_local std::vector<Slot> slots;
+            if (slots.size() != surface_height_slots_) {
+                slots.resize(surface_height_slots_);
+            }
             const std::uint32_t world = static_cast<std::uint32_t>(world_id_);
             const std::uint64_t key = (static_cast<std::uint64_t>(
                 static_cast<std::uint32_t>(x)) << 32) |
@@ -354,13 +366,16 @@ namespace terila::world::worldgen {
                 bool valid = false;
                 const std::string* name = nullptr;
             };
-            static thread_local std::array<Slot, 8192> slots{};
+            static thread_local std::vector<Slot> slots;
+            if (slots.size() != raw_biome_slots_) {
+                slots.resize(raw_biome_slots_);
+            }
             const std::uint64_t key = terrain::detail::hash64(
                 (static_cast<std::uint64_t>(world_id_) * 0x9E3779B97F4A7C15ull) ^
                 (static_cast<std::uint64_t>(static_cast<std::uint32_t>(qx)) << 42) ^
                 (static_cast<std::uint64_t>(static_cast<std::uint32_t>(qz)) << 21) ^
                 static_cast<std::uint64_t>(static_cast<std::uint32_t>(qy)));
-            Slot& slot = slots[static_cast<std::size_t>(key) & 8191u];
+            Slot& slot = slots[static_cast<std::size_t>(key) & (slots.size() - 1)];
             if (slot.valid && slot.world == world_id_ && slot.qx == qx && slot.qy == qy &&
                 slot.qz == qz) {
                 return slot.name;
@@ -386,13 +401,16 @@ namespace terila::world::worldgen {
                 bool valid = false;
                 const std::string* name = nullptr;
             };
-            static thread_local std::array<Slot, 16384> slots{};
+            static thread_local std::vector<Slot> slots;
+            if (slots.size() != block_biome_slots_) {
+                slots.resize(block_biome_slots_);
+            }
             const std::uint64_t key = terrain::detail::hash64(
                 (static_cast<std::uint64_t>(world_id_) * 0x9E3779B97F4A7C15ull) ^
                 (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 40) ^
                 (static_cast<std::uint64_t>(static_cast<std::uint32_t>(z)) << 12) ^
                 static_cast<std::uint64_t>(static_cast<std::uint32_t>(y)));
-            Slot& slot = slots[static_cast<std::size_t>(key) & 16383u];
+            Slot& slot = slots[static_cast<std::size_t>(key) & (slots.size() - 1)];
             if (slot.valid && slot.world == world_id_ && slot.x == x && slot.y == y &&
                 slot.z == z) {
                 return slot.name;
@@ -443,7 +461,6 @@ namespace terila::world::worldgen {
         // chunk's ring keeps one small dense table of ore biome ids and only fills a cell the
         // first time a feature asks for it.
         struct DenseOreBiomes {
-            static constexpr int kQuarter = 8;
             struct Corner {
                 double x = 0.0;
                 double y = 0.0;
@@ -453,7 +470,7 @@ namespace terila::world::worldgen {
             int base_qx = 0;
             int base_qz = 0;
             int base_qy = 0;
-            int side = 2 * kQuarter + 1;
+            int side = 17;
             int rows = 0;
             bool valid = false;
             std::vector<std::int16_t> values;
@@ -472,6 +489,7 @@ namespace terila::world::worldgen {
 
         void begin_ore_biome_ring(int cx, int cz) const {
             DenseOreBiomes& table = thread_ore_biomes();
+            table.side = 2 * ore_biome_quarter_ + 1;
             const int rows = (world_top_ - min_y_) / 4 + 2;
             const std::size_t cells = static_cast<std::size_t>(table.side) *
                 static_cast<std::size_t>(table.side) * static_cast<std::size_t>(rows);
@@ -493,8 +511,8 @@ namespace terila::world::worldgen {
             std::fill(table.corner_ready.begin(), table.corner_ready.end(),
                 static_cast<std::uint8_t>(0));
             table.world = world_id_;
-            table.base_qx = cx * 4 - DenseOreBiomes::kQuarter;
-            table.base_qz = cz * 4 - DenseOreBiomes::kQuarter;
+            table.base_qx = cx * 4 - ore_biome_quarter_;
+            table.base_qz = cz * 4 - ore_biome_quarter_;
             table.base_qy = min_y_ >> 2;
             table.rows = rows;
             table.valid = true;
@@ -717,7 +735,7 @@ namespace terila::world::worldgen {
             // Columns of far away chunks are never asked again; dropping them keeps the
             // table's ways free for this chunk and its neighbours instead of letting old
             // chunks evict the halo columns the light pass is about to read.
-            cache.retain_near(wx0, wz0, 64);
+            cache.retain_near(wx0, wz0, retain_margin_);
             const bool timed = std::getenv("TERILA_WORLDGEN_TIME") != nullptr;
             auto stamp = std::chrono::steady_clock::now();
             const auto mark = [&](const char* stage) {
@@ -1469,11 +1487,15 @@ namespace terila::world::worldgen {
                 bool valid = false;
                 const std::string* name = nullptr;
             };
-            static thread_local std::array<Slot, 2048> slots{};
+            static thread_local std::vector<Slot> slots;
+            if (slots.size() != carver_biome_slots_) {
+                slots.resize(carver_biome_slots_);
+            }
             const std::uint64_t key = (static_cast<std::uint64_t>(world_id_) << 42) ^
                 (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 21) ^
                 static_cast<std::uint64_t>(static_cast<std::uint32_t>(cz));
-            Slot& slot = slots[static_cast<std::size_t>(terrain::detail::hash64(key)) & 2047u];
+            Slot& slot = slots[static_cast<std::size_t>(terrain::detail::hash64(key)) &
+                (slots.size() - 1)];
             if (slot.valid && slot.world == world_id_ && slot.cx == cx && slot.cz == cz) {
                 return slot.name;
             }
@@ -2560,6 +2582,10 @@ namespace terila::world::worldgen {
             // The three dimensions share their seed, so the seed alone cannot tell their
             // columns apart: a thread that filled a column for one of them would hand it to
             // another. The generator's own id is what separates them.
+            if (local.cache.sets() != column_sets_) {
+                local.cache = ColumnCache(column_sets_);
+                local.valid = false;
+            }
             if (!local.valid || local.world != world_id_ || local.seed != seed_) {
                 local.cache.clear();
                 local.world = world_id_;
@@ -2702,6 +2728,13 @@ namespace terila::world::worldgen {
         int world_top_ = 320;
         int cache_slots_ = 0;
         int interp_slots_ = 0;
+        std::size_t surface_height_slots_ = 131072;
+        std::size_t raw_biome_slots_ = 8192;
+        std::size_t block_biome_slots_ = 16384;
+        std::size_t carver_biome_slots_ = 2048;
+        std::size_t column_sets_ = 2048;
+        int ore_biome_quarter_ = 8;
+        std::int32_t retain_margin_ = 64;
         std::shared_ptr<gpu::DensityPlan> gpu_plan_;
         DfPtr depth_column_;
         DfPtr depth_height_;

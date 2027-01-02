@@ -9,9 +9,11 @@
 
 #include "world/terrain_noise.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <vector>
 
 namespace terila::world::worldgen {
 
@@ -37,15 +39,26 @@ namespace terila::world::worldgen {
 
     // Columns are looked up hundreds of times per chunk (the light pass asks for the sky
     // above every cell of the halo), so the cache is a small fixed table instead of a hash
-    // map: one probe, no allocation. Four ways per bucket keep the halo of a chunk plus the
+    // map: one probe, no allocation. Eight ways per bucket keep the halo of a chunk plus the
     // columns next to it from evicting each other on the hash collision of two neighbours.
+    // The set count comes from the config; it must be a power of two.
     class ColumnCache {
         static constexpr std::size_t kWays = 8;
-        static constexpr std::size_t kSets = 2048;
-        static constexpr std::size_t kSlots = kWays * kSets;
+        static constexpr std::size_t kDefaultSets = 2048;
 
     public:
-        ColumnCache() { clear(); }
+        explicit ColumnCache(std::size_t sets = kDefaultSets)
+            : sets_(normalize(sets)) {
+            keys_.resize(sets_);
+            cell_keys_.resize(sets_);
+            columns_.resize(sets_);
+            cells_.resize(sets_);
+            next_.assign(sets_, 0);
+            cell_next_.assign(sets_, 0);
+            clear();
+        }
+
+        std::size_t sets() const noexcept { return sets_; }
 
         // Clears in place: building a temporary cache to assign would put a megabyte
         // sized object on the worker thread's stack.
@@ -56,8 +69,8 @@ namespace terila::world::worldgen {
             for (auto& row : cell_keys_) {
                 row.fill(kEmpty);
             }
-            next_.fill(0);
-            cell_next_.fill(0);
+            std::fill(next_.begin(), next_.end(), static_cast<std::uint8_t>(0));
+            std::fill(cell_next_.begin(), cell_next_.end(), static_cast<std::uint8_t>(0));
         }
 
         const Column* find(std::int32_t x, std::int32_t z) const {
@@ -134,7 +147,7 @@ namespace terila::world::worldgen {
                 return std::abs(x - center_x) <= margin &&
                     std::abs(z - center_z) <= margin;
             };
-            for (std::size_t set = 0; set < kSets; ++set) {
+            for (std::size_t set = 0; set < sets_; ++set) {
                 for (std::size_t way = 0; way < kWays; ++way) {
                     if (!keep(keys_[set][way])) {
                         keys_[set][way] = kEmpty;
@@ -178,14 +191,25 @@ namespace terila::world::worldgen {
                 static_cast<std::uint32_t>(z);
         }
 
-        static std::size_t slot_of(std::uint64_t key) {
+        static std::size_t normalize(std::size_t sets) {
+            if (sets < 16) {
+                return 16;
+            }
+            std::size_t rounded = 1;
+            while (rounded < sets) {
+                rounded <<= 1;
+            }
+            return rounded;
+        }
+
+        std::size_t slot_of(std::uint64_t key) const {
             return static_cast<std::size_t>(terrain::detail::hash64(key)) &
-                (kSets - 1);
+                (sets_ - 1);
         }
 
         template<std::size_t Ways>
         static std::size_t choose_for(std::array<std::uint64_t, Ways>& keys,
-            std::array<std::uint8_t, kSets>& next, std::size_t set) {
+            std::vector<std::uint8_t>& next, std::size_t set) {
             for (std::size_t way = 0; way < Ways; ++way) {
                 if (keys[way] == kEmpty) {
                     return way;
@@ -196,7 +220,7 @@ namespace terila::world::worldgen {
             return way;
         }
 
-        std::size_t choose(std::size_t set, std::array<std::uint8_t, kSets>& next) {
+        std::size_t choose(std::size_t set, std::vector<std::uint8_t>& next) {
             return choose_for<kWays>(keys_[set], next, set);
         }
 
@@ -204,12 +228,13 @@ namespace terila::world::worldgen {
             return choose_for<kWays>(cell_keys_[set], cell_next_, set);
         }
 
-        std::array<std::array<std::uint64_t, kWays>, kSets> keys_{};
-        std::array<std::array<Column, kWays>, kSets> columns_{};
-        std::array<std::array<std::uint64_t, kWays>, kSets> cell_keys_{};
-        std::array<std::array<Column, kWays>, kSets> cells_{};
-        std::array<std::uint8_t, kSets> next_{};
-        std::array<std::uint8_t, kSets> cell_next_{};
+        std::size_t sets_ = 0;
+        std::vector<std::array<std::uint64_t, kWays>> keys_;
+        std::vector<std::array<Column, kWays>> columns_;
+        std::vector<std::array<std::uint64_t, kWays>> cell_keys_;
+        std::vector<std::array<Column, kWays>> cells_;
+        std::vector<std::uint8_t> next_;
+        std::vector<std::uint8_t> cell_next_;
     };
 
 } // namespace terila::world::worldgen

@@ -16,6 +16,7 @@
 
 #include "data/input_store.hpp"
 #include "world/terrain_biomes.hpp"
+#include "world/worldgen/cache_config.hpp"
 #include "world/worldgen/density/noise.hpp"
 #include "world/worldgen/java_random.hpp"
 #include "world/worldgen/structures/template.hpp"
@@ -539,7 +540,7 @@ namespace terila::world::worldgen {
             region_storage.clear(view.cx, view.cz, view.min_y);
             pass.region = &region_storage;
             for (auto& cache : pass.height_cache) {
-                cache.assign(4096, std::make_pair(0ull, 0));
+                cache.assign(cache_config().ore_height_slots, std::make_pair(0ull, 0));
             }
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {

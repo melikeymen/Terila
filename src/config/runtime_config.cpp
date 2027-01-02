@@ -108,7 +108,38 @@ namespace terila::config {
             "\n"
             "# Maximum columns kept per dimension cache. 0 derives the count from the byte\n"
             "# ceiling and the column size.\n"
-            "columns=" << config.cache_columns << "\n";
+            "columns=" << config.cache_columns << "\n"
+            "\n"
+            "[worldgen.cache]\n"
+            "# Sizes of the worldgen memo tables. Slot counts are rounded to a power of two.\n"
+            "# Larger tables keep more answers and cost memory per worker thread.\n"
+            "\n"
+            "# Decoration surface height memo: columns outside the decoration ring that\n"
+            "# neighbouring chunks ask for again.\n"
+            "surface-height-slots=" << config.worldgen_cache.surface_height_slots << "\n"
+            "\n"
+            "# Raw noise biome memo, keyed by quart cell.\n"
+            "raw-biome-slots=" << config.worldgen_cache.raw_biome_slots << "\n"
+            "\n"
+            "# Block resolution biome memo and carver biome memo.\n"
+            "block-biome-slots=" << config.worldgen_cache.block_biome_slots << "\n"
+            "carver-biome-slots=" << config.worldgen_cache.carver_biome_slots << "\n"
+            "\n"
+            "# Sets of the per-thread column cache; each set holds eight ways.\n"
+            "column-sets=" << config.worldgen_cache.column_sets << "\n"
+            "\n"
+            "# Half-width of the ore biome ring around the view chunk, in quart cells.\n"
+            "ore-biome-quarter=" << config.worldgen_cache.ore_biome_quarter << "\n"
+            "\n"
+            "# Slots of the ore decoration height memo, per height kind and thread.\n"
+            "ore-height-slots=" << config.worldgen_cache.ore_height_slots << "\n"
+            "\n"
+            "# Columns farther than this from a chunk in flight are dropped from the memo.\n"
+            "retain-margin=" << config.worldgen_cache.retain_margin << "\n"
+            "\n"
+            "# Shared halo block sample cache and column cell cache slots.\n"
+            "block-sample-slots=" << config.worldgen_cache.block_sample_slots << "\n"
+            "cell-slots=" << config.worldgen_cache.cell_slots << "\n";
         return out.str();
     }
 
@@ -274,6 +305,58 @@ namespace terila::config {
                 else {
                     LOG_WARN(Config, "invalid cache column count '{}', keeping {}", value,
                         out.cache_columns);
+                }
+            }
+            else {
+                const auto read_slot = [&](std::size_t& target, const char* label) {
+                    if (parse_number(value, number)) {
+                        target = number;
+                        saw_value = true;
+                    }
+                    else {
+                        LOG_WARN(Config, "invalid {} '{}', keeping {}", label, value,
+                            target);
+                    }
+                };
+                WorldgenCacheConfig& wc = out.worldgen_cache;
+                if (key == "worldgen.cache.surface-height-slots" ||
+                    key == "surface-height-slots") {
+                    read_slot(wc.surface_height_slots, "surface height cache size");
+                }
+                else if (key == "worldgen.cache.raw-biome-slots" ||
+                    key == "raw-biome-slots") {
+                    read_slot(wc.raw_biome_slots, "raw biome cache size");
+                }
+                else if (key == "worldgen.cache.block-biome-slots" ||
+                    key == "block-biome-slots") {
+                    read_slot(wc.block_biome_slots, "block biome cache size");
+                }
+                else if (key == "worldgen.cache.carver-biome-slots" ||
+                    key == "carver-biome-slots") {
+                    read_slot(wc.carver_biome_slots, "carver biome cache size");
+                }
+                else if (key == "worldgen.cache.column-sets" ||
+                    key == "column-sets") {
+                    read_slot(wc.column_sets, "column cache sets");
+                }
+                else if (key == "worldgen.cache.ore-biome-quarter" ||
+                    key == "ore-biome-quarter") {
+                    read_slot(wc.ore_biome_quarter, "ore biome ring width");
+                }
+                else if (key == "worldgen.cache.ore-height-slots" ||
+                    key == "ore-height-slots") {
+                    read_slot(wc.ore_height_slots, "ore height cache size");
+                }
+                else if (key == "worldgen.cache.retain-margin" ||
+                    key == "retain-margin") {
+                    read_slot(wc.retain_margin, "column retain margin");
+                }
+                else if (key == "worldgen.cache.block-sample-slots" ||
+                    key == "block-sample-slots") {
+                    read_slot(wc.block_sample_slots, "block sample cache size");
+                }
+                else if (key == "worldgen.cache.cell-slots" || key == "cell-slots") {
+                    read_slot(wc.cell_slots, "cell cache size");
                 }
             }
         }
