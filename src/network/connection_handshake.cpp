@@ -25,11 +25,12 @@ namespace terila::network {
         if (hs->next_state == 1) {
             state_ = State::Status;
             LOG_DEBUG(Network, "state: Handshake → Status");
+            start_idle_timeout();
         }
         else if (hs->next_state == 2) {
             state_ = State::Login;
             LOG_DEBUG(Network, "state: Handshake → Login");
-            start_login_timeout();
+            start_idle_timeout();
         }
         else {
             LOG_WARN(Network, "invalid next_state={} in handshake", hs->next_state);
