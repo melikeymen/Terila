@@ -16,6 +16,7 @@
 #include "world/worldgen/gpu/density_device.hpp"
 #include "data/input_store.hpp"
 #include "protocol/packet_ids_loader.hpp"
+#include "protocol/uuid.hpp"
 #include "entity/entity_table.hpp"
 #include "entity/mob.hpp"
 #include "entity/population.hpp"
@@ -1480,6 +1481,34 @@ int main() {
     }
 
     plugins.attach(*player_hub, world);
+
+    // /op, /deop and /ops read and write the world's permission store; the commands
+    // module never includes it, so the server installs the four hooks once, the way
+    // the plugin admin does.
+    terila::commands::set_op_admin({
+        [hub = player_hub](std::int32_t entity, std::string& uuid, std::string& name) -> bool {
+            for (const auto& member : hub->member_info()) {
+                if (member.entity == entity) {
+                    uuid = terila::protocol::uuid_to_string(member.uuid);
+                    name = member.name;
+                    return true;
+                }
+            }
+            return false;
+        },
+        [&ops](std::string_view uuid, std::string_view name,
+               terila::commands::Capability level) {
+            return ops.set(uuid, name, level);
+        },
+        [&ops](std::string_view uuid) { return ops.remove(uuid); },
+        [&ops] {
+            std::vector<terila::commands::OpEntry> out;
+            for (const auto& entry : ops.entries()) {
+                out.push_back(terila::commands::OpEntry{ entry.uuid, entry.name, entry.level });
+            }
+            return out;
+        },
+    });
 
     // Boat items put a hull in the world instead of a block. The chest variants are left out
     // for now: a boat with a chest wants a container this server does not open yet.

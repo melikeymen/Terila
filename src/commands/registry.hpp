@@ -83,6 +83,7 @@ namespace terila::commands {
     void install_clear(Registry& registry);
     void install_server_control(Registry& registry);
     void install_plugins(Registry& registry);
+    void install_op_admin(Registry& registry);
 
     // What the plugin host can tell an operator and what it can re-read. The commands module
     // never includes the host: the server installs these once, before the first registry is
@@ -99,6 +100,28 @@ namespace terila::commands {
         std::function<std::vector<std::string>(std::string_view)> describe;
     };
     void set_plugin_admin(PluginAdmin admin);
+
+    // One line of the operator store as the permission commands show it.
+    struct OpEntry {
+        std::string uuid;   // dashed, lowercase hex
+        std::string name;
+        Capability level = Capability::Everyone;
+    };
+
+    // What the permission commands can tell the store and the players. The commands
+    // module never includes the permission store: the server installs these once, and a
+    // build without a store leaves them empty and answers "unavailable".
+    struct OpAdmin {
+        // The uuid and name of one joined player, for the commands that write the
+        // store. False when no player with that entity id is online.
+        std::function<bool(std::int32_t entity, std::string& uuid, std::string& name)> identity_of;
+        // Writes the store. False when the store refused the write.
+        std::function<bool(std::string_view uuid, std::string_view name, Capability level)> grant;
+        std::function<bool(std::string_view uuid)> revoke;
+        // Every entry, in file order.
+        std::function<std::vector<OpEntry>()> list;
+    };
+    void set_op_admin(OpAdmin admin);
     void install_weather(Registry& registry);
     void install_experience(Registry& registry);
     void install_advancement(Registry& registry);
