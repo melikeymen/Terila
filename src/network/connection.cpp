@@ -118,8 +118,23 @@ namespace terila::network {
             }
 
             // The login handler reads the buffer itself while it runs, so the packet is
-            // dropped only after it has been handled.
-            handle_packet(packet_scratch_.id, packet_scratch_.payload);
+            // dropped only after it has been handled. A bad packet must not kill the whole
+            // server: catch any exception from one handler and close the offending
+            // connection instead of letting it propagate out of the io thread.
+            try {
+                handle_packet(packet_scratch_.id, packet_scratch_.payload);
+            }
+            catch (const std::exception& e) {
+                LOG_ERROR(Network, "packet handler threw for {}: {}", remote_, e.what());
+                close();
+                return;
+            }
+            catch (...) {
+                LOG_ERROR(Network, "packet handler threw an unknown exception for {}",
+                    remote_);
+                close();
+                return;
+            }
             read_accum_.erase(read_accum_.begin(),
                 read_accum_.begin() + static_cast<std::ptrdiff_t>(packet_scratch_.consumed));
         }

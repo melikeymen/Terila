@@ -1951,7 +1951,15 @@ int main() {
     });
 
     schedule_tick();
-    io.run();
+    try {
+        io.run();
+    }
+    catch (const std::exception& e) {
+        LOG_FATAL(Main, "io.run() threw: {}", e.what());
+    }
+    catch (...) {
+        LOG_FATAL(Main, "io.run() threw an unknown exception");
+    }
 
     console_thread.join();
 
