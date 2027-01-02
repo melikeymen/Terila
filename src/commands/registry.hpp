@@ -6,6 +6,7 @@
 #include "item/components.hpp"
 #include "protocol/command_tree.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -135,5 +136,26 @@ namespace terila::commands {
     // the base, a local one is measured along the base's facing.
     void resolve_position(const Position& position, double base_x, double base_y,
         double base_z, float yaw, float pitch, double& x, double& y, double& z);
+
+    // The root names of every built-in command: a plugin may not register one of these
+    // because the word already belongs to the server's own grammar. The list follows the
+    // install_* registrations in src/commands/commands/*.cpp; a new built-in command must be
+    // added here as well as to its own install_* function.
+    inline std::vector<std::string> builtin_command_names() {
+        static const std::vector<std::string> names = {
+            "advancement", "clear", "clone", "damage", "defaultgamemode", "difficulty",
+            "effect", "enchant", "execute", "experience", "fill", "gamemode", "give",
+            "help", "kill", "list", "me", "msg", "op", "ops", "plugins", "say",
+            "seed", "setblock", "setidletimeout", "setworldspawn", "spawnpoint",
+            "stop", "summon", "teleport", "tell", "tp", "version", "weather", "w", "xp"
+        };
+        return names;
+    }
+
+    // True when a name is already owned by a built-in command and a plugin may not register it.
+    inline bool is_builtin_command(std::string_view name) {
+        return std::find(builtin_command_names().begin(), builtin_command_names().end(),
+            std::string(name)) != builtin_command_names().end();
+    }
 
 } // namespace terila::commands
